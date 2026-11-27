@@ -1,0 +1,15 @@
+{
+  "_notice": "[ILLUSTRATIVE EXAMPLE ONLY — NOT A FORMAL CASE OUTPUT]",
+  "case_id": "illustrative_example_001",
+  "language": "en",
+  "task_mode": "draft_both",
+  "citation_style": "ieee",
+  "output_format": "md",
+  "manuscript_title": "FreqCalib-GNN: Frequency-Calibrated Spatio-Temporal Graph Forecasting Under Sensor Drift",
+  "own_materials": ["example_own_notes.md"],
+  "literature_files": ["example_refs.bib"],
+  "output_contract": {
+    "deliverable_type": "introduction_and_related_work",
+    "require_traceability_matrix": true
+  }
+}

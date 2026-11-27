@@ -1,0 +1,170 @@
+{
+  "schema_version": "1.0.0",
+  "ontology_name": "Scientific Literature Knowledge Graph Controlled Ontology",
+  "entity_types": {
+    "Researcher": {
+      "description": "Named author, research group, consortium, or cited investigator explicitly mentioned in the paper text or metadata.",
+      "default_merge_policy": "conservative_merge_by_exact_identity",
+      "instance_specific": false,
+      "notes": "Do not merge distinct researchers who merely share a surname; prefer ORCID or full name + affiliation evidence."
+    },
+    "Material": {
+      "description": "Physical substance, compound, catalyst, biological specimen, device, substrate, molecule, drug, or engineered sample.",
+      "default_merge_policy": "concept_vs_sample_split",
+      "instance_specific": true,
+      "notes": "CRITICAL: Generic material class concepts may be linked only if explicitly canonical concepts; distinct physical samples, doped variants, synthesis batches, or formulations across papers MUST NOT be merged (record in non_merge_decisions)."
+    },
+    "Method": {
+      "description": "Algorithm, experimental technique, analytical assay, synthesis protocol, model architecture, or statistical procedure.",
+      "default_merge_policy": "merge_canonical_concept_only",
+      "instance_specific": false,
+      "notes": "Canonical methods (e.g., Electrochemical Impedance Spectroscopy / EIS) may merge across papers when referring to the same technique; parameterized model instances or modified protocols with distinct configurations MUST remain separate or be linked via derived_from."
+    },
+    "Task": {
+      "description": "Scientific problem, benchmark task, reaction, clinical endpoint, or evaluation objective.",
+      "default_merge_policy": "merge_canonical_concept_only",
+      "instance_specific": false,
+      "notes": "Keep task definitions distinct if operational definitions or clinical/physical targets differ materially."
+    },
+    "Dataset_Cohort": {
+      "description": "Named dataset, corpus, patient cohort, cell line collection, simulation benchmark, or observational sample set.",
+      "default_merge_policy": "strict_non_merge_unless_identical_release",
+      "instance_specific": true,
+      "notes": "Never merge two cohorts or datasets with different inclusion criteria, sample sizes, recruitment sites, or split versions; record non_merge_decisions."
+    },
+    "Metric": {
+      "description": "Quantitative evaluation measure, physical observable, kinetic constant, biomarker, or performance indicator.",
+      "default_merge_policy": "merge_metric_definition_never_values",
+      "instance_specific": false,
+      "notes": "A canonical Metric definition (e.g., Faradaic efficiency, AUC, RMSE) may be aligned across papers, while distinct measured numerical values and experimental conditions stay on paper-specific edges or Finding_Claim nodes."
+    },
+    "Condition": {
+      "description": "Experimental parameter, temperature, pH, dosage, electrolyte, hardware constraint, statistical control, or boundary condition.",
+      "default_merge_policy": "strict_non_merge_if_parameter_differs",
+      "instance_specific": true,
+      "notes": "Never collapse different operating conditions across papers into a single node."
+    },
+    "Finding_Claim": {
+      "description": "Empirical result, quantitative measurement summary, mechanistic claim, or reported conclusion bound to specific paper evidence.",
+      "default_merge_policy": "strict_non_merge",
+      "instance_specific": true,
+      "notes": "Findings from two papers MUST NEVER be merged into one node; connect them via supports, contradicts, or compared_with edges instead."
+    }
+  },
+  "relation_types": {
+    "uses": {
+      "description": "Subject employs Object (e.g., Method uses Material, Study/Method uses Dataset_Cohort, Finding_Claim/Task uses Method).",
+      "directed": true,
+      "requires_condition_when_quantitative": false,
+      "inverse_label": "used_by"
+    },
+    "evaluates_on": {
+      "description": "Method or Material is tested or evaluated on a Task or Dataset_Cohort.",
+      "directed": true,
+      "requires_condition_when_quantitative": false,
+      "inverse_label": "evaluated_by"
+    },
+    "measured_by": {
+      "description": "Material, Method, Task, or Finding_Claim is quantified or characterized by a Metric.",
+      "directed": true,
+      "requires_condition_when_quantitative": true,
+      "inverse_label": "measures"
+    },
+    "compared_with": {
+      "description": "Subject is explicitly compared against Object in the source text (baseline, control, or cross-paper contrast).",
+      "directed": false,
+      "requires_condition_when_quantitative": true,
+      "inverse_label": "compared_with"
+    },
+    "outperforms": {
+      "description": "Subject achieves superior performance over Object on a specified Metric under explicit Condition(s).",
+      "directed": true,
+      "requires_condition_when_quantitative": true,
+      "inverse_label": "outperformed_by"
+    },
+    "supports": {
+      "description": "Subject provides empirical or analytical evidence supporting Object (claim, hypothesis, or prior finding).",
+      "directed": true,
+      "requires_condition_when_quantitative": false,
+      "inverse_label": "supported_by"
+    },
+    "contradicts": {
+      "description": "Subject reports evidence that conflicts with, refutes, or diverges from Object.",
+      "directed": true,
+      "requires_condition_when_quantitative": false,
+      "inverse_label": "contradicted_by"
+    },
+    "causes": {
+      "description": "Subject is shown via direct interventional/mechanistic evidence to produce or drive Object.",
+      "directed": true,
+      "requires_condition_when_quantitative": false,
+      "inverse_label": "caused_by"
+    },
+    "correlates_with": {
+      "description": "Subject exhibits statistical association with Object without established causal proof.",
+      "directed": false,
+      "requires_condition_when_quantitative": false,
+      "inverse_label": "correlates_with"
+    },
+    "requires_condition": {
+      "description": "Subject (Material, Method, or Finding_Claim) operates under or depends on an explicit Condition.",
+      "directed": true,
+      "requires_condition_when_quantitative": false,
+      "inverse_label": "condition_for"
+    },
+    "derived_from": {
+      "description": "Subject is synthesized, adapted, extended, or modified from Object (e.g., doped catalyst derived_from base material, variant method derived_from canonical method).",
+      "directed": true,
+      "requires_condition_when_quantitative": false,
+      "inverse_label": "source_for"
+    },
+    "reported_by": {
+      "description": "Finding_Claim, Method, or Material is introduced or reported by a Researcher or source group.",
+      "directed": true,
+      "requires_condition_when_quantitative": false,
+      "inverse_label": "reports"
+    }
+  },
+  "attribution_values": [
+    "author_direct",
+    "cited_prior_work",
+    "speculative_hypothesis"
+  ],
+  "evidence_strength_values": [
+    "direct_experimental",
+    "quantitative_comparison",
+    "qualitative_observation",
+    "indirect_inference"
+  ],
+  "location_type_values": [
+    "jats_paragraph_id",
+    "pdf_page",
+    "markdown_section_paragraph",
+    "plain_text_paragraph",
+    "xml_element_id"
+  ],
+  "merge_decision_types": [
+    "exact_canonical",
+    "acronym_expansion",
+    "orthographic_variant",
+    "controlled_synonym"
+  ],
+  "non_merge_reason_codes": [
+    "different_physical_sample",
+    "different_model_instance",
+    "different_dataset_or_cohort",
+    "different_experimental_condition",
+    "homonym_or_acronym_collision",
+    "paper_specific_finding_must_stay_separate",
+    "insufficient_alignment_evidence"
+  ],
+  "opposing_relation_pairs": [
+    ["supports", "contradicts"]
+  ],
+  "forbidden_cooccurrence_strength_values": [
+    "co_occurrence_only",
+    "co_occurrence_only_rejected",
+    "assumed",
+    "background_knowledge"
+  ]
+}

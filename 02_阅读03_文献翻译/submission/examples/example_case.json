@@ -1,0 +1,20 @@
+{
+  "_notice": "[ILLUSTRATIVE EXAMPLE ONLY — NOT A FORMAL CASE OUTPUT]",
+  "case_id": "example-demo-001",
+  "title": "Illustrative Scientific Literature Translation Interface Example",
+  "target_language": "zh",
+  "source_files": ["example_source.md"],
+  "glossary": {
+    "photocatalytic hydrogen evolution": "光催化析氢"
+  },
+  "output_contract": {
+    "case_id": "example-demo-001",
+    "status": "",
+    "summary": "",
+    "bilingual_translation": "",
+    "glossary": {},
+    "sources": [],
+    "uncertainty": [],
+    "change_records": []
+  }
+}

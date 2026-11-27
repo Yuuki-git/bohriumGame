@@ -1,0 +1,195 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://w3id.org/np/schema/nanopub.schema.json",
+  "title": "Scientific Nanopublication Collection & Record Schema",
+  "type": "object",
+  "required": ["schema_version", "case_id", "provenance_registry", "nanopublications"],
+  "properties": {
+    "schema_version": { "type": "string" },
+    "case_id": { "type": "string" },
+    "is_illustrative_example": { "type": "boolean" },
+    "provenance_registry": {
+      "type": "object",
+      "additionalProperties": { "$ref": "#/$defs/ProvenanceRecord" }
+    },
+    "nanopublications": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/Nanopublication" }
+    },
+    "change_records": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/ChangeRecord" }
+    },
+    "uncertainty": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/UncertaintyItem" }
+    }
+  },
+  "$defs": {
+    "QuantitativeValue": {
+      "type": "object",
+      "required": ["metric", "value"],
+      "properties": {
+        "metric": { "type": "string" },
+        "value": { "type": ["string", "number"] },
+        "unit": { "type": "string" },
+        "comparator_or_baseline": { "type": "string" },
+        "uncertainty_or_ci": { "type": "string" },
+        "p_value": { "type": "string" },
+        "sample_size": { "type": "string" }
+      }
+    },
+    "Assertion": {
+      "type": "object",
+      "required": [
+        "assertion_text",
+        "subject",
+        "predicate",
+        "object",
+        "polarity",
+        "conditions_and_scope"
+      ],
+      "properties": {
+        "assertion_text": { "type": "string", "minLength": 10 },
+        "subject": { "type": "string", "minLength": 1 },
+        "predicate": { "type": "string", "minLength": 1 },
+        "object": { "type": "string", "minLength": 1 },
+        "polarity": {
+          "type": "string",
+          "enum": ["positive", "negative", "null_no_effect", "neutral", "uncertain"]
+        },
+        "conditions_and_scope": { "type": "string", "minLength": 1 },
+        "quantitative_values": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/QuantitativeValue" }
+        },
+        "negation_or_caveat": { "type": "string" },
+        "falsifiability_note": { "type": "string" }
+      }
+    },
+    "EvidenceBinding": {
+      "type": "object",
+      "required": [
+        "doc_id",
+        "section_id",
+        "paragraph_id",
+        "evidence_span",
+        "evidence_type",
+        "confidence",
+        "confidence_rationale"
+      ],
+      "properties": {
+        "doc_id": { "type": "string", "minLength": 1 },
+        "section_id": { "type": "string", "minLength": 1 },
+        "section_title": { "type": "string" },
+        "page": { "type": ["integer", "null"] },
+        "paragraph_id": { "type": "string", "minLength": 1 },
+        "sentence_ids": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "figure_id": { "type": ["string", "null"] },
+        "table_id": { "type": ["string", "null"] },
+        "equation_id": { "type": ["string", "null"] },
+        "evidence_span": { "type": "string", "minLength": 8 },
+        "evidence_type": {
+          "type": "string",
+          "enum": [
+            "direct_evidence",
+            "indirect_inference",
+            "author_hypothesis",
+            "cited_prior_work",
+            "visual_figure_only",
+            "conflicting_evidence"
+          ]
+        },
+        "confidence": {
+          "type": "string",
+          "enum": ["high", "medium", "low", "uncertain"]
+        },
+        "confidence_rationale": { "type": "string", "minLength": 8 },
+        "supporting_citations": {
+          "type": "array",
+          "items": { "type": "string" }
+        }
+      }
+    },
+    "ProvenanceRecord": {
+      "type": "object",
+      "required": ["doc_id", "title", "authors", "year", "identifier", "version", "source_locator", "license"],
+      "properties": {
+        "doc_id": { "type": "string", "minLength": 1 },
+        "title": { "type": "string", "minLength": 1 },
+        "authors": {
+          "oneOf": [
+            { "type": "array", "items": { "type": "string" }, "minItems": 1 },
+            { "type": "string", "const": "not_reported" }
+          ]
+        },
+        "year": {
+          "oneOf": [
+            { "type": "integer", "minimum": 1600, "maximum": 2100 },
+            { "type": "string", "const": "not_reported" }
+          ]
+        },
+        "identifier": { "type": "string", "minLength": 1 },
+        "venue": { "type": "string" },
+        "version": { "type": "string", "minLength": 1 },
+        "source_locator": { "type": "string", "minLength": 1 },
+        "license": { "type": "string", "minLength": 1 },
+        "source_sha256": { "type": "string" }
+      }
+    },
+    "PubInfo": {
+      "type": "object",
+      "required": ["created_at", "creator", "generator_version", "license"],
+      "properties": {
+        "created_at": { "type": "string" },
+        "creator": { "type": "string" },
+        "generator_version": { "type": "string" },
+        "license": { "type": "string" },
+        "derived_from_assertion_ids": {
+          "type": "array",
+          "items": { "type": "string" }
+        }
+      }
+    },
+    "Nanopublication": {
+      "type": "object",
+      "required": ["assertion_id", "assertion", "evidence", "provenance"],
+      "properties": {
+        "nanopub_id": { "type": "string" },
+        "assertion_id": { "type": "string", "minLength": 1 },
+        "content_sha256": { "type": "string" },
+        "assertion": { "$ref": "#/$defs/Assertion" },
+        "evidence": { "$ref": "#/$defs/EvidenceBinding" },
+        "provenance": { "$ref": "#/$defs/ProvenanceRecord" },
+        "pubinfo": { "$ref": "#/$defs/PubInfo" },
+        "tags": { "type": "array", "items": { "type": "string" } },
+        "merge_history": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "ChangeRecord": {
+      "type": "object",
+      "required": ["action", "target", "reason"],
+      "properties": {
+        "timestamp": { "type": "string" },
+        "action": { "type": "string" },
+        "target": { "type": "string" },
+        "reason": { "type": "string" },
+        "details": { "type": "string" }
+      }
+    },
+    "UncertaintyItem": {
+      "type": "object",
+      "required": ["scope", "category", "description", "handling"],
+      "properties": {
+        "scope": { "type": "string" },
+        "category": { "type": "string" },
+        "description": { "type": "string" },
+        "handling": { "type": "string" },
+        "source_locator": { "type": "string" }
+      }
+    }
+  }
+}

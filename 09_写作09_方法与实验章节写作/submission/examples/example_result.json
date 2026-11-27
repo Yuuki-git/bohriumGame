@@ -1,0 +1,65 @@
+{
+  "_notice": "[ILLUSTRATIVE EXAMPLE ONLY — NOT A FORMAL CASE OUTPUT]",
+  "case_id": "example_demo_001",
+  "status": "completed_with_author_confirmations",
+  "output_contract": {
+    "primary_output": "methods_and_experiments.md",
+    "format": "md",
+    "require_provenance_table": true,
+    "require_reproducibility_checklist": true
+  },
+  "summary": "Illustrative demonstration of contract-preserving Harbor result.json output.",
+  "deliverables": [
+    {
+      "role": "primary_manuscript_md",
+      "path": "methods_and_experiments.md",
+      "format": "md",
+      "preview_paths": []
+    },
+    {
+      "role": "parameter_provenance_table_csv",
+      "path": "parameter_provenance_table.csv",
+      "format": "csv",
+      "preview_paths": []
+    },
+    {
+      "role": "gap_inquiry_checklist",
+      "path": "gap_inquiry_checklist.md",
+      "format": "md",
+      "preview_paths": []
+    }
+  ],
+  "sources_and_provenance": {
+    "input_files_read": ["example_train.py", "example_config.yaml"],
+    "total_extracted_facts": 11,
+    "ledger_path": "fact_traceability_ledger.json"
+  },
+  "uncertainties_and_gaps": [
+    {
+      "inquiry_id": "INQ_002",
+      "linked_id": "GAP_001",
+      "severity": "critical",
+      "question_for_author": "Specify exact random seed(s) used for splitting and training."
+    }
+  ],
+  "conflicts": [
+    {
+      "conflict_id": "CONF_001",
+      "canonical_key": "learning_rate",
+      "severity": "medium"
+    }
+  ],
+  "change_records": [
+    {
+      "action": "export_completed",
+      "target": "methods_and_experiments.md",
+      "rationale": "Exported verified 6-pillar Methods & Experiments manuscript.",
+      "source_basis": "methods_experiments_draft.json"
+    }
+  ],
+  "audit_summary": {
+    "passed": true,
+    "error_count": 0,
+    "warning_count": 0
+  }
+}

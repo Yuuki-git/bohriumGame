@@ -1,0 +1,47 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "HarborResultContract",
+  "description": "Minimum Harbor /app/output/result.json contract; preserves all additional fields declared in /input/case.json output_contract.",
+  "type": "object",
+  "required": ["case_id", "status", "sources", "uncertainty", "change_records"],
+  "additionalProperties": true,
+  "properties": {
+    "case_id": { "type": "string" },
+    "status": { "type": "string", "enum": ["completed", "partial", "cannot_determine", "failed"] },
+    "partial_limits": { "type": "array", "items": { "type": "string" } },
+    "sources": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["filename", "sha256"],
+        "properties": {
+          "doc_id": { "type": "string" },
+          "filename": { "type": "string" },
+          "path": { "type": "string" },
+          "sha256": { "type": "string" },
+          "backend": { "type": "string" },
+          "page_count": { "type": "integer" },
+          "extraction_status": { "type": "string" }
+        }
+      }
+    },
+    "uncertainty": { "type": "array", "items": { "type": "object" } },
+    "artifacts": { "type": "array", "items": { "type": "object" } },
+    "structured_notes_summary": { "type": "object" },
+    "verification_summary": { "type": "object" },
+    "preserved_contract_fields": { "type": "array", "items": { "type": "string" } },
+    "change_records": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["timestamp", "stage", "action"],
+        "properties": {
+          "timestamp": { "type": "string" },
+          "stage": { "type": "string" },
+          "action": { "type": "string" },
+          "artifacts": { "type": "array", "items": { "type": "string" } }
+        }
+      }
+    }
+  }
+}

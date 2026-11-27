@@ -1,0 +1,32 @@
+{
+  "_notice": "[ILLUSTRATIVE EXAMPLE ONLY — NOT A FORMAL CASE OUTPUT]",
+  "case_id": "example_latex_demo_001",
+  "target_manuscript_tex": "latex_src/example_main.tex",
+  "compiled_pdf_file": "example_main.pdf",
+  "reproducible_build_script": "build.sh",
+  "verification_passed": true,
+  "status": "completed",
+  "summary": "[ILLUSTRATIVE EXAMPLE ONLY — NOT A FORMAL CASE OUTPUT] Demonstrated 4-pass convergent build and 8-axis strict audit.",
+  "deliverables": {
+    "clean_source_dir": "latex_src",
+    "main_tex": "latex_src/example_main.tex",
+    "compiled_pdf": "example_main.pdf",
+    "page_previews": ["previews/page_01.png"],
+    "build_manifest": "build_manifest.json",
+    "reproducibility_guide": "BUILD_REPRODUCIBILITY.md",
+    "makefile": "Makefile",
+    "build_script": "build.sh",
+    "change_log": "latex_change_log.md",
+    "audit_report": "audit_report.json"
+  },
+  "sources": ["example_main.tex", "example_refs.bib"],
+  "change_records": [],
+  "uncertainties": [],
+  "manual_review_items": [],
+  "audit_summary": {
+    "overall_passed": true,
+    "passed_axes": 8,
+    "total_axes": 8,
+    "failed_axes": []
+  }
+}

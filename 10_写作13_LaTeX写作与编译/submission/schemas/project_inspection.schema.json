@@ -1,0 +1,36 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "LaTeXProjectInspection",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "inspected_at",
+    "main_tex",
+    "recommended_engine",
+    "recommended_bib_tool",
+    "active_tex_files",
+    "static_hazards",
+    "static_hazard_count",
+    "current_invariants",
+    "baseline_summary"
+  ],
+  "properties": {
+    "schema_version": { "type": "string" },
+    "inspected_at": { "type": "string" },
+    "main_tex": { "type": ["string", "null"] },
+    "tex_workdir": { "type": "string" },
+    "needs_main_tex_creation": { "type": "boolean" },
+    "recommended_engine": { "enum": ["pdflatex", "xelatex", "lualatex"] },
+    "recommended_bib_tool": { "enum": ["bibtex", "biber", "none"] },
+    "documentclass": { "type": ["object", "null"] },
+    "local_classes": { "type": "array", "items": { "type": "string" } },
+    "local_styles": { "type": "array", "items": { "type": "string" } },
+    "bib_files": { "type": "array", "items": { "type": "string" } },
+    "active_tex_files": { "type": "array", "items": { "type": "string" } },
+    "dag_edges": { "type": "array", "items": { "type": "object" } },
+    "static_hazards": { "type": "array", "items": { "type": "object" } },
+    "static_hazard_count": { "type": "integer", "minimum": 0 },
+    "current_invariants": { "type": "object" },
+    "baseline_summary": { "type": "object" }
+  }
+}

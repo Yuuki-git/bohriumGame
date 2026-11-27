@@ -1,0 +1,17 @@
+{
+  "_notice": "[ILLUSTRATIVE EXAMPLE ONLY — NOT A FORMAL CASE OUTPUT]",
+  "case_id": "EXAMPLE-ILLUSTRATIVE-KG-001",
+  "doi": "10.0000/example.primary.2025.001",
+  "title": "[EXAMPLE] Nitrogen-Doped TiO2 Nanotubes for Photocatalytic CO2 Reduction under UV Irradiation",
+  "authors": ["Alice Lin", "Bo Chen"],
+  "year": 2025,
+  "license": "CC-BY-4.0",
+  "output_contract": {
+    "case_id": "EXAMPLE-ILLUSTRATIVE-KG-001",
+    "required_deliverable_tag": "literature-kg-v1",
+    "status": null,
+    "sources": [],
+    "uncertainty": [],
+    "change_records": []
+  }
+}

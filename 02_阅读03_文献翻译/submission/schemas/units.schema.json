@@ -1,0 +1,80 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Segmented Literature Units",
+  "type": "object",
+  "required": ["schema_version", "source_file", "extraction", "source_lang", "target_lang", "translation_direction", "stats", "units"],
+  "properties": {
+    "schema_version": { "type": "string" },
+    "created_at": { "type": "string" },
+    "source_file": {
+      "type": "object",
+      "required": ["path", "name", "suffix", "size_bytes", "sha256"],
+      "properties": {
+        "path": { "type": "string" },
+        "name": { "type": "string" },
+        "suffix": { "type": "string" },
+        "size_bytes": { "type": "integer", "minimum": 0 },
+        "sha256": { "type": "string" }
+      }
+    },
+    "extraction": {
+      "type": "object",
+      "required": ["backend", "page_count"],
+      "properties": {
+        "backend": { "type": "string" },
+        "page_count": { "type": "integer", "minimum": 1 },
+        "body_font_size": { "type": "number" },
+        "stripped_headers_footers": { "type": "integer" },
+        "page_diagnostics": { "type": "array" }
+      }
+    },
+    "source_lang": { "type": "string", "enum": ["en", "zh", "mixed", "unknown"] },
+    "target_lang": { "type": "string" },
+    "translation_direction": { "type": "string" },
+    "stats": { "type": "object" },
+    "units": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["unit_id", "order", "unit_type", "section_path", "section_bucket", "page", "pages", "source_text", "sentences", "protected_tokens", "polarity_cues", "quality_flags", "in_scope"],
+        "properties": {
+          "unit_id": { "type": "string", "pattern": "^U\\d{4}_[A-Z]+\\d+$" },
+          "order": { "type": "integer", "minimum": 1 },
+          "unit_type": {
+            "type": "string",
+            "enum": ["title", "abstract", "heading", "paragraph", "caption", "table_caption", "table_header", "table_row", "equation", "footnote", "reference", "image_only"]
+          },
+          "section_path": { "type": "array", "items": { "type": "string" } },
+          "section_bucket": {
+            "type": "string",
+            "enum": ["title", "abstract", "body", "caption", "table", "equation", "conclusion", "footnote", "reference", "image_only"]
+          },
+          "page": { "type": "integer", "minimum": 1 },
+          "pages": { "type": "array", "items": { "type": "integer", "minimum": 1 } },
+          "column": { "type": "string" },
+          "bbox_or_line": { "type": "object" },
+          "source_text": { "type": "string" },
+          "source_lang": { "type": "string" },
+          "sentences": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["sent_id", "text"],
+              "properties": {
+                "sent_id": { "type": "string" },
+                "text": { "type": "string" }
+              }
+            }
+          },
+          "sentence_count": { "type": "integer", "minimum": 0 },
+          "protected_tokens": { "type": "object" },
+          "polarity_cues": { "type": "object" },
+          "quality_flags": { "type": "array", "items": { "type": "string" } },
+          "in_scope": { "type": "boolean" },
+          "char_count": { "type": "integer", "minimum": 0 },
+          "est_tokens": { "type": "integer", "minimum": 0 }
+        }
+      }
+    }
+  }
+}

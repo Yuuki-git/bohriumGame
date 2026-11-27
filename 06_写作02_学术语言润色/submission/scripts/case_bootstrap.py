@@ -1,0 +1,474 @@
+#!/usr/bin/env python3
+"""Stage 1a: Discover case inputs, detect genre/language/glossary, write manifest & early partial result.json."""
+
+from __future__ import annotations
+
+import sys
+
+sys.dont_write_bytecode = True
+
+import argparse
+import re
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+
+from common import (
+    SCHEMA_VERSION,
+    SKILL_NAME,
+    analyze_language_profile,
+    detect_spelling_variants,
+    load_style_profiles,
+    preserve_output_contract,
+    probe_environment,
+    read_json,
+    read_text_with_meta,
+    write_json_atomic,
+)
+
+MANUSCRIPT_EXTS = {".md", ".markdown", ".txt", ".tex", ".docx", ".pdf", ".json"}
+GLOSSARY_NAME_HINTS = ("glossary", "terminology", "terms", "lexicon", "style", "dict", "术语", "词汇", "风格")
+
+
+def _extract_docx_preview(path: Path) -> Tuple[str, List[Dict[str, Any]]]:
+    anomalies: List[Dict[str, Any]] = []
+    try:
+        import docx  # type: ignore
+    except Exception:
+        anomalies.append(
+            {
+                "type": "missing_dependency",
+                "file": str(path),
+                "detail": "python-docx is not installed; unable to parse .docx directly.",
+            }
+        )
+        return "", anomalies
+    doc = docx.Document(str(path))
+    parts: List[str] = [p.text for p in doc.paragraphs if p.text.strip()]
+    for table in doc.tables:
+        for row in table.rows:
+            cells = [c.text.strip() for c in row.cells if c.text.strip()]
+            if cells:
+                parts.append(" | ".join(cells))
+    return "\n\n".join(parts), anomalies
+
+
+def _extract_pdf_preview(path: Path) -> Tuple[str, List[Dict[str, Any]]]:
+    anomalies: List[Dict[str, Any]] = [
+        {
+            "type": "pdf_text_extraction_caveat",
+            "file": str(path),
+            "detail": "Source manuscript is a PDF; extracted text may have line-wrap hyphenation, column-order, or mathematical glyph artifacts requiring author verification.",
+        }
+    ]
+    try:
+        try:
+            import pymupdf as fitz  # type: ignore
+        except Exception:
+            import fitz  # type: ignore
+
+        doc = fitz.open(str(path))
+        pages = [page.get_text("text") for page in doc]
+        doc.close()
+        return "\n\n".join(pages), anomalies
+    except Exception:
+        pass
+    try:
+        import pypdf  # type: ignore
+
+        reader = pypdf.PdfReader(str(path))
+        pages = [(p.extract_text() or "") for p in reader.pages]
+        return "\n\n".join(pages), anomalies
+    except Exception:
+        anomalies.append(
+            {
+                "type": "missing_dependency",
+                "file": str(path),
+                "detail": "Neither PyMuPDF (fitz) nor pypdf is installed; unable to extract PDF text.",
+            }
+        )
+        return "", anomalies
+
+
+def _extract_json_manuscript_text(data: Any) -> str:
+    if isinstance(data, str):
+        return data
+    if isinstance(data, dict):
+        for key in ("manuscript", "text", "content", "draft", "body", "abstract", "source_text"):
+            if key in data and isinstance(data[key], str) and data[key].strip():
+                return data[key]
+        if "sections" in data and isinstance(data["sections"], list):
+            chunks: List[str] = []
+            for sec in data["sections"]:
+                if isinstance(sec, dict):
+                    heading = sec.get("heading") or sec.get("title") or ""
+                    body = sec.get("content") or sec.get("text") or ""
+                    if heading:
+                        chunks.append(f"## {heading}")
+                    if body:
+                        chunks.append(str(body))
+                elif isinstance(sec, str):
+                    chunks.append(sec)
+            return "\n\n".join(chunks)
+    return ""
+
+
+def _read_manuscript_preview(path: Path) -> Tuple[str, str, str, List[Dict[str, Any]]]:
+    ext = path.suffix.lower()
+    if ext == ".docx":
+        txt, anom = _extract_docx_preview(path)
+        return txt, "docx", "binary-docx", anom
+    if ext == ".pdf":
+        txt, anom = _extract_pdf_preview(path)
+        return txt, "pdf", "binary-pdf", anom
+    txt, enc, anom = read_text_with_meta(path)
+    if ext == ".tex":
+        return txt, "latex", enc, anom
+    if ext in (".md", ".markdown"):
+        return txt, "markdown", enc, anom
+    if ext == ".json":
+        try:
+            obj = read_json(path)
+            extracted = _extract_json_manuscript_text(obj)
+            return extracted, "json", enc, anom
+        except Exception as exc:
+            anom.append({"type": "json_parse_error", "file": str(path), "detail": str(exc)})
+            return txt, "text", enc, anom
+    return txt, "text", enc, anom
+
+
+def _is_glossary_filename(path: Path) -> bool:
+    low = path.name.lower()
+    return any(h in low for h in GLOSSARY_NAME_HINTS)
+
+
+def _discover_files(input_dir: Path, case_data: Dict[str, Any]) -> Tuple[List[Path], List[Path]]:
+    manuscripts: List[Path] = []
+    glossaries: List[Path] = []
+    seen: set[Path] = set()
+
+    def _register(p: Path, force_glossary: bool = False) -> None:
+        rp = p.resolve()
+        if not rp.is_file() or rp in seen:
+            return
+        if rp.name.lower() in ("case.json", "task.md", "instructions.md", "prompt.md"):
+            return
+        seen.add(rp)
+        if force_glossary or _is_glossary_filename(rp):
+            glossaries.append(rp)
+        elif rp.suffix.lower() in MANUSCRIPT_EXTS:
+            manuscripts.append(rp)
+
+    # First prioritize explicitly referenced paths inside case.json
+    for key in ("manuscript", "manuscript_path", "source_file", "draft_file", "input_file", "file"):
+        val = case_data.get(key)
+        if isinstance(val, str) and val.strip():
+            cand = Path(val)
+            if not cand.is_absolute():
+                cand = input_dir / cand
+            _register(cand)
+
+    for key in ("materials", "files", "inputs", "artifacts", "documents"):
+        val = case_data.get(key)
+        if isinstance(val, list):
+            for item in val:
+                raw_p = item if isinstance(item, str) else (item.get("path") if isinstance(item, dict) else None)
+                if isinstance(raw_p, str) and raw_p.strip():
+                    cand = Path(raw_p)
+                    if not cand.is_absolute():
+                        cand = input_dir / cand
+                    role = str(item.get("role", "")).lower() if isinstance(item, dict) else ""
+                    _register(cand, force_glossary=("gloss" in role or "term" in role or "style" in role))
+
+    for key in ("glossary_file", "glossary_path", "terminology_file", "style_file"):
+        val = case_data.get(key)
+        if isinstance(val, str) and val.strip():
+            cand = Path(val)
+            if not cand.is_absolute():
+                cand = input_dir / cand
+            _register(cand, force_glossary=True)
+
+    # Recursive discovery across input_dir
+    if input_dir.exists():
+        for p in sorted(input_dir.rglob("*")):
+            if p.is_file():
+                _register(p)
+
+    # Prioritize structured editable formats over PDF if both exist
+    format_rank = {".tex": 0, ".md": 1, ".markdown": 1, ".docx": 2, ".txt": 3, ".json": 4, ".pdf": 5}
+    manuscripts.sort(key=lambda x: (format_rank.get(x.suffix.lower(), 9), str(x)))
+    return manuscripts, glossaries
+
+
+def _detect_genre(
+    case_data: Dict[str, Any], task_text: str, manuscript_text: str, lang_profile: Dict[str, Any]
+) -> Tuple[str, str, bool]:
+    """Return (genre_id, rationale, is_ambiguous)."""
+    profiles = load_style_profiles().get("profiles", {})
+    explicit_keys = ("target_genre", "genre", "document_type", "register", "manuscript_type", "style_profile")
+    for k in explicit_keys:
+        val = case_data.get(k)
+        if isinstance(val, str) and val.strip():
+            norm = val.strip().lower().replace("-", "_").replace(" ", "_")
+            if norm in profiles:
+                return norm, f"Explicitly set via case.json['{k}']='{val}'.", False
+
+    combined_instructions = f"{task_text}\n{str(case_data.get('description', ''))}".lower()
+    checks = [
+        ("rebuttal_letter", [r"\brebuttal\b", r"response\s+to\s+reviewers?", r"point-by-point", r"审稿回复", r"审稿意见回复", r"答复审稿"]),
+        ("grant_proposal", [r"\bgrant\b", r"\bproposal\b", r"\bnsfc\b", r"基金申请", r"项目申请书", r"申报书"]),
+        ("english_abstract", [r"english\s+abstract", r"abstract\s+polish", r"英文摘要", r"摘要润色", r"摘要翻译"]),
+        ("thesis", [r"\bthesis\b", r"\bdissertation\b", r"学位论文", r"博士论文", r"硕士论文", r"毕业论文"]),
+        ("chinese_academic", [r"中文学术", r"中文论文", r"中文期刊", r"中文润色"]),
+        ("journal_paper", [r"journal\s+(?:paper|article|manuscript)", r"research\s+article", r"nature|science|cell|ieee|elsevier|springer|acs", r"期刊论文", r"sci\s*论文", r"学术论文"]),
+    ]
+    for genre, patterns in checks:
+        if any(re.search(pat, combined_instructions, re.I) for pat in patterns):
+            return genre, f"Detected genre '{genre}' from task/case instructions.", False
+
+    # Fall back to manuscript structural cues
+    if re.search(r"Dear\s+(?:Editor|Reviewer)|Reviewer\s*#?\s*1|Response\s*:", manuscript_text, re.I):
+        return "rebuttal_letter", "Inferred 'rebuttal_letter' from manuscript salutation/reviewer structure.", False
+    if re.search(r"本项目|拟开展|研究基础与工作条件|立项依据", manuscript_text):
+        return "grant_proposal", "Inferred 'grant_proposal' from Chinese grant proposal section markers.", False
+    if lang_profile.get("primary_language") == "zh":
+        return "chinese_academic", "Inferred 'chinese_academic' from Chinese-dominant manuscript text.", False
+    if re.search(r"(?:^|\n)(?:#+\s*|\\section\{)(?:Introduction|Methods|Materials and Methods|Results|Discussion)", manuscript_text, re.I):
+        return "journal_paper", "Inferred 'journal_paper' from IMRaD section headings.", False
+
+    # Short abstract-only heuristic
+    if 60 <= lang_profile.get("en_word_count", 0) <= 380 and re.search(r"(?:^|\n)#*\s*Abstract\b", manuscript_text, re.I):
+        return "english_abstract", "Inferred 'english_abstract' from standalone Abstract structure.", False
+
+    return (
+        "unspecified_default_academic",
+        "Target genre was not explicitly specified and structural cues were ambiguous; defaulted to conservative academic register.",
+        True,
+    )
+
+
+def _detect_polishing_mode(case_data: Dict[str, Any], task_text: str) -> str:
+    combined = f"{task_text}\n{str(case_data.get('polishing_mode', ''))}".lower()
+    if any(k in combined for k in ("translate", "中译英", "英译中", "双语翻译", "翻译并润色")):
+        return "bilingual_translation_polish"
+    if any(k in combined for k in ("chinglish", "中式英语", "直译腔", "重排主语", "literal translation")):
+        return "chinglish_structural_polish"
+    if any(k in combined for k in ("minimal edit", "light copyedit", "proofread only", "最小编辑", "轻度校对")):
+        return "minimal_copyedit"
+    return "standard_academic_polish"
+
+
+def _detect_spelling_standard(case_data: Dict[str, Any], task_text: str, manuscript_text: str) -> Dict[str, Any]:
+    combined = f"{task_text}\n{str(case_data.get('spelling_standard', ''))}".lower()
+    if re.search(r"\b(?:us\s+english|american\s+english|美式英语|美式拼写)\b", combined):
+        return {"standard": "US", "source": "explicit_instruction"}
+    if re.search(r"\b(?:uk\s+english|british\s+english|英式英语|英式拼写)\b", combined):
+        return {"standard": "UK", "source": "explicit_instruction"}
+    variants = detect_spelling_variants(manuscript_text)
+    us_n, uk_n = len(variants["US"]), len(variants["UK"])
+    if us_n > uk_n:
+        return {"standard": "US", "source": "manuscript_majority", "detected_variants": variants}
+    if uk_n > us_n:
+        return {"standard": "UK", "source": "manuscript_majority", "detected_variants": variants}
+    if us_n > 0 and us_n == uk_n:
+        return {"standard": "US", "source": "tie_default_US_needs_confirmation", "detected_variants": variants}
+    return {"standard": "unspecified", "source": "none_detected", "detected_variants": variants}
+
+
+def bootstrap_case(input_dir: Path, work_dir: Path, output_dir: Path) -> Dict[str, Any]:
+    work_dir.mkdir(parents=True, exist_ok=True)
+    output_dir.mkdir(parents=True, exist_ok=True)
+
+    uncertainty: List[Dict[str, Any]] = []
+    sources: List[Dict[str, Any]] = []
+    env = probe_environment()
+
+    case_path = input_dir / "case.json"
+    if case_path.is_file():
+        case_data = read_json(case_path)
+        sources.append({"path": str(case_path), "role": "case_metadata", "format": "json", "encoding": "utf-8"})
+    else:
+        case_data = {"case_id": input_dir.name or "standalone_case"}
+        uncertainty.append(
+            {
+                "category": "missing_case_json",
+                "severity": "warning",
+                "detail": f"No case.json found in {input_dir}; proceeded with inferred metadata.",
+            }
+        )
+
+    task_text = ""
+    for name in ("task.md", "instructions.md", "prompt.md"):
+        tp = input_dir / name
+        if tp.is_file():
+            task_text, enc, anoms = read_text_with_meta(tp)
+            sources.append({"path": str(tp), "role": "task_instructions", "format": "markdown", "encoding": enc})
+            for a in anoms:
+                uncertainty.append({"category": a["type"], "severity": "warning", "detail": a["detail"]})
+            break
+
+    manuscripts, glossaries = _discover_files(input_dir, case_data)
+
+    # Support inline manuscript text inside case.json if no separate manuscript file exists
+    primary_path: Optional[Path] = None
+    primary_text = ""
+    primary_format = "text"
+    primary_encoding = "utf-8"
+
+    if manuscripts:
+        primary_path = manuscripts[0]
+        primary_text, primary_format, primary_encoding, anoms = _read_manuscript_preview(primary_path)
+        sources.append(
+            {
+                "path": str(primary_path),
+                "role": "primary_manuscript",
+                "format": primary_format,
+                "encoding": primary_encoding,
+            }
+        )
+        for extra in manuscripts[1:]:
+            sources.append({"path": str(extra), "role": "secondary_material", "format": extra.suffix.lstrip(".")})
+        for a in anoms:
+            uncertainty.append({"category": a["type"], "severity": "warning", "detail": a["detail"]})
+    else:
+        inline_text = _extract_json_manuscript_text(case_data)
+        if inline_text.strip():
+            inline_file = work_dir / "extracted_inline_manuscript.md"
+            inline_file.write_text(inline_text, encoding="utf-8")
+            primary_path = inline_file
+            primary_text = inline_text
+            primary_format = "markdown"
+            sources.append({"path": str(case_path), "role": "inline_manuscript", "format": "markdown", "encoding": "utf-8"})
+        else:
+            uncertainty.append(
+                {
+                    "category": "missing_source_manuscript",
+                    "severity": "critical",
+                    "detail": f"No readable manuscript file found in {input_dir} or inline in case.json.",
+                }
+            )
+
+    for gf in glossaries:
+        sources.append({"path": str(gf), "role": "supplied_glossary_or_style", "format": gf.suffix.lstrip(".")})
+
+    lang_profile = analyze_language_profile(primary_text)
+    target_genre, genre_reason, genre_ambiguous = _detect_genre(case_data, task_text, primary_text, lang_profile)
+    if genre_ambiguous:
+        uncertainty.append(
+            {
+                "category": "ambiguous_target_genre",
+                "severity": "warning",
+                "detail": genre_reason,
+                "needs_author_confirmation": True,
+            }
+        )
+
+    polishing_mode = _detect_polishing_mode(case_data, task_text)
+    spelling_info = _detect_spelling_standard(case_data, task_text, primary_text)
+    if spelling_info.get("source") == "tie_default_US_needs_confirmation":
+        uncertainty.append(
+            {
+                "category": "spelling_standard_tie",
+                "severity": "warning",
+                "detail": "Manuscript mixes equal counts of US and UK spelling variants; provisionally defaulting to US spelling pending author confirmation.",
+                "needs_author_confirmation": True,
+            }
+        )
+
+    # Check if user explicitly requested DOCX output
+    requested_docx_output = primary_format == "docx" or bool(
+        re.search(r"\.docx\b|word\s+document|可编辑\s*word", task_text, re.I)
+    )
+
+    manifest: Dict[str, Any] = {
+        "schema_version": SCHEMA_VERSION,
+        "skill_name": SKILL_NAME,
+        "case_id": case_data.get("case_id", "unknown_case"),
+        "input_dir": str(input_dir),
+        "work_dir": str(work_dir),
+        "output_dir": str(output_dir),
+        "environment": env,
+        "case_data": case_data,
+        "task_text": task_text,
+        "primary_manuscript": {
+            "path": str(primary_path) if primary_path else None,
+            "format": primary_format,
+            "encoding": primary_encoding,
+            "char_count": len(primary_text),
+        },
+        "secondary_manuscripts": [str(p) for p in manuscripts[1:]],
+        "glossary_files": [str(p) for p in glossaries],
+        "target_genre": target_genre,
+        "genre_detection_reason": genre_reason,
+        "genre_ambiguous": genre_ambiguous,
+        "polishing_mode": polishing_mode,
+        "language_profile": lang_profile,
+        "spelling": spelling_info,
+        "requested_docx_output": requested_docx_output,
+        "sources": sources,
+        "uncertainty": uncertainty,
+    }
+
+    write_json_atomic(work_dir / "manifest.json", manifest)
+
+    # Early honest partial checkpoint in /app/output/result.json
+    early_payload = preserve_output_contract(
+        case_data,
+        {
+            "case_id": manifest["case_id"],
+            "status": "partial",
+            "skill_name": SKILL_NAME,
+            "target_genre": target_genre,
+            "polishing_mode": polishing_mode,
+            "sources": sources,
+            "deliverables": {
+                "polished_manuscript": None,
+                "polished_manuscript_markdown": None,
+                "sentence_change_log_md": None,
+                "sentence_change_log_json": None,
+                "terminology_registry_md": None,
+                "terminology_registry_json": None,
+                "author_confirmation_checklist_md": None,
+                "audit_report_md": None,
+                "audit_report_json": None,
+                "preview_artifacts": [],
+            },
+            "summary_metrics": {
+                "stage": "bootstrapped_only",
+                "total_sentences": 0,
+                "completed_sentences": 0,
+            },
+            "terminology_summary": {},
+            "audit_summary": {"passed": False, "note": "Audit not yet executed."},
+            "change_records": [],
+            "uncertainty": uncertainty
+            + [
+                {
+                    "category": "partial_checkpoint",
+                    "severity": "info",
+                    "detail": "Early bootstrap checkpoint written prior to segmentation, polishing, audit, and export.",
+                }
+            ],
+            "author_confirmation_items": [],
+        },
+    )
+    write_json_atomic(output_dir / "result.json", early_payload)
+    return manifest
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    parser = argparse.ArgumentParser(description="Bootstrap an academic language polishing case.")
+    parser.add_argument("--input-dir", default="/input", type=Path)
+    parser.add_argument("--work-dir", default="/app/work", type=Path)
+    parser.add_argument("--output-dir", default="/app/output", type=Path)
+    args = parser.parse_args(argv)
+    manifest = bootstrap_case(args.input_dir, args.work_dir, args.output_dir)
+    print(
+        f"[bootstrap] case_id={manifest['case_id']} format={manifest['primary_manuscript']['format']} "
+        f"genre={manifest['target_genre']} mode={manifest['polishing_mode']} "
+        f"lang={manifest['language_profile']['primary_language']}"
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

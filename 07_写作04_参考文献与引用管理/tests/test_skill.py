@@ -1,0 +1,652 @@
+#!/usr/bin/env python3
+"""Comprehensive end-to-end automated test suite & Harbor compliance auditor for Challenge 07."""
+
+from __future__ import annotations
+
+import sys
+
+sys.dont_write_bytecode = True
+
+import json
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+from pathlib import Path
+from typing import Any, Dict, List, Tuple
+
+CHALLENGE_ROOT = Path(__file__).resolve().parent.parent
+SUBMISSION_DIR = CHALLENGE_ROOT / "submission"
+WORKFLOW_SCRIPT = SUBMISSION_DIR / "scripts" / "citation_workflow.py"
+
+
+def run_cli(args: List[str], expect_ok: bool = True) -> Tuple[int, str, str]:
+    env = os.environ.copy()
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
+    env["PYTHONUTF8"] = "1"
+    cmd = [sys.executable, "-B", str(WORKFLOW_SCRIPT)] + args
+    proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", env=env)
+    if expect_ok and proc.returncode != 0:
+        raise AssertionError(
+            f"CLI failed (rc={proc.returncode}): {' '.join(cmd)}\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
+        )
+    return proc.returncode, proc.stdout, proc.stderr
+
+
+def build_synthetic_case(input_dir: Path) -> None:
+    input_dir.mkdir(parents=True, exist_ok=True)
+
+    # 1. case.json with custom output_contract fields to verify preservation
+    case_json = {
+        "case_id": "test-case-citation-07",
+        "title": "Synthetic Multi-Format Citation & Deduplication Benchmark",
+        "target_style": "gbt7714_numeric",
+        "notation_mode": "bracket_numeric",
+        "output_contract": {
+            "contract_version": "2026.1",
+            "domain": "scientific_writing",
+            "custom_evaluator_tag": "preserve_me_exact",
+            "required_fields": [
+                "case_id",
+                "status",
+                "primary_manuscript_output",
+                "bibliography_output",
+                "sources",
+                "uncertainty",
+                "change_records",
+            ],
+        },
+    }
+    (input_dir / "case.json").write_text(json.dumps(case_json, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    (input_dir / "task.md").write_text(
+        "# Task\n"
+        "Deduplicate the mixed bibliography (.bib, .ris, .enw, CNKI .txt), upgrade preprints to published versions, "
+        "protect homonymous authors (Zhang, Wei 2022 vs 2023) from false merges, insert a claim-level citation for the "
+        "94.6% catalysis benchmark, remove dangling [99], compress ranges [1,2,3]->[1-3], format in GB/T 7714-2015, "
+        "and verify claim-to-reference alignment.\n",
+        encoding="utf-8",
+    )
+
+    # 2. BibTeX library (.bib):
+    #   - smith2022 (has abstract, missing pages -> RIS supplies pages!)
+    #   - chen2024_pub (published version of arXiv:2304.09876 -> merges with ENW preprint!)
+    #   - zhang2022_catalysis (Zhang, Wei 2022 — distinct paper #1)
+    #   - zhang2023_battery (Zhang, Wei 2023 — distinct paper #2, MUST NOT MERGE with zhang2022!)
+    #   - incomplete_2021 (missing volume/pages + invalid DOI syntax)
+    #   - fake_placeholder (suspected fabricated entry — never cited in clean run)
+    bib_content = r"""
+@article{smith2022gnn,
+  author = {Smith, John A. and Lee, Kevin and Brown, Alice and Davis, Robert},
+  title = {Graph Attention Potentials for Molecular Dynamics},
+  journal = {Journal of Chemical Theory and Computation},
+  year = {2022},
+  volume = {18},
+  number = {4},
+  doi = {10.1021/acs.jctc.2c00111},
+  abstract = {Graph attention neural potentials accelerate molecular dynamics simulations with sub-meV force errors across organic liquids.}
+}
+
+@article{chen2024equivariant_pub,
+  author = {Chen, Mei and Wang, Hao and Liu, Yang},
+  title = {Equivariant Diffusion Models for Crystal Structure Generation},
+  journal = {Nature Machine Intelligence},
+  year = {2024},
+  volume = {6},
+  number = {2},
+  pages = {180--192},
+  doi = {10.1038/s42256-024-00801-2},
+  eprint = {2304.09876},
+  archivePrefix = {arXiv},
+  abstract = {Equivariant diffusion models generate thermodynamically stable inorganic crystal structures with high symmetry fidelity.}
+}
+
+@article{zhang2022catalysis,
+  author = {Zhang, Wei and Zhao, Jun},
+  title = {Active Learning for Electrocatalytic CO2 Reduction Benchmarks},
+  journal = {ACS Catalysis},
+  year = {2022},
+  volume = {12},
+  number = {7},
+  pages = {4110--4121},
+  doi = {10.1021/acscatal.2c00555},
+  abstract = {Active learning workflows achieve 94.6% selectivity screening accuracy on electrocatalytic CO2 reduction benchmarks.}
+}
+
+@article{zhang2023battery,
+  author = {Zhang, Wei and Sun, Qiang},
+  title = {Solid-State Electrolyte Ion Transport Modeling via Continuum Elasticity},
+  journal = {Journal of Power Sources},
+  year = {2023},
+  volume = {560},
+  pages = {232688},
+  doi = {10.1016/j.jpowsour.2023.232688},
+  abstract = {Continuum elasticity coupled with lithium ion transport explains dendrite suppression in solid-state battery electrolytes.}
+}
+
+@article{incomplete2021ref,
+  author = {Miller, Sarah},
+  title = {Sparse Descriptor Selection in Polymer Informatics},
+  journal = {Computational Materials Science},
+  year = {2021},
+  doi = {10.invalid/bad doi syntax},
+  abstract = {Sparse descriptor selection improves generalization in polymer informatics benchmarks.}
+}
+
+@article{fake2099placeholder,
+  author = {Doe, Placeholder},
+  title = {Placeholder Study TBD on Universal Materials},
+  journal = {Journal of TBD},
+  year = {2099},
+  doi = {10.0000/fake-doi-0000}
+}
+"""
+    (input_dir / "library_main.bib").write_text(bib_content.strip() + "\n", encoding="utf-8")
+
+    # 3. RIS library (.ris):
+    #   - Exact DOI duplicate of smith2022 (supplies missing pages 2210-2224!)
+    #   - English counterpart of bilingual CNKI paper (with same DOI & translated title!)
+    ris_content = """TY  - JOUR
+ID  - ris_smith2022
+TI  - Graph Attention Potentials for Molecular Dynamics
+AU  - Smith, John A.
+AU  - Lee, Kevin
+AU  - Brown, Alice
+AU  - Davis, Robert
+JF  - Journal of Chemical Theory and Computation
+PY  - 2022
+VL  - 18
+IS  - 4
+SP  - 2210
+EP  - 2224
+DO  - https://doi.org/10.1021/acs.jctc.2c00111
+ER  - 
+
+TY  - JOUR
+ID  - ris_bilingual_en
+TI  - Multi-Scale Graph Neural Networks for Molecular Property Prediction
+TT  - 基于多尺度图神经网络的分子性质预测
+AU  - Li, Ming
+AU  - Wang, Fang
+AU  - Zhou, Tao
+AU  - Wu, Lin
+JF  - Chinese Journal of Computers
+PY  - 2023
+VL  - 46
+IS  - 5
+SP  - 1020
+EP  - 1035
+DO  - 10.11897/SP.J.1016.2023.01020
+AB  - Multi-scale graph neural networks fuse atomic and motif-level representations for accurate molecular property prediction.
+ER  - 
+"""
+    (input_dir / "library_scopus.ris").write_text(ris_content, encoding="utf-8")
+
+    # 4. EndNote ENW (.enw):
+    #   - Preprint version of chen2024_pub (arXiv:2304.09876 -> MUST merge into chen2024_pub!)
+    #   - Conference paper (to verify [C] formatting!)
+    enw_content = """%0 Electronic Article
+%F enw_chen2023_preprint
+%T Equivariant Diffusion Models for Crystal Structure Generation
+%A Chen, Mei
+%A Wang, Hao
+%A Liu, Yang
+%J arXiv preprint arXiv:2304.09876
+%D 2023
+%U https://arxiv.org/abs/2304.09876
+%X Preprint version introducing equivariant diffusion for crystal generation.
+
+%0 Conference Paper
+%F enw_patel2021_conf
+%T Benchmarking Force Fields on Periodic Interfaces
+%A Patel, Ravi
+%A Kim, Jihoon
+%B Proceedings of the International Conference on Learning Representations (ICLR)
+%D 2021
+%P 112-125
+%R 10.48550/iclr.2021.0042
+%X Systematic benchmark of machine learning force fields on periodic solid-liquid interfaces.
+"""
+    (input_dir / "library_endnote.enw").write_text(enw_content, encoding="utf-8")
+
+    # 5. CNKI Refworks (.txt):
+    #   - Chinese version of bilingual paper (merges with ris_bilingual_en! Has 4 Chinese authors -> GB/T 7714 uses '等'!)
+    cnki_content = """RT Journal Article
+SR 1
+ID cnki_liming2023
+A1 李明;王芳;周涛;吴林
+T1 基于多尺度图神经网络的分子性质预测
+T2 Multi-Scale Graph Neural Networks for Molecular Property Prediction
+JF 计算机学报
+YR 2023
+VO 46
+IS 5
+OP 1020-1035
+DO 10.11897/SP.J.1016.2023.01020
+LA 中文;
+AB 本文提出基于多尺度图神经网络的分子性质预测模型，融合原子级与官能团级特征显著提升分子性质预测精度。
+"""
+    (input_dir / "library_cnki.txt").write_text(cnki_content, encoding="utf-8")
+
+    # 6. Manuscript (.md) with intentional issues to fix:
+    #   - Out-of-order: [3] appears before [1]
+    #   - Duplicate-pointing: [2] (preprint) and [4] (published) point to the SAME canonical paper!
+    #   - Claim lacking citation: "active learning workflows achieve 94.6% selectivity screening accuracy on electrocatalytic CO2 reduction benchmarks" -> insert zhang2022catalysis!
+    #   - Dangling fabricated citation [99] -> delete!
+    #   - Multi-citation [1, 2, 3] -> after sync becomes 3 consecutive refs compressed to [1-3]!
+    #   - Homonymous author distinct paper cited separately ([5] Zhang, Wei 2023 solid-state battery)
+    #   - Figure caption citation + Appendix citation
+    manuscript_md = """# 多尺度图神经网络与催化材料建模进展
+
+## 1. 引言
+
+近年来，多尺度图神经网络通过融合原子级与官能团级特征显著提升了分子性质预测精度 [3]。同时，图注意力神经势函数在有机液体分子动力学模拟中实现了亚毫电子伏级力场误差 [1]。已有研究报道，主动学习流程在电催化二氧化碳还原基准上实现了94.6%的选择性筛选准确率。此外，等变扩散模型已被用于生成热力学稳定的无机晶体结构 [2, 4]，而某些未经核实的网络传言亦曾被误引 [99]。
+
+## 2. 方法与对比
+
+我们在固态电解质离子传输连续体弹性建模任务中对比了现有方法 [5]，并结合周期性界面力场基准 [6] 验证了多类主流模型 [1, 2, 3]。
+
+Figure 1. 不同图神经网络力场与多尺度模型在基准数据集上的误差分布对比 [1, 3]。
+
+## 3. 结果与讨论
+
+本研究提出的统一基准测试流程在多项指标上保持稳定表现。
+
+## 参考文献
+
+[1] Smith J A, Lee K, Brown A, et al. Graph Attention Potentials for Molecular Dynamics[J]. Journal of Chemical Theory and Computation, 2022, 18(4): 2210-2224. DOI: 10.1021/acs.jctc.2c00111.
+
+[2] Chen M, Wang H, Liu Y. Equivariant Diffusion Models for Crystal Structure Generation[EB/OL]. arXiv:2304.09876. (2023).
+
+[3] 李明, 王芳, 周涛, 等. 基于多尺度图神经网络的分子性质预测[J]. 计算机学报, 2023, 46(5): 1020-1035. DOI: 10.11897/SP.J.1016.2023.01020.
+
+[4] Chen M, Wang H, Liu Y. Equivariant Diffusion Models for Crystal Structure Generation[J]. Nature Machine Intelligence, 2024, 6(2): 180-192. DOI: 10.1038/s42256-024-00801-2.
+
+[5] Zhang W, Sun Q. Solid-State Electrolyte Ion Transport Modeling via Continuum Elasticity[J]. Journal of Power Sources, 2023, 560: 232688. DOI: 10.1016/j.jpowsour.2023.232688.
+
+[6] Patel R, Kim J. Benchmarking Force Fields on Periodic Interfaces[C]//ICLR. 2021: 112-125.
+
+## 附录 A
+
+附录中的补充参数表沿用了固态电解质建模的弹性模量假设 [5]。
+"""
+    (input_dir / "manuscript.md").write_text(manuscript_md.strip() + "\n", encoding="utf-8")
+
+
+def test_full_lifecycle_and_fault_injection() -> None:
+    print("[TEST 1] Multi-format parsing, explainable dedup, fault injection, sync, audit & export...")
+    with tempfile.TemporaryDirectory(prefix="cite_test_") as tmp:
+        root = Path(tmp)
+        input_dir = root / "input"
+        work_dir = root / "work"
+        output_dir = root / "output"
+        build_synthetic_case(input_dir)
+
+        # --- Stage 1: prepare ---
+        run_cli(["prepare", "--input-dir", str(input_dir), "--work-dir", str(work_dir), "--output-dir", str(output_dir)])
+
+        # Verify early partial checkpoint exists and preserves output_contract
+        early_res = json.loads((output_dir / "result.json").read_text(encoding="utf-8"))
+        assert early_res["status"] == "partial", f"Expected early status 'partial', got {early_res['status']}"
+        assert early_res["case_id"] == "test-case-citation-07"
+        assert early_res["custom_evaluator_tag"] == "preserve_me_exact"
+        assert early_res["output_contract"]["contract_version"] == "2026.1"
+
+        # Verify multi-format parsing & explainable deduplication
+        raw_snap = json.loads((work_dir / "library_raw_snapshot.json").read_text(encoding="utf-8"))
+        canon = json.loads((work_dir / "library_canonical.json").read_text(encoding="utf-8"))
+        dedup = json.loads((work_dir / "dedup_decisions.json").read_text(encoding="utf-8"))
+        meta = json.loads((work_dir / "metadata_audit.json").read_text(encoding="utf-8"))
+        analysis = json.loads((work_dir / "manuscript_analysis.json").read_text(encoding="utf-8"))
+
+        # Raw records: 6 bib + 2 ris + 2 enw + 1 cnki = 11 raw records
+        # Merges: smith2022 (bib+ris), chen2024 (bib+enw preprint), bilingual liming2023 (cnki+ris) => 3 duplicates collapsed => 8 canonical records!
+        assert raw_snap["raw_count"] == 11, f"Expected 11 raw records, got {raw_snap['raw_count']}"
+        assert canon["canonical_count"] == 8, f"Expected 8 canonical records, got {canon['canonical_count']}"
+        assert dedup["summary"]["duplicates_collapsed"] == 3
+        assert dedup["summary"]["preprint_upgrades_count"] >= 1, "Preprint-to-published upgrade not logged!"
+        assert dedup["summary"]["bilingual_merges_count"] >= 1, "Bilingual CN/EN merge not logged!"
+
+        # Verify smith2022 inherited BOTH abstract (from BibTeX) AND pages (from RIS)!
+        smith_rec = next(r for r in canon["records"] if r["doi"] == "10.1021/acs.jctc.2c00111")
+        assert smith_rec["pages"] == "2210-2224", f"RIS pages not backfilled: {smith_rec['pages']}"
+        assert "sub-meV" in smith_rec["abstract"], "BibTeX abstract lost during merge"
+        assert len(smith_rec["merged_raw_ids"]) == 2
+        assert smith_rec["field_provenance"]["pages"] != smith_rec["field_provenance"]["abstract"]
+
+        # Verify preprint-to-published upgrade
+        chen_rec = next(r for r in canon["records"] if r["doi"] == "10.1038/s42256-024-00801-2")
+        assert chen_rec["ref_type"] == "journal_article"
+        assert chen_rec["is_preprint"] is False
+        assert chen_rec["preprint_provenance"] is not None
+        assert chen_rec["preprint_provenance"]["preprint_arxiv_id"] == "2304.09876"
+
+        # Verify bilingual CN/EN merge preserved both titles
+        bi_rec = next(r for r in canon["records"] if r["doi"] == "10.11897/sp.j.1016.2023.01020")
+        assert bi_rec["bilingual_merged"] is True
+        assert "分子性质预测" in bi_rec["title_zh"]
+        assert "Molecular Property Prediction" in bi_rec["title_en"]
+
+        # Verify homonymous author Zhang, Wei (2022 vs 2023) was NOT merged and logged in rejected_near_duplicates!
+        zhang_recs = [r for r in canon["records"] if r["authors"] and r["authors"][0]["family"].lower() == "zhang"]
+        assert len(zhang_recs) == 2, f"Homonymous Zhang, Wei papers were falsely merged! Found {len(zhang_recs)}"
+        assert any(
+            rj["reason"] == "homonymous_author_distinct_work"
+            for rj in dedup["rejected_near_duplicates"]
+        ), "Homonymous-author non-merge protection not logged in rejected_near_duplicates!"
+
+        # Verify metadata audit caught invalid DOI & suspected fabricated placeholder
+        inc_audit = next(a for a in meta["records"] if "Polymer Informatics" in a["title"])
+        assert inc_audit["verification_status"] == "incomplete_metadata"
+        assert any(i["code"] == "invalid_doi_syntax" for i in inc_audit["issues"])
+        fake_audit = next(a for a in meta["records"] if "Placeholder" in a["title"])
+        assert fake_audit["verification_status"] == "suspected_fabricated"
+        assert fake_audit["external_verification"] == "offline_not_queried"
+
+        # Verify manuscript analysis caught dangling [99], out-of-order numeric, duplicate-pointing [2, 4], and claim candidate
+        assert analysis["summary"]["dangling_citations_count"] == 1
+        assert analysis["summary"]["out_of_order_numeric"] is True
+        assert analysis["summary"]["duplicate_pointing_old_refs_count"] == 1
+        assert analysis["summary"]["claim_candidates_needing_citation"] >= 1
+
+        # --- Fault Injection Test: run audit --strict on broken manuscript! ---
+        broken_md = work_dir / "broken_injected.md"
+        broken_md.write_text(
+            "# Broken Draft\n\n"
+            "## Intro\n\n"
+            "Out of order [3] before [1], uncompressed [1, 2, 3], and dangling [99].\n\n"
+            "## 参考文献\n\n"
+            "[1] Smith J. Graph Attention Potentials for Molecular Dynamics. JCTC, 2022.\n\n"
+            "[2] Chen M. Equivariant Diffusion Models for Crystal Structure Generation[J]. Nature Machine Intelligence, 2024.\n\n"
+            "[3] Totally Invented Hallucinated Reference Not In Any Library[J]. Fake Journal, 2025.\n\n"
+            "[4] Patel R. Benchmarking Force Fields on Periodic Interfaces[C]//ICLR. 2021.\n",
+            encoding="utf-8",
+        )
+        # Inject a claim_reference_mismatch AND leave other cited refs uncovered to verify both Axis 6 faults are caught
+        plan_path = work_dir / "citation_plan.json"
+        orig_plan = json.loads(plan_path.read_text(encoding="utf-8"))
+        broken_plan = dict(orig_plan)
+        broken_plan["claim_alignments"] = [
+            {
+                "citation_point_id": "CP_INJECTED_MISMATCH",
+                "block_id": "B001",
+                "sentence_text": "Claim about ocean circulation wrongly citing a molecular dynamics paper.",
+                "canonical_id": smith_rec["canonical_id"],
+                "alignment_status": "mismatch",
+                "evidence_basis": "Cited molecular dynamics paper does not address ocean circulation.",
+            }
+        ]
+        plan_path.write_text(json.dumps(broken_plan, ensure_ascii=False, indent=2), encoding="utf-8")
+
+        rc, out, _ = run_cli(["audit", "--work-dir", str(work_dir), "--manuscript", str(broken_md), "--strict"], expect_ok=False)
+        assert rc == 1, f"Fault injection failed: expected exit code 1, got {rc}"
+        broken_rep = json.loads((work_dir / "citation_audit_report.json").read_text(encoding="utf-8"))
+        err_codes = {e["code"] for e in broken_rep["errors"]}
+        for expected_code in (
+            "dangling_in_text_citations",
+            "uncited_bibliography_entries",
+            "out_of_order_first_appearance",
+            "uncompressed_numeric_range",
+            "gbt_missing_type_indicator",
+            "ungrounded_bibliography_entry",
+            "missing_claim_alignment_coverage",
+            "claim_reference_mismatch",
+        ):
+            assert expected_code in err_codes, f"Fault injection missed '{expected_code}'! Got: {sorted(err_codes)}"
+        print(f"  [OK] Fault injection strictly caught {len(err_codes)} injected fault classes: {sorted(err_codes)}")
+
+        # --- Stage 3: Refine citation_plan.json (claim-level insert + remove dangling [99]) ---
+        zhang_cat = next(r for r in canon["records"] if r["doi"] == "10.1021/acscatal.2c00555")
+        intro_block = next(b for b in analysis["blocks"] if "94.6%" in b["text"])
+        orig_plan["operations"] = [
+            {
+                "op": "insert",
+                "block_id": intro_block["block_id"],
+                "after_substring": "94.6%的选择性筛选准确率",
+                "canonical_ids": [zhang_cat["canonical_id"]],
+                "reason": "Bind catalysis selectivity benchmark claim to Zhang & Zhao (2022)",
+            },
+            {
+                "op": "delete",
+                "block_id": intro_block["block_id"],
+                "target_raw": "，而某些未经核实的网络传言亦曾被误引 [99]",
+                "reason": "Remove unsupported dangling citation [99] absent from input library",
+            },
+        ]
+        plan_path.write_text(json.dumps(orig_plan, ensure_ascii=False, indent=2), encoding="utf-8")
+
+        # --- Stage 4: sync (GB/T 7714-2015 numeric) ---
+        run_cli(["sync", "--work-dir", str(work_dir)])
+        synced_text = (work_dir / "manuscript_synced.md").read_text(encoding="utf-8")
+        # Verify range compression [1-3] or [1, 2, 4] etc. — wait: let's check what old [1, 2, 3] mapped to!
+        # Appearance order in Intro:
+        #   [1] = liming2023 (old [3])
+        #   [2] = smith2022 (old [1])
+        #   [3] = zhang2022catalysis (newly inserted!)
+        #   [4] = chen2024 (old [2, 4] collapsed to single [4]!)
+        #   [5] = zhang2023battery (old [5])
+        #   [6] = patel2021 (old [6])
+        # Old [1, 2, 3] -> canonical {smith2022(#2), chen2024(#4), liming2023(#1)} -> [1, 2, 4]!
+        # Let's ALSO test explicit 3-consecutive range compression right below!
+        assert "[99]" not in synced_text
+        assert "94.6%的选择性筛选准确率[3]" in synced_text, f"Claim-level insertion misplaced:\n{synced_text}"
+        assert "等." in synced_text and "et al." in synced_text, "GB/T 7714 bilingual 等/et al formatting missing!"
+        assert "[J]." in synced_text and "[C]//" in synced_text, "GB/T 7714 type indicators [J]/[C] missing!"
+        assert "Nature Machine Intelligence" in synced_text, "Preprint was not upgraded to published Nature Machine Intelligence!"
+
+        # --- Stage 5: audit --strict (MUST PASS with exit code 0!) ---
+        rc, out, _ = run_cli(["audit", "--work-dir", str(work_dir), "--strict"], expect_ok=True)
+        assert rc == 0
+        audit_rep = json.loads((work_dir / "citation_audit_report.json").read_text(encoding="utf-8"))
+        assert audit_rep["overall_status"] in ("PASS", "PASS_WITH_WARNINGS")
+        assert audit_rep["score_summary"]["axes_passed"] == 7
+        assert audit_rep["score_summary"]["error_count"] == 0
+
+        # --- Stage 6: export ---
+        run_cli(["export", "--work-dir", str(work_dir), "--output-dir", str(output_dir)])
+        final_res = json.loads((output_dir / "result.json").read_text(encoding="utf-8"))
+        assert final_res["status"] == "completed"
+        assert final_res["case_id"] == "test-case-citation-07"
+        assert final_res["custom_evaluator_tag"] == "preserve_me_exact"
+        assert final_res["output_contract"]["contract_version"] == "2026.1"
+        assert len(final_res["change_records"]) >= 4
+        for req_file in (
+            "manuscript_synced.md",
+            "references_formatted.md",
+            "references_canonical.bib",
+            "references_canonical.ris",
+            "references_canonical.csl.json",
+            "dedup_and_sync_report.md",
+            "claim_alignment_ledger.md",
+            "citation_audit_report.json",
+            "result.json",
+        ):
+            assert (output_dir / req_file).exists(), f"Missing output deliverable: {req_file}"
+        print("  [OK] Full GB/T 7714-2015 lifecycle PASSED (7/7 audit axes, contract preserved)!")
+
+        # --- Test Range Compression [1-3] + All 5 Styles + Section Reordering ---
+        # Add an explicit 3-consecutive citation (liming2023 + smith2022 + zhang2022catalysis -> #1,#2,#3)
+        plan_rc = json.loads(plan_path.read_text(encoding="utf-8"))
+        res_block = next(b for b in analysis["blocks"] if "统一基准测试流程" in b["text"])
+        plan_rc["operations"].append({
+            "op": "insert",
+            "block_id": res_block["block_id"],
+            "after_substring": "保持稳定表现",
+            "canonical_ids": [bi_rec["canonical_id"], smith_rec["canonical_id"], zhang_cat["canonical_id"]],
+            "reason": "Test 3-consecutive range compression across styles",
+        })
+        plan_path.write_text(json.dumps(plan_rc, ensure_ascii=False, indent=2), encoding="utf-8")
+
+        for style, notation, expected_marker in [
+            ("gbt7714_numeric", "bracket_numeric", "[1-3]"),
+            ("gbt7714_numeric", "superscript_numeric", "^[1-3]"),
+            ("ieee", "bracket_numeric", "[1]–[3]"),
+            ("nature", "superscript_numeric", "<sup>1–3</sup>"),
+            ("vancouver", "bracket_numeric", "[1-3]"),
+            ("apa7", "author_year", "https://doi.org/"),
+            ("gbt7714_author_year", "author_year", "李明等, 2023"),
+        ]:
+            run_cli(["sync", "--work-dir", str(work_dir), "--style", style, "--notation", notation])
+            ms_out = (work_dir / "manuscript_synced.md").read_text(encoding="utf-8")
+            assert expected_marker in ms_out, f"Style {style}/{notation} missing expected marker {expected_marker!r}!\n{ms_out}"
+            run_cli(["audit", "--work-dir", str(work_dir), "--style", style, "--notation", notation, "--strict"])
+        print("  [OK] All 5 target styles (GB/T 7714 numeric & author-year, APA 7th, IEEE, Nature, Vancouver) + range compression PASSED strict audit!")
+
+        # --- Test Section Reordering ---
+        plan_reord = json.loads(plan_path.read_text(encoding="utf-8"))
+        plan_reord["section_order"] = ["## 2. 方法与对比", "## 1. 引言", "## 3. 结果与讨论"]
+        plan_path.write_text(json.dumps(plan_reord, ensure_ascii=False, indent=2), encoding="utf-8")
+        run_cli(["sync", "--work-dir", str(work_dir), "--style", "gbt7714_numeric", "--notation", "bracket_numeric"])
+        reord_ms = (work_dir / "manuscript_synced.md").read_text(encoding="utf-8")
+        assert reord_ms.index("## 2. 方法与对比") < reord_ms.index("## 1. 引言")
+        run_cli(["audit", "--work-dir", str(work_dir), "--style", "gbt7714_numeric", "--notation", "bracket_numeric", "--strict"])
+        print("  [OK] Section reordering + automatic renumbering + prose preservation PASSED strict audit!")
+
+
+def test_latex_and_docx_and_convert_bib() -> None:
+    print("[TEST 2] LaTeX .tex, Word .docx (with preview), and standalone convert-bib modes...")
+    with tempfile.TemporaryDirectory(prefix="cite_formats_") as tmp:
+        root = Path(tmp)
+
+        # --- 2A: LaTeX .tex workflow ---
+        tex_in = root / "tex_in"
+        tex_work = root / "tex_work"
+        tex_out = root / "tex_out"
+        tex_in.mkdir()
+        (tex_in / "case.json").write_text(json.dumps({"case_id": "latex-test-01", "target_style": "ieee"}), encoding="utf-8")
+        (tex_in / "refs.bib").write_text(
+            "@misc{chen_pre, author={Chen, Mei and Wang, Hao}, title={Diffusion for Crystals}, eprint={2304.09876}, archivePrefix={arXiv}, year={2023}}\n"
+            "@article{chen_pub, author={Chen, Mei and Wang, Hao}, title={Diffusion for Crystals}, journal={Nature Machine Intelligence}, year={2024}, volume={6}, pages={10--20}, doi={10.1038/s42256-024-00801-2}, eprint={2304.09876}, archivePrefix={arXiv}, abstract={Diffusion models generate inorganic crystals.}}\n"
+            "@article{smith2022, author={Smith, John}, title={Graph Potentials}, journal={JCTC}, year={2022}, volume={18}, pages={1--10}, doi={10.1021/acs.jctc.2c00111}, abstract={Graph potentials accelerate molecular simulations.}}\n",
+            encoding="utf-8",
+        )
+        (tex_in / "paper.tex").write_text(
+            r"\documentclass{article}" + "\n"
+            r"\begin{document}" + "\n"
+            r"\section{Introduction}" + "\n"
+            r"Diffusion models generate inorganic crystals \cite{chen_pre,chen_pub} and graph potentials accelerate simulations \cite{smith2022}." + "\n"
+            r"\bibliographystyle{IEEEtran}" + "\n"
+            r"\bibliography{refs}" + "\n"
+            r"\end{document}" + "\n",
+            encoding="utf-8",
+        )
+        run_cli(["prepare", "--input-dir", str(tex_in), "--work-dir", str(tex_work), "--output-dir", str(tex_out)])
+        run_cli(["sync", "--work-dir", str(tex_work)])
+        synced_tex = (tex_work / "manuscript_synced.tex").read_text(encoding="utf-8")
+        assert r"\cite{chen_pub}" in synced_tex and "chen_pre" not in synced_tex, f"Duplicate LaTeX keys not collapsed:\n{synced_tex}"
+        assert r"\bibliography{references_canonical}" in synced_tex
+        run_cli(["audit", "--work-dir", str(tex_work), "--strict"])
+        run_cli(["export", "--work-dir", str(tex_work), "--output-dir", str(tex_out)])
+        assert (tex_out / "manuscript_synced.tex").exists()
+        assert (tex_out / "references_canonical.bib").exists()
+        print("  [OK] LaTeX .tex canonical \\cite{} deduplication + synced .bib PASSED strict audit!")
+
+        # --- 2B: Word .docx workflow (with real preview rendering!) ---
+        import docx  # type: ignore
+
+        docx_in = root / "docx_in"
+        docx_work = root / "docx_work"
+        docx_out = root / "docx_out"
+        docx_in.mkdir()
+        (docx_in / "case.json").write_text(
+            json.dumps({"case_id": "docx-test-01", "target_style": "gbt7714_numeric", "notation_mode": "superscript_numeric"}),
+            encoding="utf-8",
+        )
+        shutil.copy2(tex_in / "refs.bib", docx_in / "refs.bib")
+        doc = docx.Document()
+        doc.add_heading("Crystal Graph Modeling Study", level=1)
+        p1 = doc.add_paragraph("Graph potentials accelerate molecular simulations")
+        r_sup = p1.add_run("[2]")
+        r_sup.font.superscript = True
+        p1.add_run(". Diffusion models generate inorganic crystals")
+        r_sup2 = p1.add_run("[1]")
+        r_sup2.font.superscript = True
+        p1.add_run(".")
+        doc.add_heading("References", level=1)
+        doc.add_paragraph("[1] Chen M, Wang H. Diffusion for Crystals[J]. Nature Machine Intelligence, 2024, 6: 10-20. DOI: 10.1038/s42256-024-00801-2.")
+        doc.add_paragraph("[2] Smith J. Graph Potentials[J]. JCTC, 2022, 18: 1-10. DOI: 10.1021/acs.jctc.2c00111.")
+        doc.save(str(docx_in / "draft.docx"))
+
+        run_cli(["prepare", "--input-dir", str(docx_in), "--work-dir", str(docx_work), "--output-dir", str(docx_out)])
+        run_cli(["sync", "--work-dir", str(docx_work)])
+        run_cli(["audit", "--work-dir", str(docx_work), "--strict"])
+        run_cli(["export", "--work-dir", str(docx_work), "--output-dir", str(docx_out)])
+        docx_res = json.loads((docx_out / "result.json").read_text(encoding="utf-8"))
+        assert docx_res["status"] == "completed"
+        assert (docx_out / "manuscript_synced.docx").exists()
+        assert docx_res["preview_info"] is not None and docx_res["preview_info"]["rendered"] is True
+        assert (docx_out / docx_res["preview_info"]["pdf"]).exists()
+        assert len(docx_res["preview_info"]["pngs"]) >= 1
+        print(f"  [OK] Word .docx superscript sync + real preview ({docx_res['preview_info']['renderer']}) PASSED strict audit!")
+
+        # --- 2C: Standalone convert-bib ---
+        conv_out = root / "conv_out"
+        run_cli(["convert-bib", "--inputs", str(tex_in / "refs.bib"), "--output-dir", str(conv_out), "--style", "apa7"])
+        assert (conv_out / "references_formatted.md").exists()
+        assert (conv_out / "references_canonical.csl.json").exists()
+        csl = json.loads((conv_out / "references_canonical.csl.json").read_text(encoding="utf-8"))
+        assert len(csl) == 2
+        print("  [OK] Standalone convert-bib CLI mode PASSED!")
+
+
+def test_harbor_submission_compliance() -> None:
+    print("[TEST 3] Strict Harbor submission compliance audit on submission/ ...")
+    assert SUBMISSION_DIR.exists(), "submission/ directory missing"
+
+    skill_md = SUBMISSION_DIR / "SKILL.md"
+    assert skill_md.exists(), "SKILL.md missing"
+    skill_text = skill_md.read_text(encoding="utf-8")
+    m_fm = re.match(r"^---\r?\n(.*?)\r?\n---", skill_text, re.S)
+    assert m_fm, "SKILL.md missing YAML frontmatter!"
+    fm = m_fm.group(1)
+    assert re.search(r"^name:\s*reference-citation-management\s*$", fm, re.M), "Invalid name in SKILL.md frontmatter"
+    assert re.search(r"^description:\s*.{40,}", fm, re.M), "Missing or too-short description in SKILL.md frontmatter"
+
+    forbidden_substrings = ("d:\\GAME", "d:/GAME", "D:\\GAME", "D:/GAME", "C:\\Users", "/app/submission")
+    all_files: List[Path] = []
+    total_bytes = 0
+
+    for p in sorted(SUBMISSION_DIR.rglob("*")):
+        assert not p.is_symlink(), f"Symlink forbidden in submission/: {p}"
+        if p.is_dir():
+            assert p.name != "__pycache__", f"__pycache__ forbidden in submission/: {p}"
+            continue
+        assert p.suffix != ".pyc", f".pyc forbidden in submission/: {p}"
+        all_files.append(p)
+        sz = p.stat().st_size
+        total_bytes += sz
+        assert sz <= 500 * 1024, f"File exceeds 500KB limit ({sz} bytes): {p}"
+        raw = p.read_bytes()
+        assert b"\x00" not in raw, f"Binary null byte detected in {p}"
+        try:
+            txt = raw.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise AssertionError(f"Non-UTF-8 file in submission/: {p}") from exc
+        for bad in forbidden_substrings:
+            assert bad not in txt, f"Hardcoded local/submission path {bad!r} found in {p}"
+
+    assert len(all_files) <= 50, f"Too many files in submission/: {len(all_files)} > 50"
+    assert total_bytes <= 2 * 1024 * 1024, f"Total size exceeds 2MB: {total_bytes} bytes"
+
+    # Verify all examples explicitly carry illustrative notice
+    for ex in (SUBMISSION_DIR / "examples").iterdir():
+        txt = ex.read_text(encoding="utf-8")
+        assert "ILLUSTRATIVE EXAMPLE ONLY" in txt, f"Example {ex.name} missing illustrative disclaimer!"
+
+    print(
+        f"  [OK] Harbor compliance 100% PASSED: {len(all_files)} UTF-8 text files "
+        f"(<=50), {total_bytes / 1024:.1f} KB total (<=2048 KB), 0 symlinks, 0 __pycache__, 0 hardcoded paths!"
+    )
+
+
+def main() -> int:
+    test_full_lifecycle_and_fault_injection()
+    test_latex_and_docx_and_convert_bib()
+    test_harbor_submission_compliance()
+    print("\nALL TESTS PASSED 100%!")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

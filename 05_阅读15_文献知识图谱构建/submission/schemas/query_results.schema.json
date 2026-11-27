@@ -1,0 +1,62 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Executed Knowledge Graph Queries Schema",
+  "type": "object",
+  "required": ["schema_version", "executed_at_utc", "total_queries_executed", "queries"],
+  "properties": {
+    "schema_version": { "type": "string" },
+    "executed_at_utc": { "type": "string" },
+    "kg_path": { "type": "string" },
+    "total_queries_executed": { "type": "integer", "minimum": 3 },
+    "queries": {
+      "type": "array",
+      "minItems": 3,
+      "items": {
+        "type": "object",
+        "required": [
+          "query_id", "query_type", "question", "answer_status",
+          "summary", "result_subgraph", "supporting_evidence", "undetermined_or_unreported"
+        ],
+        "properties": {
+          "query_id": { "type": "string" },
+          "query_type": { "type": "string" },
+          "question": { "type": "string" },
+          "answer_status": {
+            "type": "string",
+            "enum": ["answered", "partially_answered", "conflicting_evidence", "undetermined_or_unreported"]
+          },
+          "summary": { "type": "string" },
+          "result_subgraph": {
+            "type": "object",
+            "required": ["node_ids", "edge_ids"],
+            "properties": {
+              "node_ids": { "type": "array", "items": { "type": "string" } },
+              "edge_ids": { "type": "array", "items": { "type": "string" } },
+              "nodes": { "type": "array" },
+              "edges": { "type": "array" }
+            }
+          },
+          "supporting_evidence": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["source_id", "paragraph_id", "evidence_quote"],
+              "properties": {
+                "owner_type": { "type": "string" },
+                "owner_id": { "type": "string" },
+                "source_id": { "type": "string" },
+                "paragraph_id": { "type": "string" },
+                "location_type": { "type": "string" },
+                "evidence_quote": { "type": "string" }
+              }
+            }
+          },
+          "undetermined_or_unreported": {
+            "type": "array",
+            "items": { "type": "string" }
+          }
+        }
+      }
+    }
+  }
+}

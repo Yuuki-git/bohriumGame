@@ -1,0 +1,154 @@
+{
+  "_notice": "[ILLUSTRATIVE EXAMPLE ONLY — NOT A FORMAL CASE OUTPUT]",
+  "case_id": "example-lit-parse-001",
+  "output_contract": {
+    "format": "json",
+    "required_files": [
+      "result.json",
+      "parsed_document.json",
+      "parsed_document.md",
+      "tables.json"
+    ],
+    "required_fields": [
+      "case_id",
+      "status",
+      "summary",
+      "parsed_result",
+      "sources",
+      "uncertainty",
+      "change_records"
+    ]
+  },
+  "format": "json",
+  "required_files": [
+    "result.json",
+    "parsed_document.json",
+    "parsed_document.md",
+    "tables.json"
+  ],
+  "required_fields": [
+    "case_id",
+    "status",
+    "summary",
+    "parsed_result",
+    "sources",
+    "uncertainty",
+    "change_records"
+  ],
+  "status": "completed",
+  "status_reason": "[ILLUSTRATIVE EXAMPLE ONLY — NOT A FORMAL CASE OUTPUT] All selected pages parsed cleanly with verified anchors.",
+  "generated_at": "2026-01-01T00:00:00Z",
+  "summary": {
+    "document_class": "born_digital",
+    "page_count": 3,
+    "title": "Illustrative Study on Layout-Faithful Scientific Document Parsing",
+    "authors": "A. Researcher, B. Collaborator",
+    "metrics": {
+      "readable": true,
+      "page_count": 3,
+      "block_count": 28,
+      "section_count": 4,
+      "table_count": 3,
+      "stitched_table_count": 1,
+      "equation_count": 1,
+      "figure_caption_count": 1,
+      "footnote_count": 1,
+      "reference_count": 3,
+      "running_element_count": 6,
+      "bad_anchors": 0,
+      "interleave_violations": 0,
+      "leaked_running": 0
+    }
+  },
+  "parsed_result": {
+    "metadata": {
+      "title": "Illustrative Study on Layout-Faithful Scientific Document Parsing",
+      "authors": "A. Researcher, B. Collaborator",
+      "abstract": "Illustrative abstract demonstrating exact provenance anchors."
+    },
+    "sections": [
+      {
+        "section_id": "sec_1",
+        "parent_id": null,
+        "level": 1,
+        "number": "1",
+        "heading": "Introduction",
+        "page_span": [1, 1],
+        "start_anchor": { "page_pdf_index": 1, "block_id": "p1_b5", "bbox": [54.0, 260.0, 145.0, 274.0] },
+        "block_count": 4
+      }
+    ],
+    "tables_summary": [
+      {
+        "table_id": "p2_t1",
+        "table_number": "1",
+        "page_pdf_index": 2,
+        "bbox": [54.0, 120.0, 540.0, 240.0],
+        "caption": "Table 1. Illustrative comparison of parsing configurations.",
+        "row_count": 4,
+        "col_count": 4,
+        "extraction_mode": "vector_text",
+        "requires_visual_or_ocr_verification": false
+      }
+    ],
+    "stitched_tables_summary": [
+      {
+        "stitched_table_id": "stitched_p2_t2_to_p3_t1",
+        "table_number": "2",
+        "page_span": [2, 3],
+        "segment_ids": ["p2_t2", "p3_t1"],
+        "row_count": 6,
+        "col_count": 3
+      }
+    ],
+    "equations_summary": [
+      {
+        "equation_id": "eq_1",
+        "label": "(1)",
+        "page_pdf_index": 1,
+        "bbox": [72.0, 510.0, 278.0, 526.0],
+        "expression": "E = α_{0} x^{2} + β_{1} H_{2}O",
+        "symbol_fidelity": "reported"
+      }
+    ],
+    "full_document_json": "parsed_document.json",
+    "full_document_markdown": "parsed_document.md"
+  },
+  "sources": [
+    {
+      "type": "pdf_input",
+      "name": "sample_paper.pdf",
+      "path": "/input/sample_paper.pdf",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "page_count": 3,
+      "document_class": "born_digital",
+      "extraction_backend": "pymupdf"
+    }
+  ],
+  "uncertainty": [],
+  "change_records": [
+    {
+      "timestamp": "2026-01-01T00:00:00Z",
+      "stage": "case_bootstrap",
+      "action": "Initialized directories, probed backends, and wrote early partial checkpoint."
+    },
+    {
+      "timestamp": "2026-01-01T00:00:01Z",
+      "stage": "verify_and_pack",
+      "action": "Ran deterministic audit (overall_status=completed) and packed Harbor result.json."
+    }
+  ],
+  "audit_summary": {
+    "overall_status": "completed",
+    "checks": [
+      { "check": "anchor_validity", "status": "pass", "detail": "All anchors valid." },
+      { "check": "reading_order_column_monotonicity", "status": "pass", "detail": "0 violations." },
+      { "check": "running_header_footer_separation", "status": "pass", "detail": "0 leaked headers/footers." }
+    ]
+  },
+  "artifacts": [
+    { "path": "parsed_document.json", "type": "structured_json", "size_bytes": 12000, "description": "Illustrative structured JSON" },
+    { "path": "parsed_document.md", "type": "markdown", "size_bytes": 4500, "description": "Illustrative provenance-anchored Markdown" },
+    { "path": "tables.json", "type": "tables_json", "size_bytes": 3200, "description": "Illustrative tables JSON" }
+  ]
+}

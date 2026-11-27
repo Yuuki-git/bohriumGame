@@ -1,0 +1,51 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Harbor Result Contract Schema for Introduction and Related Work",
+  "type": "object",
+  "required": [
+    "case_id",
+    "status",
+    "stage",
+    "summary",
+    "primary_manuscript_output",
+    "sources",
+    "fact_and_source_mapping",
+    "uncertainty",
+    "change_records",
+    "artifacts",
+    "generated_at"
+  ],
+  "additionalProperties": true,
+  "properties": {
+    "case_id": { "type": "string" },
+    "status": { "type": "string", "enum": ["completed", "partial", "failed", "success", "error"] },
+    "stage": { "type": "string" },
+    "language": { "type": "string" },
+    "task_mode": { "type": "string" },
+    "target_style": { "type": "string" },
+    "primary_manuscript_output": { "type": "string" },
+    "summary": { "type": "string" },
+    "audit_overall_status": { "type": "string" },
+    "audit_summary": { "type": "object" },
+    "output_contract": { "type": ["object", "array", "null"] },
+    "sources": { "type": "array", "items": { "type": "object" } },
+    "fact_and_source_mapping": { "type": "object" },
+    "uncertainty": { "type": "array", "items": { "type": "object" } },
+    "change_records": { "type": "array", "items": { "type": "object" } },
+    "artifacts": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["role", "path"],
+        "properties": {
+          "role": { "type": "string" },
+          "path": { "type": "string" },
+          "abs_path": { "type": "string" },
+          "size_bytes": { "type": "integer" },
+          "sha256": { "type": "string" }
+        }
+      }
+    },
+    "generated_at": { "type": "string" }
+  }
+}

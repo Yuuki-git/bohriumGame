@@ -1,0 +1,19 @@
+{
+  "_notice": "[ILLUSTRATIVE EXAMPLE ONLY — NOT A FORMAL CASE OUTPUT]",
+  "case_id": "example-citation-sync-001",
+  "title": "Illustrative Manuscript Citation Cleanup and GB/T 7714-2015 Conversion",
+  "target_style": "gbt7714_numeric",
+  "notation_mode": "bracket_numeric",
+  "output_contract": {
+    "deliverable_type": "synchronized_manuscript_and_bibliography",
+    "required_fields": [
+      "case_id",
+      "status",
+      "primary_manuscript_output",
+      "bibliography_output",
+      "sources",
+      "uncertainty",
+      "change_records"
+    ]
+  }
+}

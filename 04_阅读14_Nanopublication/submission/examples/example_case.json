@@ -1,0 +1,40 @@
+{
+  "notice": "[ILLUSTRATIVE SYNTHETIC EXAMPLE ONLY — NOT A FORMAL CASE OUTPUT]",
+  "case_id": "synthetic_example_nanopub_01",
+  "title": "Synthetic Illustrative Case: Atomic Nanopublication Extraction from a Perovskite & Cohort Study",
+  "documents": [
+    {
+      "path": "example_source.md",
+      "title": "Dual-Site Surface Fluorination Stabilizes Formamidinium Perovskite Solar Cells Under Damp Heat",
+      "authors": [
+        "Lin Mei",
+        "Carlos Alvarez",
+        "Hana Sato"
+      ],
+      "year": 2025,
+      "doi": "doi:10.5555/synth.perovskite.2025.0042",
+      "venue": "Journal of Synthetic Energy Materials (Illustrative)",
+      "version": "v1.0-synthetic",
+      "license": "CC-BY-4.0"
+    }
+  ],
+  "output_contract": {
+    "required_fields": [
+      "case_id",
+      "status",
+      "summary",
+      "nanopublications",
+      "sources",
+      "uncertainty",
+      "change_records",
+      "artifacts"
+    ],
+    "target_formats": [
+      "trig",
+      "jsonld",
+      "jsonl",
+      "csv",
+      "markdown"
+    ]
+  }
+}

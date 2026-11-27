@@ -1,0 +1,177 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Evidence-Grounded Multi-Paper Scientific Knowledge Graph Schema",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "graph_metadata",
+    "papers",
+    "nodes",
+    "edges",
+    "merge_decisions",
+    "non_merge_decisions",
+    "conflicts_and_uncertainties",
+    "unreported_items"
+  ],
+  "properties": {
+    "schema_version": { "type": "string" },
+    "case_id": { "type": ["string", "null"] },
+    "graph_metadata": {
+      "type": "object",
+      "required": ["no_pdf_pages", "location_type", "independent_paper_count"],
+      "properties": {
+        "topic": { "type": "string" },
+        "bundle_mode": { "type": "string" },
+        "no_pdf_pages": { "type": "boolean" },
+        "location_type": {
+          "type": "string",
+          "enum": ["jats_paragraph_id", "pdf_page", "markdown_section_paragraph", "plain_text_paragraph", "xml_element_id"]
+        },
+        "independent_paper_count": { "type": "integer", "minimum": 1 },
+        "ontology_version": { "type": "string" },
+        "notes": { "type": "string" }
+      }
+    },
+    "papers": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": ["source_id", "location_type"],
+        "properties": {
+          "source_id": { "type": "string", "minLength": 1 },
+          "role": { "type": "string" },
+          "doi": { "type": ["string", "null"] },
+          "title": { "type": ["string", "null"] },
+          "authors": { "type": "array", "items": { "type": "string" } },
+          "year": { "type": ["integer", "string", "null"] },
+          "journal": { "type": ["string", "null"] },
+          "license": { "type": ["string", "null"] },
+          "source_hash": { "type": ["string", "null"] },
+          "location_type": { "type": "string" },
+          "xml_file": { "type": ["string", "null"] }
+        }
+      }
+    },
+    "nodes": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["node_id", "canonical_name", "entity_type", "attribution", "evidence_refs"],
+        "properties": {
+          "node_id": { "type": "string", "minLength": 1 },
+          "canonical_name": { "type": "string", "minLength": 1 },
+          "entity_type": {
+            "type": "string",
+            "enum": ["Researcher", "Material", "Method", "Task", "Dataset_Cohort", "Metric", "Condition", "Finding_Claim"]
+          },
+          "aliases": { "type": "array", "items": { "type": "string" } },
+          "attribution": { "type": "string", "enum": ["author_direct", "cited_prior_work", "speculative_hypothesis"] },
+          "cross_paper": { "type": "boolean" },
+          "scope_level": { "type": "string", "enum": ["canonical_concept", "paper_instance"] },
+          "experimental_condition": { "type": ["string", "null"] },
+          "sample_spec": { "type": ["string", "null"] },
+          "evidence_refs": {
+            "type": "array",
+            "minItems": 1,
+            "items": { "$ref": "#/$defs/evidence_ref" }
+          },
+          "notes": { "type": "string" }
+        }
+      }
+    },
+    "edges": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "edge_id", "source_node_id", "relation_type", "target_node_id",
+          "attribution", "evidence_strength", "evidence_refs"
+        ],
+        "properties": {
+          "edge_id": { "type": "string", "minLength": 1 },
+          "source_node_id": { "type": "string", "minLength": 1 },
+          "relation_type": {
+            "type": "string",
+            "enum": [
+              "uses", "evaluates_on", "measured_by", "compared_with", "outperforms",
+              "supports", "contradicts", "causes", "correlates_with",
+              "requires_condition", "derived_from", "reported_by"
+            ]
+          },
+          "target_node_id": { "type": "string", "minLength": 1 },
+          "conditions": { "type": ["string", "null"] },
+          "quantitative_value": { "type": ["string", "number", "null"] },
+          "attribution": { "type": "string", "enum": ["author_direct", "cited_prior_work", "speculative_hypothesis"] },
+          "evidence_strength": {
+            "type": "string",
+            "enum": ["direct_experimental", "quantitative_comparison", "qualitative_observation", "indirect_inference"]
+          },
+          "cross_paper": { "type": "boolean" },
+          "evidence_refs": {
+            "type": "array",
+            "minItems": 1,
+            "items": { "$ref": "#/$defs/evidence_ref" }
+          },
+          "notes": { "type": "string" }
+        }
+      }
+    },
+    "merge_decisions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["decision_id", "canonical_node_id", "merge_type", "source_ids", "rationale"],
+        "properties": {
+          "decision_id": { "type": "string" },
+          "canonical_node_id": { "type": "string" },
+          "canonical_name": { "type": "string" },
+          "merge_type": { "type": "string", "enum": ["exact_canonical", "acronym_expansion", "orthographic_variant", "controlled_synonym"] },
+          "aliases": { "type": "array", "items": { "type": "string" } },
+          "source_ids": { "type": "array", "minItems": 2, "items": { "type": "string" } },
+          "rationale": { "type": "string", "minLength": 10 }
+        }
+      }
+    },
+    "non_merge_decisions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["decision_id", "node_ids", "shared_surface_term", "reason_code", "source_ids", "rationale"],
+        "properties": {
+          "decision_id": { "type": "string" },
+          "node_ids": { "type": "array", "minItems": 2, "items": { "type": "string" } },
+          "shared_surface_term": { "type": "string" },
+          "reason_code": {
+            "type": "string",
+            "enum": [
+              "different_physical_sample", "different_model_instance", "different_dataset_or_cohort",
+              "different_experimental_condition", "homonym_or_acronym_collision",
+              "paper_specific_finding_must_stay_separate", "insufficient_alignment_evidence"
+            ]
+          },
+          "source_ids": { "type": "array", "items": { "type": "string" } },
+          "rationale": { "type": "string", "minLength": 10 }
+        }
+      }
+    },
+    "conflicts_and_uncertainties": { "type": "array" },
+    "unreported_items": { "type": "array", "items": { "type": "string" } }
+  },
+  "$defs": {
+    "evidence_ref": {
+      "type": "object",
+      "required": ["source_id", "paragraph_id", "location_type", "evidence_quote"],
+      "properties": {
+        "source_id": { "type": "string", "minLength": 1 },
+        "paragraph_id": { "type": "string", "minLength": 1 },
+        "location_type": {
+          "type": "string",
+          "enum": ["jats_paragraph_id", "pdf_page", "markdown_section_paragraph", "plain_text_paragraph", "xml_element_id"]
+        },
+        "evidence_quote": { "type": "string", "minLength": 4 },
+        "xml_verified": { "type": "boolean" }
+      }
+    }
+  }
+}

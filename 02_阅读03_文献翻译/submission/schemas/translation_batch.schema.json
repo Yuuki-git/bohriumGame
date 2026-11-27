@@ -1,0 +1,48 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Translated Batch Payload",
+  "type": "object",
+  "required": ["batch_id", "translations"],
+  "properties": {
+    "schema_version": { "type": "string" },
+    "batch_id": { "type": "string" },
+    "translation_direction": { "type": "string" },
+    "translations": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["unit_id", "target_text"],
+        "properties": {
+          "unit_id": { "type": "string", "pattern": "^U\\d{4}_[A-Z]+\\d+$" },
+          "target_text": { "type": "string" },
+          "glossary_applied": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["source_term", "target_term"],
+              "properties": {
+                "source_term": { "type": "string" },
+                "target_term": { "type": "string" }
+              }
+            }
+          },
+          "rationale": { "type": "string" },
+          "uncertainty_flags": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "[IMAGE_ONLY]",
+                "[OCR_LOW_CONFIDENCE]",
+                "[MANUAL_REVIEW]",
+                "[AMBIGUOUS_TERM]",
+                "[UNVERIFIED]",
+                "[TRUNCATED_SOURCE]"
+              ]
+            }
+          }
+        }
+      }
+    }
+  }
+}

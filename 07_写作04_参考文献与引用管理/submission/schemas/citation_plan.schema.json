@@ -1,0 +1,64 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Citation Execution Plan and Claim Alignment Ledger",
+  "type": "object",
+  "required": ["schema_version", "manuscript_file", "target_style", "notation_mode", "old_ref_to_canonical", "operations", "claim_alignments"],
+  "properties": {
+    "schema_version": { "type": "string" },
+    "generated_at": { "type": "string" },
+    "manuscript_file": { "type": "string" },
+    "target_style": {
+      "type": "string",
+      "enum": ["gbt7714_numeric", "gbt7714_author_year", "apa7", "ieee", "nature", "vancouver"]
+    },
+    "notation_mode": {
+      "type": "string",
+      "enum": ["bracket_numeric", "superscript_numeric", "author_year", "latex_cite", "footnote"]
+    },
+    "references_heading": { "type": "string" },
+    "old_ref_to_canonical": { "type": "object" },
+    "section_order": { "type": "array", "items": { "type": "string" } },
+    "operations": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["op"],
+        "properties": {
+          "op": { "type": "string", "enum": ["insert", "delete", "replace", "replace_key", "reorder_sections"] },
+          "block_id": { "type": "string" },
+          "target_raw": { "type": "string" },
+          "after_substring": { "type": "string" },
+          "before_substring": { "type": "string" },
+          "sentence_substring": { "type": "string" },
+          "old_key": { "type": "string" },
+          "canonical_id": { "type": "string" },
+          "canonical_ids": { "type": "array", "items": { "type": "string" } },
+          "section_headings": { "type": "array", "items": { "type": "string" } },
+          "reason": { "type": "string" }
+        }
+      }
+    },
+    "claim_alignments": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["citation_point_id", "block_id", "sentence_text", "canonical_id", "alignment_status", "evidence_basis"],
+        "properties": {
+          "citation_point_id": { "type": "string" },
+          "block_id": { "type": "string" },
+          "sentence_text": { "type": "string" },
+          "canonical_id": { "type": "string" },
+          "citekey": { "type": "string" },
+          "assigned_number": { "type": ["integer", "null"] },
+          "alignment_status": {
+            "type": "string",
+            "enum": ["supported", "partial_support", "mismatch", "insufficient_library_evidence"]
+          },
+          "evidence_basis": { "type": "string" },
+          "library_excerpt": { "type": "string" }
+        }
+      }
+    },
+    "unresolved_items": { "type": "array", "items": { "type": "object" } }
+  }
+}

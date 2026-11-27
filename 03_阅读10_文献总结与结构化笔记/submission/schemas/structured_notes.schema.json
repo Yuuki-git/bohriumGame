@@ -1,0 +1,167 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "StructuredNotes",
+  "description": "4-view grounded structured literature notes: Paper Card, Section-Aligned Digest, Condition Boundaries, and Atomic Knowledge Items.",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "metadata",
+    "paper_card",
+    "section_summaries",
+    "condition_boundaries",
+    "knowledge_items",
+    "uncertainty_and_conflicts"
+  ],
+  "$defs": {
+    "anchor": {
+      "type": "object",
+      "required": ["section_id", "page", "paragraph_id", "evidence_quote"],
+      "properties": {
+        "doc_id": { "type": "string" },
+        "section_id": { "type": "string" },
+        "page": { "type": "integer", "minimum": 1 },
+        "paragraph_id": { "type": "string" },
+        "figure_id": { "type": ["string", "null"] },
+        "table_id": { "type": ["string", "null"] },
+        "equation_id": { "type": ["string", "null"] },
+        "evidence_quote": { "type": "string", "minLength": 1 }
+      }
+    },
+    "paperCardField": {
+      "type": "object",
+      "required": ["value", "reporting_status", "verification_mode", "anchors"],
+      "properties": {
+        "label": { "type": "string" },
+        "value": { "type": "string" },
+        "reporting_status": { "type": "string", "enum": ["reported", "not_reported", "cannot_determine"] },
+        "reason_if_unreported": { "type": "string" },
+        "verification_mode": { "type": "string", "enum": ["machine_checkable", "human_review_required"] },
+        "anchors": { "type": "array", "items": { "$ref": "#/$defs/anchor" } }
+      }
+    }
+  },
+  "properties": {
+    "schema_version": { "type": "string" },
+    "metadata": { "type": "object" },
+    "canonical_term_hints": { "type": "array", "items": { "type": "object" } },
+    "paper_card": {
+      "type": "object",
+      "additionalProperties": { "$ref": "#/$defs/paperCardField" }
+    },
+    "section_summaries": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "section_id",
+          "native_title",
+          "level",
+          "page_start",
+          "page_end",
+          "purpose",
+          "core_argument_and_methods",
+          "key_evidence_and_results",
+          "transition_from_previous",
+          "transition_to_next",
+          "conditions_and_caveats",
+          "verification_mode",
+          "anchors"
+        ],
+        "properties": {
+          "section_id": { "type": "string" },
+          "doc_id": { "type": "string" },
+          "native_number": { "type": "string" },
+          "native_title": { "type": "string" },
+          "raw_heading": { "type": "string" },
+          "level": { "type": "integer", "minimum": 1 },
+          "section_role": { "type": "string" },
+          "page_start": { "type": "integer", "minimum": 1 },
+          "page_end": { "type": "integer", "minimum": 1 },
+          "paragraph_id_range": { "type": "string" },
+          "purpose": { "type": "string" },
+          "core_argument_and_methods": { "type": "string" },
+          "key_evidence_and_results": { "type": "string" },
+          "transition_from_previous": { "type": "string" },
+          "transition_to_next": { "type": "string" },
+          "conditions_and_caveats": { "type": "string" },
+          "verification_mode": { "type": "string", "enum": ["machine_checkable", "human_review_required"] },
+          "anchors": { "type": "array", "items": { "$ref": "#/$defs/anchor" } }
+        }
+      }
+    },
+    "condition_boundaries": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "boundary_id",
+          "finding_statement",
+          "condition_type",
+          "enabling_conditions",
+          "reporting_status",
+          "verification_mode",
+          "anchors"
+        ],
+        "properties": {
+          "boundary_id": { "type": "string" },
+          "claim_ref": { "type": "string" },
+          "finding_statement": { "type": "string" },
+          "condition_type": {
+            "type": "string",
+            "enum": [
+              "experimental_setup",
+              "material_parameter",
+              "sample_population",
+              "statistical_assumption",
+              "environmental_regime",
+              "computational_regime",
+              "scope_constraint",
+              "not_specified"
+            ]
+          },
+          "enabling_conditions": { "type": "string" },
+          "failure_or_exclusion_regime": { "type": "string" },
+          "reporting_status": { "type": "string", "enum": ["reported", "not_reported", "cannot_determine"] },
+          "reason_if_unreported": { "type": "string" },
+          "verification_mode": { "type": "string", "enum": ["machine_checkable", "human_review_required"] },
+          "anchors": { "type": "array", "items": { "$ref": "#/$defs/anchor" } }
+        }
+      }
+    },
+    "knowledge_items": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "item_id",
+          "item_type",
+          "canonical_term",
+          "aliases",
+          "summary",
+          "conditions_of_validity",
+          "verification_mode",
+          "anchors"
+        ],
+        "properties": {
+          "item_id": { "type": "string" },
+          "item_type": {
+            "type": "string",
+            "enum": ["concept", "variable", "method", "finding", "equation", "material", "dataset", "metric", "limitation"]
+          },
+          "canonical_term": { "type": "string" },
+          "aliases": { "type": "array", "items": { "type": "string" } },
+          "summary": { "type": "string" },
+          "quantitative_values": { "type": "string" },
+          "conditions_of_validity": { "type": "string" },
+          "related_items": { "type": "array", "items": { "type": "string" } },
+          "tags": { "type": "array", "items": { "type": "string" } },
+          "verification_mode": { "type": "string", "enum": ["machine_checkable", "human_review_required"] },
+          "anchors": { "type": "array", "items": { "$ref": "#/$defs/anchor" } }
+        }
+      }
+    },
+    "task_specific_answers": { "type": "array", "items": { "type": "object" } },
+    "uncertainty_and_conflicts": { "type": "array", "items": { "type": "object" } },
+    "verification_summary": { "type": "object" }
+  }
+}

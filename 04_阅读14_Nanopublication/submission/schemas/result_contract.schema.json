@@ -1,0 +1,43 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://w3id.org/np/schema/result_contract.schema.json",
+  "title": "Harbor Output Contract Result Schema",
+  "type": "object",
+  "required": [
+    "case_id",
+    "status",
+    "summary",
+    "sources",
+    "uncertainty",
+    "change_records",
+    "nanopublications",
+    "artifacts"
+  ],
+  "additionalProperties": true,
+  "properties": {
+    "case_id": { "type": "string" },
+    "status": {
+      "type": "string",
+      "enum": ["completed", "partial", "unverifiable", "failed"]
+    },
+    "status_reason": { "type": "string" },
+    "summary": { "type": "string" },
+    "nanopublications": { "type": "array" },
+    "sources": { "type": "array" },
+    "uncertainty": { "type": "array" },
+    "change_records": { "type": "array" },
+    "artifacts": {
+      "type": "object",
+      "properties": {
+        "trig": { "type": "string" },
+        "jsonld": { "type": "string" },
+        "jsonl": { "type": "string" },
+        "csv": { "type": "string" },
+        "markdown_report": { "type": "string" },
+        "audit_report": { "type": "string" }
+      }
+    },
+    "audit_summary": { "type": "object" },
+    "output_contract": { "type": "object" }
+  }
+}

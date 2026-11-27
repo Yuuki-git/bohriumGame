@@ -1,0 +1,40 @@
+{
+  "_notice": "[ILLUSTRATIVE EXAMPLE ONLY — NOT A FORMAL CASE OUTPUT]",
+  "case_id": "example-demo-001",
+  "status": "completed",
+  "status_reason": "Illustrative schema demonstration only; not generated from a formal evaluation case.",
+  "summary": "Illustrative bilingual alignment output showing preserved output_contract fields, locked glossary metrics, and honest provenance.",
+  "translation_direction": "en->zh",
+  "bilingual_translation": "/app/output/bilingual_translation.md",
+  "glossary": {
+    "locked": true,
+    "locked_term_count": 3
+  },
+  "deliverables": {
+    "bilingual_markdown": "/app/output/bilingual_translation.md",
+    "bilingual_json": "/app/output/bilingual_translation.json",
+    "glossary_markdown": "/app/output/glossary.md",
+    "glossary_json": "/app/output/glossary.json",
+    "manual_review_checklist": "/app/output/manual_review_checklist.md",
+    "audit_report_json": "/app/output/audit_report.json",
+    "audit_report_markdown": "/app/output/audit_report.md"
+  },
+  "sources": [
+    {
+      "name": "example_source.md",
+      "extraction_backend": "markdown_text",
+      "page_count": 1
+    }
+  ],
+  "uncertainty": [],
+  "change_records": [
+    {
+      "unit_id": "U0006_FIG01",
+      "action": "repaired_translation",
+      "issues_before": ["CRITICAL:TERMINOLOGY_DRIFT"],
+      "issues_after": [],
+      "before_excerpt": "图1. 可见光照射下（λ > 420 nm）的时间分辨光催化产氢曲线。",
+      "after_excerpt": "图1. 可见光照射下（λ > 420 nm）的时间分辨光催化析氢曲线。"
+    }
+  ]
+}

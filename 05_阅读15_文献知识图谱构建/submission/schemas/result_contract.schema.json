@@ -1,0 +1,26 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Harbor Output Contract Result Schema",
+  "type": "object",
+  "required": [
+    "case_id", "status", "sources", "uncertainty", "change_records",
+    "artifacts", "kg_summary", "query_summary", "audit_summary"
+  ],
+  "additionalProperties": true,
+  "properties": {
+    "case_id": { "type": ["string", "null"] },
+    "status": { "type": "string", "enum": ["completed", "partial", "undetermined", "failed"] },
+    "status_reason": { "type": "string" },
+    "sources": { "type": "array" },
+    "uncertainty": { "type": "array", "items": { "type": "string" } },
+    "change_records": { "type": "array" },
+    "artifacts": { "type": "array", "items": { "type": "string" } },
+    "kg_summary": { "type": "object" },
+    "query_summary": { "type": "object" },
+    "audit_summary": { "type": "object" },
+    "knowledge_graph_file": { "type": "string" },
+    "query_results_file": { "type": ["string", "null"] },
+    "report_file": { "type": "string" },
+    "preview_image_file": { "type": ["string", "null"] }
+  }
+}

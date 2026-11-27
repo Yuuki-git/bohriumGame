@@ -1,0 +1,70 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Translation Quality Audit Report",
+  "type": "object",
+  "required": ["schema_version", "translation_direction", "metrics", "repair_queue", "manual_review_items", "issues"],
+  "properties": {
+    "schema_version": { "type": "string" },
+    "created_at": { "type": "string" },
+    "translation_direction": { "type": "string" },
+    "metrics": {
+      "type": "object",
+      "required": [
+        "in_scope_units",
+        "translated_units",
+        "unit_coverage_rate",
+        "terminology_consistency_rate",
+        "protected_token_preservation_rate",
+        "polarity_pass_rate",
+        "critical_count",
+        "error_count",
+        "warning_count",
+        "manual_review_count",
+        "passed"
+      ],
+      "properties": {
+        "in_scope_units": { "type": "integer" },
+        "translated_units": { "type": "integer" },
+        "unit_coverage_rate": { "type": "number", "minimum": 0, "maximum": 1 },
+        "terminology_checks": { "type": "integer" },
+        "terminology_passed": { "type": "integer" },
+        "terminology_consistency_rate": { "type": "number", "minimum": 0, "maximum": 1 },
+        "protected_token_checks": { "type": "integer" },
+        "protected_token_passed": { "type": "integer" },
+        "protected_token_preservation_rate": { "type": "number", "minimum": 0, "maximum": 1 },
+        "polarity_checks": { "type": "integer" },
+        "polarity_passed": { "type": "integer" },
+        "polarity_pass_rate": { "type": "number", "minimum": 0, "maximum": 1 },
+        "critical_count": { "type": "integer", "minimum": 0 },
+        "error_count": { "type": "integer", "minimum": 0 },
+        "warning_count": { "type": "integer", "minimum": 0 },
+        "manual_review_count": { "type": "integer", "minimum": 0 },
+        "passed": { "type": "boolean" }
+      }
+    },
+    "by_category": { "type": "object" },
+    "terminology_cross_section": { "type": "object" },
+    "repair_queue": { "type": "array", "items": { "type": "object" } },
+    "manual_review_items": { "type": "array", "items": { "type": "object" } },
+    "issues": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["severity", "category", "code", "message"],
+        "properties": {
+          "severity": { "type": "string", "enum": ["CRITICAL", "ERROR", "WARNING"] },
+          "category": { "type": "string" },
+          "code": { "type": "string" },
+          "unit_id": { "type": ["string", "null"] },
+          "page": { "type": ["integer", "null"] },
+          "section_bucket": { "type": ["string", "null"] },
+          "batch_id": { "type": ["string", "null"] },
+          "message": { "type": "string" },
+          "source_excerpt": { "type": "string" },
+          "target_excerpt": { "type": "string" },
+          "suggestion": { "type": "string" }
+        }
+      }
+    }
+  }
+}

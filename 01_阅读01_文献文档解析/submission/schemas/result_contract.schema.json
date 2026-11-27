@@ -1,0 +1,111 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://weekly-skill.local/schemas/result_contract.schema.json",
+  "title": "Harbor Literature Parsing Result Contract",
+  "description": "Output envelope written to /app/output/result.json preserving case_id and all original output_contract fields.",
+  "type": "object",
+  "required": [
+    "case_id",
+    "status",
+    "status_reason",
+    "generated_at",
+    "sources",
+    "uncertainty",
+    "change_records",
+    "artifacts"
+  ],
+  "additionalProperties": true,
+  "properties": {
+    "case_id": { "type": "string" },
+    "output_contract": {
+      "description": "Exact unmodified copy of case.json output_contract when supplied."
+    },
+    "status": {
+      "type": "string",
+      "enum": ["completed", "partial", "blocked", "failed"]
+    },
+    "status_reason": { "type": "string" },
+    "generated_at": { "type": "string", "format": "date-time" },
+    "summary": { "type": "object" },
+    "parsed_result": { "type": "object" },
+    "sources": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["type", "name"],
+        "properties": {
+          "type": { "type": "string" },
+          "name": { "type": "string" },
+          "path": { "type": ["string", "null"] },
+          "sha256": { "type": ["string", "null"] },
+          "page_count": { "type": ["integer", "null"] },
+          "extraction_backend": { "type": ["string", "null"] }
+        }
+      }
+    },
+    "uncertainty": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["category", "detail"],
+        "properties": {
+          "category": {
+            "type": "string",
+            "enum": [
+              "ocr_low_confidence",
+              "garbled_glyph",
+              "image_only",
+              "encrypted_or_blocked",
+              "not_present",
+              "low_confidence_structure",
+              "backend_fallback"
+            ]
+          },
+          "page": { "type": ["integer", "null"] },
+          "bbox": {
+            "type": ["array", "null"],
+            "minItems": 4,
+            "maxItems": 4,
+            "items": { "type": "number" }
+          },
+          "detail": { "type": "string" },
+          "artifact_path": { "type": ["string", "null"] }
+        }
+      }
+    },
+    "change_records": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["timestamp", "stage", "action"],
+        "properties": {
+          "timestamp": { "type": "string", "format": "date-time" },
+          "stage": { "type": "string" },
+          "action": { "type": "string" },
+          "details": { "type": "object" }
+        }
+      }
+    },
+    "audit_summary": {
+      "type": "object",
+      "properties": {
+        "overall_status": { "type": "string" },
+        "checks": { "type": "array", "items": { "type": "object" } },
+        "metrics": { "type": "object" }
+      }
+    },
+    "artifacts": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["path", "type"],
+        "properties": {
+          "path": { "type": "string" },
+          "type": { "type": "string" },
+          "size_bytes": { "type": "integer", "minimum": 0 },
+          "description": { "type": "string" }
+        }
+      }
+    }
+  }
+}

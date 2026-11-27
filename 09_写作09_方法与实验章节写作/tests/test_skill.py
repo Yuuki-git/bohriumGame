@@ -1,0 +1,874 @@
+#!/usr/bin/env python3
+"""End-to-end automated test suite and Harbor compliance validator for Challenge 09."""
+
+from __future__ import annotations
+
+import sys
+
+sys.dont_write_bytecode = True
+
+import copy
+import csv
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+from typing import Any
+
+import yaml  # type: ignore
+
+CHALLENGE_DIR = Path(__file__).resolve().parent.parent
+SUBMISSION_DIR = CHALLENGE_DIR / "submission"
+SCRIPTS_DIR = SUBMISSION_DIR / "scripts"
+WORKFLOW_CLI = SCRIPTS_DIR / "methods_workflow.py"
+
+sys.path.insert(0, str(SCRIPTS_DIR))
+from common import values_scientifically_equal  # noqa: E402
+
+
+def _run_cli(args: list[str], expect_code: int = 0) -> subprocess.CompletedProcess[str]:
+    env = os.environ.copy()
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
+    proc = subprocess.run(
+        [sys.executable, "-B", str(WORKFLOW_CLI), *args],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        env=env,
+        check=False,
+    )
+    if proc.returncode != expect_code:
+        raise AssertionError(
+            f"CLI command {args} returned {proc.returncode} (expected {expect_code}).\n"
+            f"STDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
+        )
+    return proc
+
+
+# ---------------------------------------------------------------------------
+# Test 1: Scientific Numeric & Unit Equivalence Unit Tests
+# ---------------------------------------------------------------------------
+
+def test_scientific_equivalence() -> None:
+    print("[TEST 1] Verifying scientific numeric, ratio, and unit equivalence...")
+    assert values_scientifically_equal("1e-4", 0.0001)
+    assert values_scientifically_equal("1e-4", "10^{-4}")
+    assert values_scientifically_equal("3e-4", "3 \\times 10^{-4}")
+    assert not values_scientifically_equal("3e-4", "0.0001")
+    assert values_scientifically_equal("80/10/10", "0.8/0.1/0.1")
+    assert values_scientifically_equal("80:10:10", "8:1:1")
+    assert not values_scientifically_equal("80/10/10", "70/15/15")
+    assert values_scientifically_equal(12, 720, "h", "min")
+    assert values_scientifically_equal(10, 0.01, "mM", "mol/L")
+    assert values_scientifically_equal("180 ℃", "180 °C")
+    assert values_scientifically_equal([11, 22, 33], "11, 22, 33")
+    print("  -> PASS: scientific equivalence verified.")
+
+
+# ---------------------------------------------------------------------------
+# Test 2: Case 1 (Computational / ML Bundle + 8-Axis Fault Injection + MD/TEX/DOCX Export)
+# ---------------------------------------------------------------------------
+
+def _populate_case1_inputs(input_dir: Path) -> None:
+    input_dir.mkdir(parents=True, exist_ok=True)
+    case_json = {
+        "case_id": "ml_spec_case_01",
+        "title": "Spectral Graph Contrastive Network for Molecular Vibrational Prediction",
+        "language": "en",
+        "output_contract": {
+            "primary_output": "custom_methods_section.md",
+            "format": ["md", "tex", "docx"],
+            "venue_track": "NeurIPS-Reproducibility",
+            "custom_contract_marker": "KEEP_ME_INTACT_2026",
+            "required_top_level_fields": ["custom_contract_marker"],
+        },
+    }
+    (input_dir / "case.json").write_text(json.dumps(case_json, indent=2), encoding="utf-8")
+
+    (input_dir / "task.md").write_text(
+        "# Task: Write the Methods and Experiments Section\n"
+        "Using the supplied code, YAML config, training log, and baseline table, write a complete, "
+        "verifiable Methods and Experiments section in English. Keep train, validation, and test "
+        "procedures strictly isolated, reconcile any cross-file parameter discrepancies, and flag "
+        "missing reproducibility details for author confirmation.\n",
+        encoding="utf-8",
+    )
+
+    (input_dir / "train.py").write_text(
+        '''#!/usr/bin/env python3
+"""Training pipeline for Spectral Graph Contrastive Network (SGCN)."""
+
+import argparse
+import torch
+from torch.utils.data import DataLoader
+
+
+def preprocess_spectra(raw_graphs, norm_eps=1e-6):
+    """Z-score normalize spectral channels and construct k-NN molecular topology."""
+    return raw_graphs, norm_eps
+
+
+def train_sgcn_epoch(model, train_dataset, lr=1e-4, batch_size=32):
+    """Optimize SGCN encoder and regression head with AdamW and cosine schedule."""
+    train_loader = DataLoader(train_dataset, batch_size=batch_size, shuffle=True)
+    optimizer = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=0.01)
+    scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=100)
+    loss_fn = torch.nn.MSELoss()
+    return train_loader, optimizer, scheduler, loss_fn
+
+
+def evaluate_checkpoint(model, eval_dataset, eval_batch_size=128):
+    """Evaluate frozen model checkpoint without gradient updates."""
+    eval_loader = DataLoader(eval_dataset, batch_size=eval_batch_size, shuffle=False)
+    return eval_loader
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--config", type=str, default="config.yaml")
+    parser.add_argument("--lr", type=float, default=1e-4)
+    parser.add_argument("--batch-size", type=int, default=32)
+    parser.add_argument("--epochs", type=int, default=100)
+    parser.add_argument("--dropout", type=float, default=0.15)
+    parser.add_argument("--hidden-dim", type=int, default=256)
+    parser.add_argument("--patience", type=int, default=10)
+    args = parser.parse_args()
+    torch.manual_seed(args.seed if hasattr(args, "seed") else 0)
+    return args
+
+
+if __name__ == "__main__":
+    main()
+''',
+        encoding="utf-8",
+    )
+
+    # Deliberate alignment & conflict setup:
+    # - lr: 0.0001 (matches train.py 1e-4, conflicts with run_train.log 3e-4!)
+    # - batch_size: 64 (overrides train.py default 32; matches run_train.log 64)
+    # - dataset version is intentionally OMITTED!
+    (input_dir / "config.yaml").write_text(
+        "dataset:\n"
+        "  name: VibMolSpec\n"
+        "  split_ratio: '80/10/10'\n"
+        "model:\n"
+        "  hidden_dim: 256\n"
+        "  num_layers: 6\n"
+        "  dropout: 0.15\n"
+        "training:\n"
+        "  lr: 0.0001\n"
+        "  batch_size: 64\n"
+        "  epochs: 100\n"
+        "  weight_decay: 0.01\n"
+        "  patience: 10\n",
+        encoding="utf-8",
+    )
+
+    (input_dir / "requirements.txt").write_text(
+        "torch==2.2.1\nnumpy==1.26.4\nscipy==1.12.0\n",
+        encoding="utf-8",
+    )
+
+    (input_dir / "run_train.log").write_text(
+        "[2026-11-20 09:00:01] Environment: Python 3.11.8 | PyTorch 2.2.1 | CUDA 12.1\n"
+        "[2026-11-20 09:00:02] Compute node: 2x NVIDIA A100-SXM4-80GB\n"
+        "[2026-11-20 09:00:03] Dataset VibMolSpec loaded: train=8000, val=1000, test=1000\n"
+        "[2026-11-20 09:00:04] Effective config: batch_size=64, lr=3e-4, epochs=100, weight_decay=0.01, dropout=0.15\n"
+        "[2026-11-20 09:00:05] Running independent evaluation across 3 seeds: 11, 22, 33\n",
+        encoding="utf-8",
+    )
+
+    # Deliberately omits baseline tuning budget parity!
+    (input_dir / "results_baselines.csv").write_text(
+        "Model,RMSE,MAE\n"
+        "MPNN-Baseline,0.084 ± 0.004,0.061 ± 0.003\n"
+        "SchNet-Baseline,0.079 ± 0.003,0.057 ± 0.002\n"
+        "SGCN (Ours),0.062 ± 0.002,0.044 ± 0.002\n",
+        encoding="utf-8",
+    )
+
+
+def _author_clean_case1_draft(scaffold: dict[str, Any]) -> dict[str, Any]:
+    draft = copy.deepcopy(scaffold)
+    draft["method_steps"] = [
+        {
+            "step_id": "S1",
+            "order": 1,
+            "title": "Spectral Normalization and Molecular Graph Construction",
+            "inputs": "Raw vibrational molecular graphs (`raw_graphs`) from VibMolSpec (`train.py:9`, `run_train.log:3`).",
+            "operation": "Apply channel-wise Z-score standardization with numerical stability epsilon `1e-6` and construct molecular graph connectivity in `preprocess_spectra`.",
+            "outputs": "Standardized molecular graph tensors ready for batching.",
+            "criterion_or_check": "Verify finite feature norms with denominator floor `norm_eps = 1e-6` (`train.py:9`) fitted exclusively on training statistics.",
+            "equations_or_formulas": ["\\tilde{x} = (x - \\mu_{\\text{train}}) / (\\sigma_{\\text{train}} + 10^{-6})"],
+            "source_refs": ["train.py:9", "run_train.log:3"],
+            "status": "verified",
+        },
+        {
+            "step_id": "S2",
+            "order": 2,
+            "title": "Supervised SGCN Representation Optimization",
+            "inputs": "Shuffled training mini-batches (`batch_size = 64`, `shuffle=True`) of standardized molecular graphs (`train.py:16`, `run_train.log:4`).",
+            "operation": "Encode molecular graphs via a 6-layer SGCN (`hidden_dim = 256`, `dropout = 0.15`) and minimize `MSELoss` using `AdamW` (`lr = 3e-4` in `run_train.log:4`, `weight_decay = 0.01`) with `CosineAnnealingLR` (`T_max = 100`).",
+            "outputs": "Per-epoch model weights and validation MSE trajectory.",
+            "criterion_or_check": "Train for up to `100` epochs with early-stopping patience `10` epochs monitored on the validation split (`config.yaml:13`).",
+            "equations_or_formulas": ["\\mathcal{L}_{\\text{MSE}} = \\frac{1}{B}\\sum_{i=1}^{B} \\|\\hat{y}_i - y_i\\|_2^2"],
+            "source_refs": ["train.py:14", "config.yaml:6", "run_train.log:4"],
+            "status": "verified",
+        },
+        {
+            "step_id": "S3",
+            "order": 3,
+            "title": "Frozen Checkpoint Held-Out Evaluation",
+            "inputs": "Best validation-selected checkpoint and deterministic held-out test DataLoader (`eval_batch_size = 128`, `shuffle=False`, `train.py:23`).",
+            "operation": "Execute forward-only inference in `evaluate_checkpoint` across 3 independent random seeds (`11, 22, 33`, `run_train.log:5`) and compute RMSE and MAE.",
+            "outputs": "Aggregated mean ± standard deviation of test RMSE and MAE (`results_baselines.csv:4`).",
+            "criterion_or_check": "Zero gradient updates (`shuffle=False`), evaluated once per seed run after checkpoint freeze.",
+            "equations_or_formulas": [],
+            "source_refs": ["train.py:23", "run_train.log:5", "results_baselines.csv:4"],
+            "status": "verified",
+        },
+    ]
+
+    exp = draft["experimental_setup"]
+    exp["training_or_preparation_regime"] = {
+        "regime_role": "train_or_prep",
+        "data_or_sample_scope": "VibMolSpec training split (`train = 8000` molecules, 80% split, `run_train.log:3`).",
+        "procedure": "Mini-batch stochastic optimization (`DataLoader(shuffle=True)`) using AdamW and cosine annealing over up to 100 epochs.",
+        "key_hyperparameters_or_conditions": "batch_size = 64, lr = 3e-4 (conflict vs config.yaml 0.0001), weight_decay = 0.01, dropout = 0.15.",
+        "isolation_guarantee": "Normalization statistics and gradient updates are restricted strictly to the 8000 training molecules.",
+        "source_refs": ["train.py:16", "run_train.log:3", "run_train.log:4"],
+        "status": "verified",
+    }
+    exp["validation_or_calibration_regime"] = {
+        "regime_role": "validation_or_calibration",
+        "data_or_sample_scope": "VibMolSpec validation split (`val = 1000` molecules, 10% split, `run_train.log:3`).",
+        "procedure": "Deterministic inference (`DataLoader(shuffle=False)`, `eval_batch_size = 128`) after each training epoch for checkpoint selection and early stopping (`patience = 10`).",
+        "key_hyperparameters_or_conditions": "eval_batch_size = 128, patience = 10 epochs, dropout disabled in evaluation mode.",
+        "isolation_guarantee": "No backpropagation occurs on validation graphs; held-out test graphs are never inspected during model selection.",
+        "source_refs": ["train.py:23", "config.yaml:13", "run_train.log:3"],
+        "status": "verified",
+    }
+    exp["testing_or_evaluation_regime"] = {
+        "regime_role": "test_or_eval",
+        "data_or_sample_scope": "VibMolSpec held-out test split (`test = 1000` molecules, 10% split, `run_train.log:3`).",
+        "procedure": "Single-pass locked-checkpoint inference across 3 independent random seeds (`11, 22, 33`) reporting RMSE and MAE mean ± SD.",
+        "key_hyperparameters_or_conditions": "eval_batch_size = 128, seeds = [11, 22, 33], repeat_count = 3.",
+        "isolation_guarantee": "Held-out test targets are completely isolated from feature standardization, hyperparameter tuning, and early stopping.",
+        "source_refs": ["train.py:25", "run_train.log:3", "run_train.log:5"],
+        "status": "verified",
+    }
+
+    dm = draft["datasets_or_materials"][0]
+    dm["preprocessing_or_preparation"] = (
+        "Channel-wise Z-score normalization (`norm_eps = 1e-6`, `train.py:9`) fitted on the training split."
+    )
+    dm["scale_or_quantity"] = "10,000 total molecules (`train=8000, val=1000, test=1000`, `run_train.log:3`)."
+    dm["splits_or_groups"] = "80/10/10 (`train=8000, val=1000, test=1000`, `config.yaml:3`, `run_train.log:3`)."
+    dm["split_method_and_seed"] = (
+        "80/10/10 split (`config.yaml:3`); exact scaffold vs random partitioning rule `[AUTHOR_CONFIRM: clarify whether VibMolSpec 80/10/10 split uses Bemis-Murcko scaffold or uniform random partitioning]`."
+    )
+
+    for b in draft["baselines_and_controls"]:
+        b["evaluation_metrics"] = ["RMSE", "MAE"]
+        b["statistical_aggregation"] = "Mean ± SD across 3 independent seed runs (`11, 22, 33`)"
+        b["budget_parity_status"] = "unverified_requires_confirm"
+        b["comparison_protocol"] = (
+            "Reported in `results_baselines.csv`; `[AUTHOR_CONFIRM: confirm whether MPNN-Baseline and SchNet-Baseline were re-trained on identical 8000/1000/1000 splits under equal 100-epoch tuning budget or cited from literature]`."
+        )
+
+    draft["reproducibility_and_limitations"]["concrete_limitations"] = [
+        {
+            "limitation_id": "LIM1",
+            "failure_scenario": "Prediction accuracy degrades on macromolecules or organometallic complexes whose heavy-atom count or coordination topology falls out-of-distribution relative to VibMolSpec.",
+            "boundary_or_assumption": "Assumes fixed 6-layer local message passing (`num_layers = 6`, `hidden_dim = 256`), which under-captures long-range vibrational coupling beyond 6-hop neighborhoods and scales memory linearly with graph edge density.",
+            "impact_and_mitigation": "Long-range conjugated systems exhibit elevated RMSE; mitigate by incorporating global spectral attention or pre-filtering structures exceeding the training atom-count support.",
+            "source_refs": ["config.yaml:6", "config.yaml:7"],
+        },
+        {
+            "limitation_id": "LIM2",
+            "failure_scenario": "Training reproducibility fails if executed via `python train.py` without explicit CLI/config learning-rate synchronization due to the unresolved `lr` discrepancy (`3e-4` in `run_train.log:4` vs `0.0001` in `config.yaml:10`).",
+            "boundary_or_assumption": "Requires `2x NVIDIA A100-SXM4-80GB` (`PyTorch 2.2.1`, `CUDA 12.1`) and explicit resolution of the effective learning rate prior to independent replication.",
+            "impact_and_mitigation": "Running default `config.yaml` (`0.0001`) alters convergence speed under the 100-epoch cosine schedule; resolve `[AUTHOR_CONFIRM: CONF_001]` and pin exact CLI flags in a launch script.",
+            "source_refs": ["config.yaml:10", "run_train.log:2", "run_train.log:4"],
+        },
+    ]
+
+    # Note: deliberately uses scientific notation 3 \times 10^{-4} in prose while parameter_table stores '3e-4'
+    # to test PROSE_TO_TABLE_NUMERIC_ALIGNMENT scientific equivalence!
+    draft["prose_sections"] = {
+        "methods_overview_and_steps": (
+            "We formulate molecular vibrational property prediction as a three-stage supervised graph learning pipeline (`train.py`). "
+            "In Step S1 (`preprocess_spectra`, `train.py:9`), raw vibrational spectra are standardized via Z-score normalization with stability floor `1e-6` using statistics computed solely on the training split. "
+            "In Step S2 (`train_sgcn_epoch`, `train.py:14`), a 6-layer Spectral Graph Contrastive Network (`hidden_dim = 256`, dropout = 0.15; `config.yaml:6-8`) is optimized against mean squared error (`MSELoss`) using `AdamW` with weight decay = 0.01 and a `CosineAnnealingLR` schedule over 100 training epochs. "
+            "In Step S3 (`evaluate_checkpoint`, `train.py:23`), the validation-selected checkpoint is frozen and evaluated deterministically (`eval_batch_size = 128`, `shuffle=False`)."
+        ),
+        "experimental_setup_and_regimes": (
+            "Training, validation, and testing regimes are strictly isolated (`run_train.log:3`). "
+            "During training (`train = 8000`), mini-batches of batch size = 64 (`run_train.log:4`; overriding CLI default 32 in `train.py:32`, `[AUTHOR_CONFIRM: CONF_002]`) are optimized at an effective learning rate of $3 \\times 10^{-4}$ recorded in `run_train.log:4` (whereas `config.yaml:10` specifies `0.0001` and `train.py:31` defaults to `1e-4`; flagged in `[AUTHOR_CONFIRM: CONF_001]`). "
+            "Validation (`val = 1000`) runs without gradient updates after every epoch to apply early stopping (`patience = 10`, `config.yaml:13`). "
+            "Final evaluation is performed exclusively once per run on the held-out test set (`test = 1000`) across 3 independent random seeds (`seeds = [11, 22, 33]`, `run_train.log:5`) on `2x NVIDIA A100-SXM4-80GB` GPUs running `Python 3.11.8`, `PyTorch 2.2.1`, and `CUDA 12.1` (`run_train.log:1-2`, `requirements.txt:1`)."
+        ),
+        "datasets_or_materials_description": (
+            "Experiments use the `VibMolSpec` dataset (`config.yaml:2`, `run_train.log:3`) comprising 10,000 molecular instances partitioned into an `80/10/10` split (`train=8000`, `val=1000`, `test=1000`). "
+            "Because the exact release tag/DOI of `VibMolSpec` is not recorded in the repository (`[AUTHOR_CONFIRM: GAP_001 - provide VibMolSpec release version and persistent URL/DOI]`), authors must confirm dataset provenance and partitioning criteria prior to camera-ready submission."
+        ),
+        "baselines_metrics_and_protocol": (
+            "We compare SGCN against two graph neural network baselines recorded in `results_baselines.csv`: `MPNN-Baseline` and `SchNet-Baseline`, reporting root mean squared error (`RMSE`) and mean absolute error (`MAE`) aggregated as mean ± standard deviation across 3 seeds (`11, 22, 33`). "
+            "Because the supplied artifacts do not document whether `MPNN-Baseline` and `SchNet-Baseline` were re-tuned under an identical 100-epoch hyperparameter budget on the exact same splits (`[AUTHOR_CONFIRM: GAP_002]`), baseline budget parity is explicitly marked `unverified_requires_confirm`."
+        ),
+        "reproducibility_and_limitations_prose": (
+            "Full reproduction requires installing `torch==2.2.1`, `numpy==1.26.4`, and `scipy==1.12.0` (`requirements.txt`), resolving the `lr` override between `config.yaml` and `run_train.log`, and executing `train.py` across seeds `11, 22, 33`. "
+            "Key limitations include: (1) receptive-field truncation at 6 message-passing layers (`num_layers = 6`), causing accuracy degradation on extended conjugated macromolecules with >6-hop vibrational coupling; and (2) hardware/config sensitivity if users invoke `train.py` without passing the runtime learning-rate flag."
+        ),
+    }
+
+    draft["change_log"].append({
+        "action": "authored_6_pillar_draft",
+        "target": "methods_experiments_draft.json",
+        "rationale": "Completed executable steps, isolated regimes, prose-table sync, and explicit conflict/gap disclosures.",
+        "source_basis": "train.py, config.yaml, requirements.txt, run_train.log, results_baselines.csv",
+    })
+    return draft
+
+
+def test_case1_ml_and_8_fault_injections() -> None:
+    print("[TEST 2] Running Case 1 (Computational ML) + 8-Class Fault Injection + Multi-Format Export...")
+    with tempfile.TemporaryDirectory(prefix="case1_test_") as tmp_root:
+        root = Path(tmp_root)
+        input_dir = root / "input"
+        work_dir = root / "work"
+        output_dir = root / "output"
+
+        _populate_case1_inputs(input_dir)
+        _run_cli([
+            "prepare",
+            "--input-dir", str(input_dir),
+            "--work-dir", str(work_dir),
+            "--output-dir", str(output_dir),
+        ])
+
+        # Verify early partial result.json checkpoint
+        early_res = json.loads((output_dir / "result.json").read_text(encoding="utf-8"))
+        assert early_res["status"] == "partial"
+        assert early_res["case_id"] == "ml_spec_case_01"
+        assert early_res["output_contract"]["custom_contract_marker"] == "KEEP_ME_INTACT_2026"
+        assert early_res["custom_contract_marker"] == "KEEP_ME_INTACT_2026"
+
+        # Verify extracted conflicts & gaps
+        cg = json.loads((work_dir / "conflicts_and_gaps.json").read_text(encoding="utf-8"))
+        conflict_keys = {c["canonical_key"]: c for c in cg["conflicts"]}
+        assert "learning_rate" in conflict_keys, "Failed to detect config vs log lr conflict!"
+        assert conflict_keys["learning_rate"]["severity"] == "high"
+        assert str(conflict_keys["learning_rate"]["precedence_winner"]["value"]) == "3e-4"
+        assert "batch_size" in conflict_keys, "Failed to detect train.py vs config/log batch_size conflict!"
+
+        gap_slots = {g["slot"] for g in cg["missing_gaps"]}
+        assert "dataset_version" in gap_slots, f"Expected dataset_version gap, got {gap_slots}"
+        assert "baseline_budget_parity" in gap_slots, f"Expected baseline_budget_parity gap, got {gap_slots}"
+
+        scaffold = json.loads((work_dir / "methods_experiments_draft.json").read_text(encoding="utf-8"))
+        clean_draft = _author_clean_case1_draft(scaffold)
+
+        # -------------------------------------------------------------------
+        # 8-Class Deterministic Fault Injection Suite
+        # -------------------------------------------------------------------
+        draft_path = work_dir / "methods_experiments_draft.json"
+
+        def assert_fault_caught(mutated: dict[str, Any], expected_axis: str, label: str) -> None:
+            draft_path.write_text(json.dumps(mutated, ensure_ascii=False, indent=2), encoding="utf-8")
+            _run_cli(["audit", "--work-dir", str(work_dir), "--strict"], expect_code=1)
+            rep = json.loads((work_dir / "audit_report.json").read_text(encoding="utf-8"))
+            assert not rep["passed"], f"Fault '{label}' unexpectedly passed!"
+            assert not rep["axes"][expected_axis]["passed"], (
+                f"Fault '{label}' did not trigger expected axis '{expected_axis}'! Axes: {rep['axes']}"
+            )
+
+        # Fault 1: Fabricated seed = 42
+        f1 = copy.deepcopy(clean_draft)
+        f1["experimental_setup"]["random_seeds_and_repeats"]["seeds"] = [42]
+        f1["prose_sections"]["experimental_setup_and_regimes"] += " We fix random seed = 42 for all experiments."
+        assert_fault_caught(f1, "ZERO_FABRICATED_PARAMETERS_AND_PROVENANCE", "fabricated_seed_42")
+
+        # Fault 2: Prose-vs-table numeric mismatch (prose says lr = 1e-3 vs table 3e-4)
+        f2 = copy.deepcopy(clean_draft)
+        f2["prose_sections"]["experimental_setup_and_regimes"] = (
+            "Training uses mini-batches of batch size = 64 optimized with AdamW at learning rate lr = 1e-3 across 3 seeds [11, 22, 33]."
+        )
+        assert_fault_caught(f2, "PROSE_TO_TABLE_NUMERIC_ALIGNMENT", "prose_table_lr_mismatch")
+
+        # Fault 3: Collapsed step missing inputs and criterion_or_check
+        f3 = copy.deepcopy(clean_draft)
+        f3["method_steps"][0]["inputs"] = ""
+        f3["method_steps"][0]["criterion_or_check"] = ""
+        assert_fault_caught(f3, "METHOD_STEP_EXECUTABILITY", "collapsed_method_step")
+
+        # Fault 4: Conflated train/test regime
+        f4 = copy.deepcopy(clean_draft)
+        f4["experimental_setup"]["testing_or_evaluation_regime"]["data_or_sample_scope"] = (
+            f4["experimental_setup"]["training_or_preparation_regime"]["data_or_sample_scope"]
+        )
+        f4["prose_sections"]["experimental_setup_and_regimes"] += " Hyperparameters were selected on the test set."
+        assert_fault_caught(f4, "REGIME_ISOLATION_TRAIN_VAL_TEST", "conflated_train_test")
+
+        # Fault 5: Undisclosed config-vs-log lr conflict
+        f5 = copy.deepcopy(clean_draft)
+        lr_cid = conflict_keys["learning_rate"]["conflict_id"]
+        f5["author_inquiry_items"] = [
+            iq for iq in f5["author_inquiry_items"] if iq["linked_id"] != lr_cid
+        ]
+        for row in f5["parameter_table"]:
+            if row["canonical_key"] == "learning_rate":
+                row["conflict_id"] = ""
+                row["notes"] = ""
+                row["status"] = "verified"
+        assert_fault_caught(f5, "CROSS_ARTIFACT_CONFLICT_DISCLOSURE", "undisclosed_lr_conflict")
+
+        # Fault 6: Baseline missing budget parity evidence & statistical aggregation
+        f6 = copy.deepcopy(clean_draft)
+        f6["baselines_and_controls"][0]["budget_parity_status"] = "matched_budget"
+        f6["baselines_and_controls"][0]["comparison_protocol"] = "Directly compared."
+        f6["baselines_and_controls"][0]["statistical_aggregation"] = "N/A"
+        assert_fault_caught(f6, "BASELINE_PARITY_AND_STATISTICAL_RIGOR", "unverified_baseline_parity")
+
+        # Fault 7: Boilerplate limitation
+        f7 = copy.deepcopy(clean_draft)
+        f7["prose_sections"]["reproducibility_and_limitations_prose"] += (
+            " In future work, we will apply our model to more datasets."
+        )
+        assert_fault_caught(f7, "CONCRETE_FAILURE_LIMITATIONS", "boilerplate_limitation")
+
+        # Fault 8: Missing canonical pillar
+        f8 = copy.deepcopy(clean_draft)
+        f8["datasets_or_materials"] = []
+        assert_fault_caught(f8, "SIX_PILLAR_COMPLETENESS", "missing_datasets_pillar")
+
+        print("  -> PASS: All 8 injected defect classes deterministically caught by audit --strict (exit 1).")
+
+        # -------------------------------------------------------------------
+        # Clean Grounded Pass & Multi-Format Export (MD + TEX + DOCX + Previews)
+        # -------------------------------------------------------------------
+        draft_path.write_text(json.dumps(clean_draft, ensure_ascii=False, indent=2), encoding="utf-8")
+        _run_cli(["audit", "--work-dir", str(work_dir), "--strict"], expect_code=0)
+        clean_rep = json.loads((work_dir / "audit_report.json").read_text(encoding="utf-8"))
+        assert clean_rep["passed"] and clean_rep["error_count"] == 0
+
+        _run_cli([
+            "export",
+            "--input-dir", str(input_dir),
+            "--work-dir", str(work_dir),
+            "--output-dir", str(output_dir),
+            "--formats", "md,tex,docx",
+        ])
+
+        expected_files = [
+            "methods_and_experiments.md",
+            "custom_methods_section.md",
+            "methods_and_experiments.tex",
+            "methods_and_experiments.docx",
+            "methods_and_experiments_tex_preview.pdf",
+            "methods_and_experiments_tex_preview_page1.png",
+            "methods_and_experiments_docx_preview.pdf",
+            "methods_and_experiments_docx_preview_page1.png",
+            "parameter_provenance_table.md",
+            "parameter_provenance_table.csv",
+            "reproducibility_checklist.md",
+            "gap_inquiry_checklist.md",
+            "fact_traceability_ledger.json",
+            "result.json",
+        ]
+        for fname in expected_files:
+            fpath = output_dir / fname
+            assert fpath.exists() and fpath.stat().st_size > 0, f"Missing or empty output file: {fname}"
+
+        # Validate PDF and PNG magic bytes
+        for pdf_name in ("methods_and_experiments_tex_preview.pdf", "methods_and_experiments_docx_preview.pdf"):
+            assert (output_dir / pdf_name).read_bytes()[:5] == b"%PDF-"
+        for png_name in ("methods_and_experiments_tex_preview_page1.png", "methods_and_experiments_docx_preview_page1.png"):
+            assert (output_dir / png_name).read_bytes()[:4] == b"\x89PNG"
+
+        # Validate CSV table & final result.json contract preservation
+        with (output_dir / "parameter_provenance_table.csv").open("r", encoding="utf-8") as fh:
+            csv_rows = list(csv.DictReader(fh))
+        assert any(r["canonical_key"] == "learning_rate" and r["value"] == "3e-4" for r in csv_rows)
+
+        final_res = json.loads((output_dir / "result.json").read_text(encoding="utf-8"))
+        assert final_res["case_id"] == "ml_spec_case_01"
+        assert final_res["status"] == "completed_with_author_confirmations"
+        assert final_res["output_contract"]["venue_track"] == "NeurIPS-Reproducibility"
+        assert final_res["output_contract"]["custom_contract_marker"] == "KEEP_ME_INTACT_2026"
+        assert final_res["custom_contract_marker"] == "KEEP_ME_INTACT_2026"
+        assert final_res["audit_summary"]["passed"] is True
+        print("  -> PASS: Clean Case 1 export (.md/.tex/.docx + PDF/PNG previews + result.json contract) verified.")
+
+
+# ---------------------------------------------------------------------------
+# Test 3: Case 2 (Chinese Wet-Lab Materials Protocol + Corrupted File Resilience)
+# ---------------------------------------------------------------------------
+
+def test_case2_wetlab_chinese_protocol() -> None:
+    print("[TEST 3] Running Case 2 (Chinese Wet-Lab Hydrothermal Protocol + Corrupted Auxiliary Config)...")
+    with tempfile.TemporaryDirectory(prefix="case2_wetlab_") as tmp_root:
+        root = Path(tmp_root)
+        input_dir = root / "input"
+        work_dir = root / "work"
+        output_dir = root / "output"
+        input_dir.mkdir(parents=True, exist_ok=True)
+
+        (input_dir / "case.json").write_text(
+            json.dumps({
+                "case_id": "wetlab_tio2_zh_02",
+                "title": "介孔二氧化钛光催化剂的水热合成与降解活性评价",
+                "language": "zh",
+                "output_contract": {
+                    "primary_output": "实验方法与表征章节.docx",
+                    "format": ["md", "docx"],
+                    "journal_style": "GB/T-Three-Line-Table",
+                },
+            }, ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+        (input_dir / "task.md").write_text(
+            "# 任务说明\n请依据实验记录整理中文《材料与方法》及《实验设置》章节，生成三线表参数追溯清单，并标出缺失的仪器型号与试剂批号供作者确认。\n",
+            encoding="utf-8",
+        )
+        (input_dir / "protocol_notes.md").write_text(
+            "# 实验原始记录\n"
+            "1. 前驱体配制：量取钛酸四丁酯 (分析纯, 99.0%, 国药) 溶于无水乙醇中，控制前驱体浓度 0.25 mol/L，调节溶液 pH 值为 3.5，磁力搅拌转速 600 rpm 持续 30 min。\n"
+            "2. 水热合成：将混合液转移至聚四氟乙烯内衬反应釜中，水热温度 180 ℃ 保温反应 12 h。\n"
+            "3. 分离与干燥：冷却至室温后，采用高速离心机在 8000 rpm 下离心 10 min，去离子水洗涤三次；置于鼓风干燥箱于 60 ℃ 干燥 8 h。\n"
+            "4. 煅烧晶化：将干粉置于马弗炉中，在 450 ℃ 下煅烧 2 h 得到介孔 TiO2 样品。\n"
+            "5. 对照与活性测试：以商业基准 P25 作为参比样，并设置无催化剂暗吸附空白组；使用紫外-可见分光光度计测定罗丹明B特征吸收峰，晶相采用X射线衍射仪测试，每组设置平行样 3 次。\n",
+            encoding="utf-8",
+        )
+        # Deliberately malformed YAML to verify exception handling
+        (input_dir / "broken_notes.yaml").write_text(
+            "calcination:\n  ramp_rate: [unclosed_bracket\n  atmosphere: air: invalid: colon\n",
+            encoding="utf-8",
+        )
+
+        _run_cli([
+            "prepare",
+            "--input-dir", str(input_dir),
+            "--work-dir", str(work_dir),
+            "--output-dir", str(output_dir),
+        ])
+
+        manifest = json.loads((work_dir / "manifest.json").read_text(encoding="utf-8"))
+        assert manifest["domain_profile"] == "wet_lab_experimental"
+        assert manifest["language"] == "zh"
+
+        cg = json.loads((work_dir / "conflicts_and_gaps.json").read_text(encoding="utf-8"))
+        gap_slots = [g["slot"] for g in cg["missing_gaps"]]
+        assert "instrument_model" in gap_slots, f"Expected instrument_model gap, got {gap_slots}"
+        assert any(s.startswith("corrupted_input:broken_notes.yaml") for s in gap_slots), (
+            f"Expected corrupted_input gap for broken_notes.yaml, got {gap_slots}"
+        )
+
+        draft = json.loads((work_dir / "methods_experiments_draft.json").read_text(encoding="utf-8"))
+        draft["method_steps"] = [
+            {
+                "step_id": "S1",
+                "order": 1,
+                "title": "钛醇盐前驱体溶胶配制",
+                "inputs": "钛酸四丁酯（分析纯，99.0%，国药）与无水乙醇溶剂（`protocol_notes.md:2`）。",
+                "operation": "控制钛酸四丁酯前驱体摩尔浓度为 `0.25 mol/L`，调节体系 `pH = 3.5`，在 `600 rpm` 磁力搅拌下混合 `30 min`。",
+                "outputs": "均相透明钛前驱体溶胶。",
+                "criterion_or_check": "溶液呈均相无肉眼可见沉淀，pH 稳定在 `3.5`。",
+                "equations_or_formulas": [],
+                "source_refs": ["protocol_notes.md:2"],
+                "status": "verified",
+            },
+            {
+                "step_id": "S2",
+                "order": 2,
+                "title": "溶剂热晶化、离心洗涤与煅烧定型",
+                "inputs": "前驱体溶胶及聚四氟乙烯内衬反应釜（`protocol_notes.md:3-5`）。",
+                "operation": "于 `180 ℃` 水热反应 `12 h`；自然冷却后以 `8000 rpm` 离心 `10 min` 并用去离子水洗涤三次；`60 ℃` 干燥 `8 h` 后在马弗炉 `450 ℃` 下煅烧 `2 h`（升温速率因 `broken_notes.yaml` 损坏待确认 `[AUTHOR_CONFIRM: 补充马弗炉升温速率与气氛条件]`）。",
+                "outputs": "锐钛矿型介孔 TiO2 粉体样品。",
+                "criterion_or_check": "上清液洗涤至中性，60 ℃ 干燥恒重后再进行 450 ℃ 煅烧晶化。",
+                "equations_or_formulas": [],
+                "source_refs": ["protocol_notes.md:3", "protocol_notes.md:4", "protocol_notes.md:5"],
+                "status": "verified",
+            },
+        ]
+
+        exp = draft["experimental_setup"]
+        exp["training_or_preparation_regime"] = {
+            "regime_role": "train_or_prep",
+            "data_or_sample_scope": "前驱体溶胶体系（0.25 mol/L 钛酸四丁酯，pH 3.5）及水热-煅烧合成批次样品。",
+            "procedure": "依次执行 600 rpm 搅拌 30 min、180 ℃ 水热 12 h、8000 rpm 离心 10 min、60 ℃ 干燥 8 h 与 450 ℃ 煅烧 2 h。",
+            "key_hyperparameters_or_conditions": "水热温度 180 ℃ (12 h)，干燥温度 60 ℃ (8 h)，煅烧温度 450 ℃ (2 h)。",
+            "isolation_guarantee": "合成前驱体容器专用清洗，避免参比样商业 P25 交叉污染。",
+            "source_refs": ["protocol_notes.md:2", "protocol_notes.md:3", "protocol_notes.md:5"],
+            "status": "verified",
+        }
+        exp["validation_or_calibration_regime"] = {
+            "regime_role": "validation_or_calibration",
+            "data_or_sample_scope": "罗丹明B 标准浓度梯度溶液与空白石英比色皿基线。",
+            "procedure": "在正式光催化测试前完成紫外-可见分光光度计基线校零与标准工作曲线标定，并通过暗吸附平衡预实验排除物理吸附干扰。",
+            "key_hyperparameters_or_conditions": "紫外-可见分光光度计具体型号与吸收波长 `[AUTHOR_CONFIRM: 补充分光光度计厂家型号及特征测试波长]`。",
+            "isolation_guarantee": "仪器标定标准液与待测催化反应液严格分开配制与测试。",
+            "source_refs": ["protocol_notes.md:6"],
+            "status": "author_confirmation_required",
+        }
+        exp["testing_or_evaluation_regime"] = {
+            "regime_role": "test_or_eval",
+            "data_or_sample_scope": "介孔 TiO2 成品样、商业基准 P25 参比样及无催化剂暗吸附空白对照组（每组独立平行样 n = 3）。",
+            "procedure": "测定各组罗丹明B降解吸光度变化及 XRD 晶相图谱，汇报 3 次平行实验的均值 ± 标准差。",
+            "key_hyperparameters_or_conditions": "平行样重复次数 n = 3（`protocol_notes.md:6`）。",
+            "isolation_guarantee": "所有待测组与对照组在同一光源与反应器几何条件下平行测定，不以单次极值替代均值。",
+            "source_refs": ["protocol_notes.md:6"],
+            "status": "verified",
+        }
+
+        dm = draft["datasets_or_materials"][0]
+        dm["name"] = "钛酸四丁酯前驱体、无水乙醇及商业基准 P25"
+        dm["scale_or_quantity"] = "前驱体浓度 0.25 mol/L；每实验条件独立平行样 n = 3（`protocol_notes.md:2,6`）"
+        dm["preprocessing_or_preparation"] = "pH 3.5 溶胶配制、180 ℃ 水热 12 h、8000 rpm 离心洗涤、60 ℃ 干燥 8 h、450 ℃ 煅烧 2 h"
+        dm["splits_or_groups"] = "实验组（介孔 TiO2）、阳性参比组（商业 P25）、阴性空白组（无催化剂暗吸附组）"
+        dm["split_method_and_seed"] = "同批次均分取样，每组 3 份独立平行样"
+
+        draft["baselines_and_controls"] = [
+            {
+                "baseline_id": "B1",
+                "name": "商业基准 P25 二氧化钛参比样",
+                "version_or_source": "商业 P25（`protocol_notes.md:6`；具体厂家与批号 `[AUTHOR_CONFIRM: 补充 P25 供应商与批号]`）",
+                "budget_parity_status": "control_condition",
+                "comparison_protocol": "与合成介孔 TiO2 在相同罗丹明B初始浓度与光照条件下平行测试 3 次。",
+                "evaluation_metrics": ["罗丹明B 降解率 (%)", "表观一级反应速率常数 k"],
+                "statistical_aggregation": "3 次独立平行样的均值 ± 标准差（n = 3）",
+                "source_refs": ["protocol_notes.md:6"],
+                "status": "author_confirmation_required",
+            },
+            {
+                "baseline_id": "B2",
+                "name": "无催化剂暗吸附空白组",
+                "version_or_source": "不含光催化剂的罗丹明B基线溶液（`protocol_notes.md:6`）",
+                "budget_parity_status": "control_condition",
+                "comparison_protocol": "在相同反应器与温度条件下同步采样，用于扣除染料自降解与器壁吸附。",
+                "evaluation_metrics": ["吸光度变化率 (%)"],
+                "statistical_aggregation": "3 次独立平行样的均值 ± 标准差（n = 3）",
+                "source_refs": ["protocol_notes.md:6"],
+                "status": "verified",
+            },
+        ]
+
+        draft["reproducibility_and_limitations"]["concrete_limitations"] = [
+            {
+                "limitation_id": "LIM1",
+                "failure_scenario": "当前驱体溶液 pH 高于 4.5 或水热温度偏离 180 ℃ 窗口时，钛酸四丁酯发生快速非受控水解团聚，导致介孔孔道坍塌与比表面积显著下降。",
+                "boundary_or_assumption": "本方案假设体系酸度严格控制在 pH = 3.5 且煅烧温度不超过 450 ℃；高于 550 ℃ 时易发生锐钛矿向金红石相转变并引起晶粒烧结。",
+                "impact_and_mitigation": "孔结构坍塌会显著降低罗丹明B分子的传质与表面活性位点暴露；复现时需逐滴加入前驱体并在校准 pH 计监测下锁定 pH = 3.5。",
+                "source_refs": ["protocol_notes.md:2", "protocol_notes.md:5"],
+            }
+        ]
+
+        draft["prose_sections"] = {
+            "methods_overview_and_steps": (
+                "介孔二氧化钛（TiO2）光催化剂通过溶胶配制-水热晶化-煅烧定型两阶段法制备（`protocol_notes.md:2-5`）。"
+                "首先将钛酸四丁酯（分析纯，99.0%，国药）溶于无水乙醇配制成 0.25 mol/L 前驱体溶液，调节 pH = 3.5 后在 600 rpm 下磁力搅拌 30 min；"
+                "随后转入聚四氟乙烯内衬反应釜于 180 ℃ 水热反应 12 h，冷却后经 8000 rpm 离心 10 min、去离子水洗涤三次及 60 ℃ 鼓风干燥 8 h，最终在马弗炉中于 450 ℃ 煅烧 2 h 获得目标产物。"
+            ),
+            "experimental_setup_and_regimes": (
+                "实验严格区分样品制备、仪器标定与平行表征测试三个阶段。"
+                "制备阶段固定前驱体浓度与水热/煅烧热历史（由于辅助文件 `broken_notes.yaml` 存在语法损坏，马弗炉升温速率需作者核实 `[AUTHOR_CONFIRM: 核查 broken_notes.yaml 中的升温速率与气氛参数]`）；"
+                "标定阶段在正式测样前完成紫外-可见分光光度计标准曲线校准；"
+                "测试阶段对合成样品、商业 P25 参比样与无催化剂空白组分别开展 3 次独立平行实验（n = 3），仪器具体型号待作者补充 `[AUTHOR_CONFIRM: 补充反应釜、离心机、分光光度计与X射线衍射仪厂家型号]`。"
+            ),
+            "datasets_or_materials_description": (
+                "研究所用主要化学试剂包括钛酸四丁酯（分析纯，99.0%，国药）、无水乙醇、去离子水、罗丹明B及商业基准 P25（`protocol_notes.md:2,6`），"
+                "关键试剂的具体货号与生产批号（Lot No.）已列入待确认清单 `[AUTHOR_CONFIRM: 补充钛酸四丁酯、罗丹明B与商业 P25 的具体批号/货号]`。"
+            ),
+            "baselines_metrics_and_protocol": (
+                "对照实验同时设置商业基准 P25 阳性参比组与无催化剂暗吸附空白对照组（`protocol_notes.md:6`），"
+                "以罗丹明B降解率与表观一级动力学常数评价活性，结果均按 3 次独立平行样的均值 ± 标准差汇报。"
+            ),
+            "reproducibility_and_limitations_prose": (
+                "复现本合成方案需严格锁定前驱体酸度（pH = 3.5）、水热温度（180 ℃，12 h）及煅烧上限温度（450 ℃，2 h）。"
+                "当溶液 pH 高于 4.5 时钛醇盐极易迅速水解沉淀导致介孔结构失效；当煅烧温度超过 550 ℃ 时则会诱发相变烧结并降低比表面积。"
+            ),
+        }
+
+        (work_dir / "methods_experiments_draft.json").write_text(
+            json.dumps(draft, ensure_ascii=False, indent=2), encoding="utf-8"
+        )
+        _run_cli(["audit", "--work-dir", str(work_dir), "--strict"], expect_code=0)
+        _run_cli([
+            "export",
+            "--input-dir", str(input_dir),
+            "--work-dir", str(work_dir),
+            "--output-dir", str(output_dir),
+        ])
+
+        assert (output_dir / "实验方法与表征章节.docx").exists()
+        assert (output_dir / "methods_and_experiments_docx_preview.pdf").exists()
+        assert (output_dir / "methods_and_experiments_docx_preview_page1.png").exists()
+        res_zh = json.loads((output_dir / "result.json").read_text(encoding="utf-8"))
+        assert res_zh["case_id"] == "wetlab_tio2_zh_02"
+        assert res_zh["output_contract"]["journal_style"] == "GB/T-Three-Line-Table"
+        print("  -> PASS: Chinese wet-lab protocol + GB/T DOCX + CJK PDF/PNG previews verified.")
+
+
+# ---------------------------------------------------------------------------
+# Test 3B: Multi-Modal PDF (Raw Binary PDF), Shell CLI, TOML & .env Extraction
+# ---------------------------------------------------------------------------
+
+def test_multimodal_pdf_toml_env_and_cli_extraction() -> None:
+    print("[TEST 3B] Verifying raw PDF parsing, Shell CLI override, TOML, and .env extraction...")
+    import pymupdf  # type: ignore
+
+    with tempfile.TemporaryDirectory(prefix="case3_multimodal_") as tmp_root:
+        root = Path(tmp_root)
+        input_dir = root / "input"
+        work_dir = root / "work"
+        output_dir = root / "output"
+        input_dir.mkdir(parents=True, exist_ok=True)
+
+        (input_dir / "case.json").write_text(
+            json.dumps({"case_id": "multimodal_extract_03", "output_contract": {"format": "md"}}),
+            encoding="utf-8",
+        )
+
+        # Create a real PDF without any sidecar text file
+        doc = pymupdf.open()
+        page = doc.new_page()
+        page.insert_text(
+            (50, 80),
+            "Supplementary Experimental Protocol\n"
+            "Incubation temperature: 37 °C for 24 h.\n"
+            "Buffer concentration: 25 mM at pH 7.4.\n"
+            "Hardware: NVIDIA RTX 4090 24GB\n",
+        )
+        doc.save(str(input_dir / "supplement_protocol.pdf"))
+        doc.close()
+
+        (input_dir / "settings.toml").write_text(
+            '[training]\nlr = 0.0001\nbatch_size = 16\nepochs = 40\n',
+            encoding="utf-8",
+        )
+        (input_dir / ".env").write_text("SEED=77\nWEIGHT_DECAY=0.05\n", encoding="utf-8")
+        (input_dir / "launch.sh").write_text(
+            "#!/usr/bin/env bash\n"
+            "CUDA_VISIBLE_DEVICES=0 python3 train_runner.py --lr 5e-4 --batch-size 32\n",
+            encoding="utf-8",
+        )
+
+        _run_cli([
+            "prepare",
+            "--input-dir", str(input_dir),
+            "--work-dir", str(work_dir),
+            "--output-dir", str(output_dir),
+        ])
+
+        extracted = json.loads((work_dir / "extracted_facts.json").read_text(encoding="utf-8"))
+        cg = json.loads((work_dir / "conflicts_and_gaps.json").read_text(encoding="utf-8"))
+        facts = extracted["facts"]
+
+        # Verify PDF facts were extracted from supplement_protocol.pdf
+        pdf_facts = [f for f in facts if f["source_file"] == "supplement_protocol.pdf"]
+        assert any(f["canonical_key"] == "temperature" and f["value"] == 37 for f in pdf_facts), (
+            f"Expected 37 °C from PDF, got {pdf_facts}"
+        )
+        assert any(f["canonical_key"] == "ph" and float(f["value"]) == 7.4 for f in pdf_facts), (
+            f"Expected pH 7.4 from PDF, got {pdf_facts}"
+        )
+        assert any(f["fact_type"] == "hardware" and "RTX 4090" in str(f["value"]) for f in pdf_facts)
+
+        # Verify launch.sh CLI override (--lr 5e-4) beats settings.toml (lr = 0.0001) and logs conflict
+        lr_conf = next((c for c in cg["conflicts"] if c["canonical_key"] == "learning_rate"), None)
+        assert lr_conf is not None
+        assert str(lr_conf["precedence_winner"]["value"]) == "5e-4"
+        assert lr_conf["precedence_winner"]["authority_tier"] == "cli_script"
+
+        # Verify .env SEED=77 extracted
+        assert any(f["canonical_key"] == "random_seed" and str(f["value"]) == "77" for f in facts)
+        print("  -> PASS: Raw PDF, Shell CLI override, TOML, and .env extraction verified.")
+
+
+# ---------------------------------------------------------------------------
+# Test 4: Strict Harbor Submission Compliance Validator
+# ---------------------------------------------------------------------------
+
+def test_harbor_submission_compliance() -> dict[str, Any]:
+    print("[TEST 4] Auditing submission/ against strict Harbor constraints...")
+    assert SUBMISSION_DIR.exists(), f"Missing {SUBMISSION_DIR}"
+
+    all_entries = list(SUBMISSION_DIR.rglob("*"))
+    pycache_dirs = [p for p in all_entries if p.is_dir() and p.name == "__pycache__"]
+    assert not pycache_dirs, f"Forbidden __pycache__ found inside submission/: {pycache_dirs}"
+
+    symlinks = [p for p in all_entries if p.is_symlink()]
+    assert not symlinks, f"Forbidden symlinks found inside submission/: {symlinks}"
+
+    files = [p for p in all_entries if p.is_file()]
+    assert 1 <= len(files) <= 50, f"File count {len(files)} violates <= 50 Harbor limit!"
+
+    total_bytes = 0
+    max_file_bytes = 0
+    forbidden_substrings = ("d:\\game", "d:/game", "/app/submission")
+
+    for f in files:
+        assert f.suffix.lower() not in (".pyc", ".pyo", ".pyd", ".so", ".dll", ".exe", ".png", ".pdf", ".docx"), (
+            f"Binary/compiled file forbidden inside submission/: {f}"
+        )
+        raw = f.read_bytes()
+        fsize = len(raw)
+        total_bytes += fsize
+        max_file_bytes = max(max_file_bytes, fsize)
+        assert fsize <= 500 * 1024, f"File {f} ({fsize} bytes) exceeds 500 KB limit!"
+        assert b"\x00" not in raw, f"Null byte found in {f}!"
+
+        try:
+            decoded = raw.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise AssertionError(f"File {f} is not valid UTF-8: {exc}") from exc
+
+        lower_txt = decoded.lower()
+        for bad in forbidden_substrings:
+            assert bad not in lower_txt, f"Hardcoded path '{bad}' found in {f}!"
+
+        if "examples" in f.parts:
+            assert "[ILLUSTRATIVE EXAMPLE ONLY — NOT A FORMAL CASE OUTPUT]" in decoded, (
+                f"Example file {f} is missing mandatory illustrative disclaimer!"
+            )
+
+    assert total_bytes <= 2 * 1024 * 1024, f"Total submission size {total_bytes} exceeds 2 MB limit!"
+
+    # Validate SKILL.md YAML frontmatter
+    skill_md = (SUBMISSION_DIR / "SKILL.md").read_text(encoding="utf-8")
+    assert skill_md.startswith("---\n"), "SKILL.md must begin with YAML frontmatter delimiter '---'"
+    parts = skill_md.split("---", 2)
+    assert len(parts) >= 3, "SKILL.md frontmatter missing closing '---'"
+    fm = yaml.safe_load(parts[1])
+    assert isinstance(fm, dict)
+    assert fm.get("name") == "methods-experiments-writer"
+    assert isinstance(fm.get("description"), str) and len(fm["description"].strip()) >= 50
+
+    metrics = {
+        "file_count": len(files),
+        "total_bytes": total_bytes,
+        "max_file_bytes": max_file_bytes,
+        "symlinks": len(symlinks),
+        "pycache_dirs": len(pycache_dirs),
+    }
+    print(f"  -> PASS: Harbor compliance verified: {metrics}")
+    return metrics
+
+
+def main() -> int:
+    test_scientific_equivalence()
+    test_case1_ml_and_8_fault_injections()
+    test_case2_wetlab_chinese_protocol()
+    test_multimodal_pdf_toml_env_and_cli_extraction()
+    metrics = test_harbor_submission_compliance()
+    print("\n============================================================")
+    print("ALL TESTS PASSED 100%!")
+    print(f"Harbor Submission Metrics: {json.dumps(metrics)}")
+    print("============================================================")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

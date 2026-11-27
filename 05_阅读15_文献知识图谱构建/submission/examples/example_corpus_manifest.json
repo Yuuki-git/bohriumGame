@@ -1,0 +1,28 @@
+{
+  "_notice": "[ILLUSTRATIVE EXAMPLE ONLY — NOT A FORMAL CASE OUTPUT]",
+  "papers": [
+    {
+      "source_id": "paper_primary",
+      "role": "primary",
+      "doi": "10.0000/example.primary.2025.001",
+      "title": "[EXAMPLE] Nitrogen-Doped TiO2 Nanotubes for Photocatalytic CO2 Reduction under UV Irradiation",
+      "authors": ["Alice Lin", "Bo Chen"],
+      "year": 2025,
+      "license": "CC-BY-4.0",
+      "source_hash": "example_sha256_primary_001",
+      "material_file": "primary-material.json"
+    },
+    {
+      "source_id": "paper_secondary",
+      "role": "secondary",
+      "doi": "10.0000/example.secondary.2025.002",
+      "title": "[EXAMPLE] Copper-Modified TiO2 Nanoparticles for Electrocatalytic CO2 Reduction in KHCO3 Electrolyte",
+      "authors": ["Carlos Diaz", "Mei Zhou"],
+      "year": 2025,
+      "license": "CC-BY-4.0",
+      "source_hash": "example_sha256_secondary_002",
+      "material_file": "secondary-material.json",
+      "xml_file": "secondary-publisher.xml"
+    }
+  ]
+}

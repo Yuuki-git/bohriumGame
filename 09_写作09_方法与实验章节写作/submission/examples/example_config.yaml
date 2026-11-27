@@ -1,0 +1,10 @@
+# [ILLUSTRATIVE EXAMPLE ONLY — NOT A FORMAL CASE OUTPUT]
+dataset:
+  name: ToyMolSolubility
+  split_ratio: "80/10/10"
+training:
+  lr: 0.0003
+  batch_size: 64
+  epochs: 50
+  weight_decay: 0.01
+  optimizer: AdamW

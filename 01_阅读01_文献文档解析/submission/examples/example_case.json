@@ -1,0 +1,27 @@
+{
+  "_notice": "[ILLUSTRATIVE EXAMPLE ONLY — NOT A FORMAL CASE OUTPUT]",
+  "case_id": "example-lit-parse-001",
+  "topic": "literature-document-parsing",
+  "inputs": {
+    "pdf_files": ["sample_paper.pdf"],
+    "task_file": "example_task.md"
+  },
+  "output_contract": {
+    "format": "json",
+    "required_files": [
+      "result.json",
+      "parsed_document.json",
+      "parsed_document.md",
+      "tables.json"
+    ],
+    "required_fields": [
+      "case_id",
+      "status",
+      "summary",
+      "parsed_result",
+      "sources",
+      "uncertainty",
+      "change_records"
+    ]
+  }
+}

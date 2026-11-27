@@ -1,0 +1,28 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "HarborLaTeXResultContract",
+  "type": "object",
+  "required": [
+    "case_id",
+    "status",
+    "summary",
+    "deliverables",
+    "sources",
+    "change_records",
+    "uncertainties",
+    "manual_review_items"
+  ],
+  "properties": {
+    "case_id": { "type": "string" },
+    "status": { "enum": ["completed", "partial", "blocked"] },
+    "summary": { "type": "string" },
+    "deliverables": { "type": "object" },
+    "sources": { "type": "array", "items": { "type": "string" } },
+    "fact_and_source_mapping": { "type": "object" },
+    "change_records": { "type": "array", "items": { "type": "object" } },
+    "uncertainties": { "type": "array", "items": { "type": "string" } },
+    "manual_review_items": { "type": "array", "items": { "type": "string" } },
+    "reproducibility": { "type": "object" },
+    "audit_summary": { "type": "object" }
+  }
+}

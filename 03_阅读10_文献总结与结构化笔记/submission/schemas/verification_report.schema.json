@@ -1,0 +1,74 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "VerificationReport",
+  "description": "Deterministic 5-axis verification report produced by verify_notes.py.",
+  "type": "object",
+  "required": ["schema_version", "verified_at", "passed", "summary_metrics", "issues"],
+  "properties": {
+    "schema_version": { "type": "string" },
+    "verified_at": { "type": "string" },
+    "passed": { "type": "boolean" },
+    "summary_metrics": {
+      "type": "object",
+      "required": [
+        "required_native_sections",
+        "covered_native_sections",
+        "section_coverage_ratio",
+        "sections_in_native_order",
+        "total_anchors",
+        "valid_anchors",
+        "anchor_pass_rate",
+        "quote_grounded_anchors",
+        "quote_pass_rate",
+        "numeric_claims_checked",
+        "numeric_claims_grounded",
+        "numeric_pass_rate",
+        "knowledge_items_count",
+        "duplicate_splits_found",
+        "potential_contradictions_found",
+        "condition_boundaries_count",
+        "machine_checkable_count",
+        "human_review_required_count",
+        "errors_count",
+        "warnings_count"
+      ],
+      "properties": {
+        "required_native_sections": { "type": "integer", "minimum": 0 },
+        "covered_native_sections": { "type": "integer", "minimum": 0 },
+        "section_coverage_ratio": { "type": "number", "minimum": 0, "maximum": 1 },
+        "sections_in_native_order": { "type": "boolean" },
+        "total_anchors": { "type": "integer", "minimum": 0 },
+        "valid_anchors": { "type": "integer", "minimum": 0 },
+        "anchor_pass_rate": { "type": "number", "minimum": 0, "maximum": 1 },
+        "quote_grounded_anchors": { "type": "integer", "minimum": 0 },
+        "quote_pass_rate": { "type": "number", "minimum": 0, "maximum": 1 },
+        "numeric_claims_checked": { "type": "integer", "minimum": 0 },
+        "numeric_claims_grounded": { "type": "integer", "minimum": 0 },
+        "numeric_pass_rate": { "type": "number", "minimum": 0, "maximum": 1 },
+        "knowledge_items_count": { "type": "integer", "minimum": 0 },
+        "duplicate_splits_found": { "type": "integer", "minimum": 0 },
+        "potential_contradictions_found": { "type": "integer", "minimum": 0 },
+        "condition_boundaries_count": { "type": "integer", "minimum": 0 },
+        "machine_checkable_count": { "type": "integer", "minimum": 0 },
+        "human_review_required_count": { "type": "integer", "minimum": 0 },
+        "errors_count": { "type": "integer", "minimum": 0 },
+        "warnings_count": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "issues": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["severity", "suite", "code", "json_path", "message", "suggested_fix"],
+        "properties": {
+          "severity": { "type": "string", "enum": ["ERROR", "WARNING"] },
+          "suite": { "type": "string" },
+          "code": { "type": "string" },
+          "json_path": { "type": "string" },
+          "message": { "type": "string" },
+          "suggested_fix": { "type": "string" }
+        }
+      }
+    }
+  }
+}

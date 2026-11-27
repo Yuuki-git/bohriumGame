@@ -1,0 +1,12 @@
+{
+  "_notice": "[ILLUSTRATIVE EXAMPLE ONLY — NOT A FORMAL CASE OUTPUT]",
+  "case_id": "example_demo_001",
+  "title": "Illustrative Graph-Based Molecular Property Predictor",
+  "language": "en",
+  "output_contract": {
+    "primary_output": "methods_and_experiments.md",
+    "format": "md",
+    "require_provenance_table": true,
+    "require_reproducibility_checklist": true
+  }
+}

@@ -1,0 +1,79 @@
+{
+  "_notice": "[ILLUSTRATIVE EXAMPLE ONLY — NOT A FORMAL CASE OUTPUT]",
+  "case_id": "EXAMPLE-ILLUSTRATIVE-KG-001",
+  "required_deliverable_tag": "literature-kg-v1",
+  "status": "completed",
+  "status_reason": "Illustrative example showing all preserved output_contract fields, isolated two-paper provenance, audit status, and query summary.",
+  "sources": [
+    {
+      "source_id": "paper_primary",
+      "role": "primary",
+      "doi": "10.0000/example.primary.2025.001",
+      "title": "[EXAMPLE] Nitrogen-Doped TiO2 Nanotubes for Photocatalytic CO2 Reduction under UV Irradiation",
+      "authors": ["Alice Lin", "Bo Chen"],
+      "license": "CC-BY-4.0",
+      "location_type": "jats_paragraph_id"
+    },
+    {
+      "source_id": "paper_secondary",
+      "role": "secondary",
+      "doi": "10.0000/example.secondary.2025.002",
+      "title": "[EXAMPLE] Copper-Modified TiO2 Nanoparticles for Electrocatalytic CO2 Reduction in KHCO3 Electrolyte",
+      "authors": ["Carlos Diaz", "Mei Zhou"],
+      "license": "CC-BY-4.0",
+      "location_type": "jats_paragraph_id",
+      "xml_file": "secondary-publisher.xml"
+    }
+  ],
+  "uncertainty": [
+    "No raw EIS spectra CSV files, SEM image pixels, or supplementary tables are included in this illustrative example bundle.",
+    "CO Faradaic efficiencies (68% vs 82%) were measured under photocatalytic UV vs electrocatalytic KHCO3 conditions and cannot establish direct superiority without head-to-head testing."
+  ],
+  "change_records": [
+    {
+      "timestamp_utc": "2026-01-01T00:00:00Z",
+      "stage": "bootstrap",
+      "action": "Initialized bootstrap_manifest.json and early partial result.json checkpoint."
+    },
+    {
+      "timestamp_utc": "2026-01-01T00:02:00Z",
+      "stage": "export",
+      "action": "Exported knowledge_graph.json, CSVs, GraphML, Mermaid, kg_report.md, kg_preview.png, and contract-validated result.json."
+    }
+  ],
+  "artifacts": [
+    "knowledge_graph.json",
+    "nodes.csv",
+    "edges.csv",
+    "knowledge_graph.graphml",
+    "knowledge_graph.mmd",
+    "query_results.json",
+    "query_results.md",
+    "audit_report.json",
+    "kg_preview.png",
+    "kg_report.md"
+  ],
+  "kg_summary": {
+    "independent_paper_count": 2,
+    "node_count": 4,
+    "edge_count": 4,
+    "merge_decision_count": 2,
+    "non_merge_decision_count": 1,
+    "no_pdf_pages": true,
+    "location_type": "jats_paragraph_id"
+  },
+  "query_summary": {
+    "total_queries_executed": 4,
+    "query_ids": [
+      "Q1_cross_paper_alignment",
+      "Q2_multi_hop_evidence_chain",
+      "Q3_conflicts_and_conditions",
+      "Q4_unreported_and_gap_boundary"
+    ]
+  },
+  "audit_summary": {
+    "passed": true,
+    "error_count": 0,
+    "warning_count": 0
+  }
+}

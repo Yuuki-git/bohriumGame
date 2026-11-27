@@ -1,0 +1,62 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "audit_report.schema.json",
+  "title": "8-Axis Methods and Experiments Audit Report",
+  "description": "Deterministic audit report verifying completeness, provenance, prose-table alignment, step executability, regime isolation, conflict disclosure, baseline parity, and concrete failure limitations.",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "case_id",
+    "strict_mode",
+    "passed",
+    "error_count",
+    "warning_count",
+    "axes",
+    "findings"
+  ],
+  "properties": {
+    "schema_version": { "type": "string", "const": "1.0.0" },
+    "case_id": { "type": "string" },
+    "strict_mode": { "type": "boolean" },
+    "passed": { "type": "boolean" },
+    "error_count": { "type": "integer", "minimum": 0 },
+    "warning_count": { "type": "integer", "minimum": 0 },
+    "axes": {
+      "type": "object",
+      "required": [
+        "SIX_PILLAR_COMPLETENESS",
+        "ZERO_FABRICATED_PARAMETERS_AND_PROVENANCE",
+        "PROSE_TO_TABLE_NUMERIC_ALIGNMENT",
+        "METHOD_STEP_EXECUTABILITY",
+        "REGIME_ISOLATION_TRAIN_VAL_TEST",
+        "CROSS_ARTIFACT_CONFLICT_DISCLOSURE",
+        "BASELINE_PARITY_AND_STATISTICAL_RIGOR",
+        "CONCRETE_FAILURE_LIMITATIONS"
+      ],
+      "additionalProperties": {
+        "type": "object",
+        "required": ["passed", "errors", "warnings"],
+        "properties": {
+          "passed": { "type": "boolean" },
+          "errors": { "type": "integer", "minimum": 0 },
+          "warnings": { "type": "integer", "minimum": 0 }
+        }
+      }
+    },
+    "findings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["axis", "severity", "code", "location", "message", "remediation"],
+        "properties": {
+          "axis": { "type": "string" },
+          "severity": { "type": "string", "enum": ["ERROR", "WARNING"] },
+          "code": { "type": "string" },
+          "location": { "type": "string" },
+          "message": { "type": "string" },
+          "remediation": { "type": "string" }
+        }
+      }
+    }
+  }
+}

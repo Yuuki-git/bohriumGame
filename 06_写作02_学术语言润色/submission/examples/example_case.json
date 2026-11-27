@@ -1,0 +1,29 @@
+{
+  "_notice": "[ILLUSTRATIVE EXAMPLE ONLY — NOT A FORMAL CASE OUTPUT]",
+  "case_id": "EXAMPLE-POLISH-001",
+  "title": "Illustrative Journal Manuscript Polishing Walkthrough",
+  "target_genre": "journal_paper",
+  "spelling_standard": "US",
+  "materials": [
+    {
+      "path": "example_draft.md",
+      "role": "primary_manuscript"
+    }
+  ],
+  "glossary": [
+    {
+      "concept": "金属有机框架",
+      "preferred_form": "metal-organic framework",
+      "acronym": "MOF",
+      "forbidden_variants": ["metal organic framework", "metal-organic frameworks (MOFs) framework"],
+      "note": "Use hyphenated 'metal-organic framework (MOF)' on first mention, 'MOF' thereafter."
+    }
+  ],
+  "output_contract": {
+    "case_id": "EXAMPLE-POLISH-001",
+    "status": "completed",
+    "deliverables": {},
+    "change_records": [],
+    "uncertainty": []
+  }
+}

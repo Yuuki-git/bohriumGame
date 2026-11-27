@@ -1,0 +1,60 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "PolishedBatch",
+  "description": "Sentence-aligned polishing output for one bounded batch, carrying controlled edit_types, concrete rationale, and author confirmation flags.",
+  "type": "object",
+  "required": ["batch_id", "edits"],
+  "properties": {
+    "batch_id": { "type": "string" },
+    "notes": { "type": "string" },
+    "edits": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "sent_id",
+          "original",
+          "polished",
+          "edit_types",
+          "rationale",
+          "needs_author_confirmation"
+        ],
+        "properties": {
+          "sent_id": { "type": "string", "pattern": "^P[0-9]+_S[0-9]+$" },
+          "original": { "type": "string" },
+          "polished": { "type": "string" },
+          "edit_types": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "string",
+              "enum": [
+                "grammar_agreement",
+                "tense_voice",
+                "article_preposition",
+                "punctuation_mechanics",
+                "collocation_word_choice",
+                "modifier_syntax",
+                "sentence_structure",
+                "conciseness_redundancy",
+                "chinglish_idiomaticity",
+                "structural_chinglish_rewrite",
+                "bilingual_translation",
+                "register_academic_tone",
+                "hype_removal",
+                "terminology_unification",
+                "acronym_standardization",
+                "cohesion_transition",
+                "formatting_markup",
+                "no_change"
+              ]
+            }
+          },
+          "rationale": { "type": "string", "minLength": 5 },
+          "needs_author_confirmation": { "type": "boolean" },
+          "confirmation_note": { "type": "string" }
+        }
+      }
+    }
+  }
+}

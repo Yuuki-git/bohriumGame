@@ -1,0 +1,42 @@
+% [ILLUSTRATIVE EXAMPLE ONLY — NOT A FORMAL CASE OUTPUT]
+
+@inproceedings{lin2021staticgcn,
+  author = {Lin, Hao and Mercer, Claire},
+  title = {Spatial-Temporal Graph Convolutions for Telemetry Forecasting},
+  booktitle = {Proc. ICML},
+  year = {2021},
+  pages = {4110--4120},
+  abstract = {Formulates multi-sensor forecasting with fixed adjacency matrices under stationary noise. Achieves 2.41 MAE on clean splits; however, static spatial weights propagate localized sensor bias across 3-hop neighborhoods when baseline drift occurs.}
+}
+
+@article{romero2023adaptivegraph,
+  author = {Romero, Diego and Park, Jihoon},
+  title = {Self-Adaptive Adjacency Learning for Multivariate Time Series},
+  journal = {IEEE Trans. Knowl. Data Eng.},
+  volume = {35},
+  number = {8},
+  pages = {7890--7903},
+  year = {2023},
+  doi = {10.1109/TKDE.2023.000111},
+  abstract = {Learns dense pairwise node embeddings dynamically at runtime. Improves clean accuracy, but incurs O(N^2) memory complexity and confuses slow baseline sensor drift with genuine cross-sensor correlation.}
+}
+
+@inproceedings{keller2022revinnorm,
+  author = {Keller, Markus and Zhao, Yuxin},
+  title = {Instance-Level Reversible Normalization for Non-Stationary Series},
+  booktitle = {Proc. NeurIPS},
+  year = {2022},
+  pages = {11200--11212},
+  abstract = {Removes window-level mean and variance shifts per channel independently. Effective for uniform global distribution shift, yet strips informative cross-node amplitude ratios and ignores high-frequency transient spikes.}
+}
+
+@article{sato2024fourierforecaster,
+  author = {Sato, Kenji and Alvarez, Elena},
+  title = {Global Fourier Mixing for Long-Horizon Sensor Prediction},
+  journal = {Pattern Recognition},
+  volume = {148},
+  pages = {110155},
+  year = {2024},
+  doi = {10.1016/j.patcog.2024.110155},
+  abstract = {Applies global FFT token mixing across temporal windows. Captures periodic cycles efficiently, but lacks spatial topology gating, allowing a single drifted sensor channel to corrupt shared frequency modes.}
+}

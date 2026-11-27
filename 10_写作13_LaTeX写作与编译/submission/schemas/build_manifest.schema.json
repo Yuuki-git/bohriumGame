@@ -1,0 +1,44 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "LaTeXBuildManifest",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "built_at",
+    "status",
+    "compiler_available",
+    "converged",
+    "main_tex",
+    "engine",
+    "bib_tool",
+    "pass_count",
+    "passes",
+    "pdf_inspection",
+    "source_checksums"
+  ],
+  "properties": {
+    "schema_version": { "type": "string" },
+    "built_at": { "type": "string" },
+    "status": {
+      "enum": [
+        "compiled",
+        "compiled_with_issues",
+        "compiled_with_errors",
+        "failed",
+        "compiler_unavailable",
+        "missing_entrypoint"
+      ]
+    },
+    "compiler_available": { "type": "boolean" },
+    "converged": { "type": "boolean" },
+    "main_tex": { "type": ["string", "null"] },
+    "engine": { "type": "string" },
+    "engine_version": { "type": ["string", "null"] },
+    "bib_tool": { "type": "string" },
+    "bib_version": { "type": ["string", "null"] },
+    "pass_count": { "type": "integer", "minimum": 0 },
+    "passes": { "type": "array", "items": { "type": "object" } },
+    "pdf_inspection": { "type": "object" },
+    "source_checksums": { "type": "array", "items": { "type": "object" } }
+  }
+}

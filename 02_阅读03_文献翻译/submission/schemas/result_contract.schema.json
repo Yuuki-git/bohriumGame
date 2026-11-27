@@ -1,0 +1,35 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Harbor Result Contract",
+  "description": "Final /app/output/result.json contract preserving all original case.json output_contract keys plus case_id, honest status, sources, uncertainty, and change_records.",
+  "type": "object",
+  "required": ["case_id", "status", "status_reason", "summary", "sources", "uncertainty", "change_records"],
+  "additionalProperties": true,
+  "properties": {
+    "case_id": { "type": "string" },
+    "status": { "type": "string", "enum": ["completed", "partial", "blocked"] },
+    "status_reason": { "type": "string" },
+    "summary": { "type": "string" },
+    "translation_direction": { "type": "string" },
+    "scope": { "type": "object" },
+    "deliverables": {
+      "type": "object",
+      "properties": {
+        "bilingual_markdown": { "type": "string" },
+        "bilingual_json": { "type": "string" },
+        "glossary_markdown": { "type": "string" },
+        "glossary_json": { "type": "string" },
+        "manual_review_checklist": { "type": "string" },
+        "audit_report_json": { "type": "string" },
+        "audit_report_markdown": { "type": "string" }
+      }
+    },
+    "audit_metrics": { "type": "object" },
+    "glossary_summary": { "type": "object" },
+    "bilingual_units": { "type": "array", "items": { "type": "object" } },
+    "sources": { "type": "array", "items": { "type": "object" } },
+    "uncertainty": { "type": "array", "items": { "type": "object" } },
+    "change_records": { "type": "array", "items": { "type": "object" } },
+    "updated_at": { "type": "string" }
+  }
+}

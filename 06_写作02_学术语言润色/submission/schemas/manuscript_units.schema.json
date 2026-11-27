@@ -1,0 +1,95 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ManuscriptUnits",
+  "description": "Deterministic structural segmentation and per-sentence semantic/invariant baseline extracted from the source manuscript.",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "case_id",
+    "source_file",
+    "source_format",
+    "target_genre",
+    "language_profile",
+    "blocks",
+    "sentences",
+    "batch_plan"
+  ],
+  "properties": {
+    "schema_version": { "type": "string" },
+    "case_id": { "type": "string" },
+    "source_file": { "type": "string" },
+    "source_format": {
+      "type": "string",
+      "enum": ["markdown", "latex", "text", "docx", "json", "pdf"]
+    },
+    "target_genre": { "type": "string" },
+    "polishing_mode": { "type": "string" },
+    "language_profile": { "type": "object" },
+    "blocks": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["block_id", "block_type", "editable", "section_path", "raw_text"],
+        "properties": {
+          "block_id": { "type": "string" },
+          "block_type": { "type": "string" },
+          "editable": { "type": "boolean" },
+          "section_path": { "type": "string" },
+          "prefix": { "type": "string" },
+          "suffix": { "type": "string" },
+          "raw_text": { "type": "string" },
+          "sentence_ids": {
+            "type": "array",
+            "items": { "type": "string" }
+          },
+          "docx_meta": { "type": ["object", "null"] }
+        }
+      }
+    },
+    "sentences": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "sent_id",
+          "block_id",
+          "section_path",
+          "original",
+          "invariants",
+          "epistemic",
+          "causality",
+          "negation_scope"
+        ],
+        "properties": {
+          "sent_id": { "type": "string", "pattern": "^P[0-9]+_S[0-9]+$" },
+          "block_id": { "type": "string" },
+          "section_path": { "type": "string" },
+          "original": { "type": "string" },
+          "trailing_ws": { "type": "string" },
+          "invariants": { "type": "object" },
+          "epistemic": { "type": "object" },
+          "causality": { "type": "object" },
+          "negation_scope": { "type": "object" },
+          "hype_flags": { "type": "array", "items": { "type": "string" } },
+          "chinglish_flags": { "type": "array", "items": { "type": "object" } },
+          "acronyms_defined": { "type": "array", "items": { "type": "object" } },
+          "acronyms_used": { "type": "array", "items": { "type": "string" } }
+        }
+      }
+    },
+    "batch_plan": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["batch_id", "scaffold_path", "polished_path", "sentence_ids"],
+        "properties": {
+          "batch_id": { "type": "string" },
+          "scaffold_path": { "type": "string" },
+          "polished_path": { "type": "string" },
+          "sentence_ids": { "type": "array", "items": { "type": "string" } },
+          "char_count": { "type": "integer" }
+        }
+      }
+    }
+  }
+}

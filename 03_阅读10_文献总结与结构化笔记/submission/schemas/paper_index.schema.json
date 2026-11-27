@@ -1,0 +1,105 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "PaperIndex",
+  "description": "Layout-aware, section-faithful source index produced by index_paper.py.",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "indexed_at",
+    "documents",
+    "sections",
+    "paragraphs",
+    "figures_and_tables",
+    "acronyms",
+    "diagnostics"
+  ],
+  "properties": {
+    "schema_version": { "type": "string" },
+    "indexed_at": { "type": "string" },
+    "documents": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["doc_id", "filename", "path", "sha256", "backend", "extraction_status", "page_count"],
+        "properties": {
+          "doc_id": { "type": "string" },
+          "filename": { "type": "string" },
+          "path": { "type": "string" },
+          "sha256": { "type": "string" },
+          "backend": { "type": "string" },
+          "extraction_status": {
+            "type": "string",
+            "enum": ["ok", "partial_quality_issues", "scanned_no_ocr", "encrypted_locked", "empty", "extraction_failed"]
+          },
+          "page_count": { "type": "integer", "minimum": 0 },
+          "body_font_size": { "type": ["number", "null"] },
+          "paragraph_count": { "type": "integer", "minimum": 0 },
+          "section_ids": { "type": "array", "items": { "type": "string" } },
+          "char_count": { "type": "integer", "minimum": 0 },
+          "estimated_tokens": { "type": "integer", "minimum": 0 },
+          "warnings": { "type": "array", "items": { "type": "string" } }
+        }
+      }
+    },
+    "sections": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["section_id", "doc_id", "order_index", "title", "raw_heading", "level", "section_role", "page_start", "page_end", "paragraph_ids"],
+        "properties": {
+          "section_id": { "type": "string" },
+          "doc_id": { "type": "string" },
+          "order_index": { "type": "integer", "minimum": 0 },
+          "number": { "type": "string" },
+          "title": { "type": "string" },
+          "raw_heading": { "type": "string" },
+          "level": { "type": "integer", "minimum": 1, "maximum": 6 },
+          "parent_section_id": { "type": ["string", "null"] },
+          "section_role": {
+            "type": "string",
+            "enum": ["frontmatter", "abstract", "body", "limitations", "conclusion", "references", "appendix", "backmatter"]
+          },
+          "page_start": { "type": "integer", "minimum": 1 },
+          "page_end": { "type": "integer", "minimum": 1 },
+          "paragraph_ids": { "type": "array", "items": { "type": "string" } },
+          "char_count": { "type": "integer", "minimum": 0 },
+          "estimated_tokens": { "type": "integer", "minimum": 0 }
+        }
+      }
+    },
+    "paragraphs": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["paragraph_id", "doc_id", "page", "section_id", "text", "extraction_source"],
+        "properties": {
+          "paragraph_id": { "type": "string" },
+          "doc_id": { "type": "string" },
+          "page": { "type": "integer", "minimum": 1 },
+          "block_index": { "type": "integer", "minimum": 1 },
+          "section_id": { "type": "string" },
+          "column": { "type": "string", "enum": ["full", "left", "right", "unknown"] },
+          "bbox": { "type": ["array", "null"], "items": { "type": "number" } },
+          "line_start": { "type": ["integer", "null"] },
+          "line_end": { "type": ["integer", "null"] },
+          "is_heading": { "type": "boolean" },
+          "is_caption": { "type": "boolean" },
+          "caption_type": { "type": ["string", "null"] },
+          "caption_id": { "type": ["string", "null"] },
+          "extraction_source": { "type": "string", "enum": ["text_layer", "ocr"] },
+          "text": { "type": "string" },
+          "char_count": { "type": "integer", "minimum": 0 },
+          "numbers": { "type": "array", "items": { "type": "string" } },
+          "figure_refs": { "type": "array", "items": { "type": "string" } },
+          "table_refs": { "type": "array", "items": { "type": "string" } },
+          "equation_refs": { "type": "array", "items": { "type": "string" } },
+          "citations": { "type": "array", "items": { "type": "string" } }
+        }
+      }
+    },
+    "figures_and_tables": { "type": "array", "items": { "type": "object" } },
+    "acronyms": { "type": "array", "items": { "type": "object" } },
+    "reading_batches": { "type": "array", "items": { "type": "object" } },
+    "diagnostics": { "type": "object" }
+  }
+}

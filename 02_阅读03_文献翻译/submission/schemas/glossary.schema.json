@@ -1,0 +1,48 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Locked Scientific Terminology Glossary",
+  "type": "object",
+  "required": ["schema_version", "translation_direction", "locked", "stats", "entries"],
+  "properties": {
+    "schema_version": { "type": "string" },
+    "created_at": { "type": "string" },
+    "translation_direction": { "type": "string" },
+    "locked": { "type": "boolean" },
+    "stats": {
+      "type": "object",
+      "properties": {
+        "total_entries": { "type": "integer" },
+        "locked_entries": { "type": "integer" },
+        "unlocked_entries": { "type": "integer" },
+        "mandatory_entries": { "type": "integer" },
+        "high_priority_entries": { "type": "integer" },
+        "cross_section_entries": { "type": "integer" },
+        "conflict_count": { "type": "integer" }
+      }
+    },
+    "conflicts": { "type": "array", "items": { "type": "object" } },
+    "entries": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["term_id", "source_term", "target_term", "locked", "priority"],
+        "properties": {
+          "term_id": { "type": "string", "pattern": "^T\\d{3,}$" },
+          "source_term": { "type": "string", "minLength": 1 },
+          "aliases": { "type": "array", "items": { "type": "string" } },
+          "target_term": { "type": "string" },
+          "target_aliases": { "type": "array", "items": { "type": "string" } },
+          "category": { "type": "string" },
+          "origin": { "type": "string" },
+          "priority": { "type": "string", "enum": ["mandatory", "high", "medium", "low"] },
+          "locked": { "type": "boolean" },
+          "do_not_translate": { "type": "boolean" },
+          "occurrences": { "type": "array", "items": { "type": "string" } },
+          "occurrence_count": { "type": "integer", "minimum": 0 },
+          "section_buckets": { "type": "array", "items": { "type": "string" } },
+          "notes": { "type": "string" }
+        }
+      }
+    }
+  }
+}

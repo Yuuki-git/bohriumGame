@@ -1,0 +1,55 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "8-Axis Introduction and Related Work Audit Report Schema",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "audited_at",
+    "case_id",
+    "overall_status",
+    "total_errors",
+    "total_warnings",
+    "cited_works_count",
+    "catalog_works_count",
+    "axis_summary",
+    "issues"
+  ],
+  "properties": {
+    "schema_version": { "type": "string" },
+    "audited_at": { "type": "string" },
+    "case_id": { "type": "string" },
+    "overall_status": { "type": "string", "enum": ["PASS", "FAIL"] },
+    "total_errors": { "type": "integer", "minimum": 0 },
+    "total_warnings": { "type": "integer", "minimum": 0 },
+    "cited_works_count": { "type": "integer", "minimum": 0 },
+    "catalog_works_count": { "type": "integer", "minimum": 0 },
+    "axis_summary": {
+      "type": "object",
+      "required": [
+        "STRUCTURAL_COMPLETENESS",
+        "ANTI_CLICHE_BACKGROUND",
+        "TAXONOMY_VS_LAUNDRY_LIST",
+        "CITATION_GROUNDING_AND_FIDELITY",
+        "GAP_DERIVATION_VALIDITY",
+        "CONTRIBUTION_EVIDENCE_ALIGNMENT",
+        "CITATION_COVERAGE_AND_SYNC",
+        "EMPTY_OR_SPARSE_MATERIAL_HONESTY"
+      ]
+    },
+    "issues": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["axis", "severity", "code", "message"],
+        "properties": {
+          "axis": { "type": "string" },
+          "severity": { "type": "string", "enum": ["error", "warning"] },
+          "code": { "type": "string" },
+          "location": { "type": "string" },
+          "message": { "type": "string" },
+          "fix_hint": { "type": "string" }
+        }
+      }
+    }
+  }
+}

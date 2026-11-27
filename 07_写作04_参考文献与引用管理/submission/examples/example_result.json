@@ -1,0 +1,71 @@
+{
+  "_notice": "[ILLUSTRATIVE EXAMPLE ONLY — NOT A FORMAL CASE OUTPUT]",
+  "case_id": "example-citation-sync-001",
+  "status": "completed",
+  "stage": "exported",
+  "target_style": "gbt7714_numeric",
+  "notation_mode": "bracket_numeric",
+  "primary_manuscript_output": "manuscript_synced.md",
+  "bibliography_output": "references_formatted.md",
+  "audit_overall_status": "PASS",
+  "summary": "[ILLUSTRATIVE EXAMPLE] Deduplicated 5 raw records into 4 canonical records (1 preprint upgraded to published journal article), inserted claim-level citation [2], removed dangling [99], and synchronized continuous 1..4 GB/T 7714-2015 references.",
+  "output_contract": {
+    "deliverable_type": "synchronized_manuscript_and_bibliography",
+    "required_fields": [
+      "case_id",
+      "status",
+      "primary_manuscript_output",
+      "bibliography_output",
+      "sources",
+      "uncertainty",
+      "change_records"
+    ]
+  },
+  "sources": [
+    { "role": "manuscript", "path": "example_manuscript.md", "format": "md" },
+    { "role": "library", "path": "example_library.bib", "format": "bibtex" }
+  ],
+  "uncertainty": [
+    {
+      "type": "offline_external_verification_boundary",
+      "severity": "info",
+      "message": "Offline metadata audit only; external online CrossRef DOI lookup was not queried."
+    },
+    {
+      "type": "removed_dangling_citation",
+      "severity": "warning",
+      "message": "Removed dangling citation [99] which had no matching record in the input library."
+    }
+  ],
+  "change_records": [
+    {
+      "category": "deduplication_merge",
+      "canonical_id": "ref_003",
+      "citekey": "zhang2024crystal_published",
+      "merged_raw_ids": ["raw_0004", "raw_0003"],
+      "preprint_upgraded": true
+    },
+    {
+      "category": "citation_edit",
+      "op": "insert",
+      "canonical_ids": ["ref_004"],
+      "reason": "Anchor claim-level support for equivariant potential accuracy"
+    },
+    {
+      "category": "citation_edit",
+      "op": "delete",
+      "target_raw": "[99]",
+      "reason": "Remove unmatched dangling citation"
+    }
+  ],
+  "artifacts": [
+    { "role": "editable_manuscript", "path": "manuscript_synced.md" },
+    { "role": "synchronized_bibliography", "path": "references_formatted.md" },
+    { "role": "bibtex_export", "path": "references_canonical.bib" },
+    { "role": "ris_export", "path": "references_canonical.ris" },
+    { "role": "csl_json_export", "path": "references_canonical.csl.json" },
+    { "role": "dedup_and_sync_report", "path": "dedup_and_sync_report.md" },
+    { "role": "claim_alignment_ledger", "path": "claim_alignment_ledger.md" },
+    { "role": "audit_report_json", "path": "citation_audit_report.json" }
+  ]
+}

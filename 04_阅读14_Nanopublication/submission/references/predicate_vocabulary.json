@@ -1,0 +1,557 @@
+{
+  "schema_version": "1.0.0",
+  "vocabulary_uri": "https://w3id.org/np/vocab/science/",
+  "description": "Controlled scientific predicate vocabulary for atomic Nanopublication assertions. Designed to prevent casual predicate drift and causal over-claiming.",
+  "polarity_values": [
+    "positive",
+    "negative",
+    "null_no_effect",
+    "neutral",
+    "uncertain"
+  ],
+  "evidence_type_values": [
+    "direct_evidence",
+    "indirect_inference",
+    "author_hypothesis",
+    "cited_prior_work",
+    "visual_figure_only",
+    "conflicting_evidence"
+  ],
+  "confidence_values": [
+    "high",
+    "medium",
+    "low",
+    "uncertain"
+  ],
+  "predicates": [
+    {
+      "id": "increases",
+      "uri": "https://w3id.org/np/vocab/science/increases",
+      "label": "increases",
+      "category": "quantitative_regulatory",
+      "causality_tier": "directional_effect",
+      "symmetric": false,
+      "inverse": "decreases",
+      "requires_interventional_evidence": false,
+      "aliases": [
+        "elevates",
+        "raises",
+        "boosts",
+        "enhances",
+        "upregulates",
+        "amplifies",
+        "improves",
+        "accelerates",
+        "enlarges",
+        "extends",
+        "augments"
+      ],
+      "definition": "Subject raises the level, rate, magnitude, probability, or performance metric of Object under stated conditions.",
+      "example": "Annealing at 450 C increases carrier mobility by 38%."
+    },
+    {
+      "id": "decreases",
+      "uri": "https://w3id.org/np/vocab/science/decreases",
+      "label": "decreases",
+      "category": "quantitative_regulatory",
+      "causality_tier": "directional_effect",
+      "symmetric": false,
+      "inverse": "increases",
+      "requires_interventional_evidence": false,
+      "aliases": [
+        "reduces",
+        "lowers",
+        "diminishes",
+        "downregulates",
+        "attenuates",
+        "suppresses_level_of",
+        "cuts",
+        "shortens",
+        "mitigates",
+        "degrades"
+      ],
+      "definition": "Subject lowers the level, rate, magnitude, error, or risk of Object under stated conditions.",
+      "example": "Surface passivation decreases recombination velocity by 62%."
+    },
+    {
+      "id": "causes",
+      "uri": "https://w3id.org/np/vocab/science/causes",
+      "label": "causes",
+      "category": "causal_mechanistic",
+      "causality_tier": "causal",
+      "symmetric": false,
+      "inverse": null,
+      "requires_interventional_evidence": true,
+      "aliases": [
+        "leads_to",
+        "results_in",
+        "produces",
+        "triggers",
+        "drives",
+        "generates",
+        "causes_formation_of"
+      ],
+      "definition": "Subject directly produces or brings about Object, supported by interventional, mechanistic, randomized, or formal proof evidence.",
+      "example": "Loss-of-function mutation in Gene X causes embryonic lethality in knockout mice."
+    },
+    {
+      "id": "induces",
+      "uri": "https://w3id.org/np/vocab/science/induces",
+      "label": "induces",
+      "category": "causal_mechanistic",
+      "causality_tier": "causal",
+      "symmetric": false,
+      "inverse": "prevents",
+      "requires_interventional_evidence": true,
+      "aliases": [
+        "elicits",
+        "provokes",
+        "initiates",
+        "stimulates_onset_of"
+      ],
+      "definition": "Subject causally initiates a biological, chemical, physical, or behavioral response Object.",
+      "example": "Acute hypoxia induces HIF-1alpha nuclear translocation within 30 min."
+    },
+    {
+      "id": "prevents",
+      "uri": "https://w3id.org/np/vocab/science/prevents",
+      "label": "prevents",
+      "category": "causal_mechanistic",
+      "causality_tier": "causal",
+      "symmetric": false,
+      "inverse": "induces",
+      "requires_interventional_evidence": true,
+      "aliases": [
+        "blocks_onset_of",
+        "averts",
+        "abolishes",
+        "protects_against"
+      ],
+      "definition": "Subject causally stops Object from occurring under tested interventional conditions.",
+      "example": "Nitrogen purging prevents moisture-induced degradation during storage."
+    },
+    {
+      "id": "activates",
+      "uri": "https://w3id.org/np/vocab/science/activates",
+      "label": "activates",
+      "category": "causal_mechanistic",
+      "causality_tier": "causal",
+      "symmetric": false,
+      "inverse": "inhibits",
+      "requires_interventional_evidence": true,
+      "aliases": [
+        "stimulates",
+        "switches_on",
+        "triggers_activity_of",
+        "agonizes"
+      ],
+      "definition": "Subject directly or functionally switches on the activity of pathway, receptor, enzyme, or mechanism Object.",
+      "example": "Compound A activates AMPK phosphorylation in hepatocytes."
+    },
+    {
+      "id": "inhibits",
+      "uri": "https://w3id.org/np/vocab/science/inhibits",
+      "label": "inhibits",
+      "category": "causal_mechanistic",
+      "causality_tier": "causal",
+      "symmetric": false,
+      "inverse": "activates",
+      "requires_interventional_evidence": true,
+      "aliases": [
+        "blocks",
+        "suppresses",
+        "represses",
+        "antagonizes",
+        "halts",
+        "impedes"
+      ],
+      "definition": "Subject directly or functionally suppresses the activity, growth, or progression of Object.",
+      "example": "Inhibitor K inhibits kinase Z with IC50 = 14 nM."
+    },
+    {
+      "id": "catalyzes",
+      "uri": "https://w3id.org/np/vocab/science/catalyzes",
+      "label": "catalyzes",
+      "category": "causal_mechanistic",
+      "causality_tier": "causal",
+      "symmetric": false,
+      "inverse": null,
+      "requires_interventional_evidence": true,
+      "aliases": [
+        "mediates_reaction",
+        "facilitates_conversion_of"
+      ],
+      "definition": "Subject accelerates chemical or enzymatic conversion Object without being consumed.",
+      "example": "Single-atom Pt/CeO2 catalyzes CO oxidation at 120 C."
+    },
+    {
+      "id": "treats",
+      "uri": "https://w3id.org/np/vocab/science/treats",
+      "label": "treats",
+      "category": "causal_mechanistic",
+      "causality_tier": "causal",
+      "symmetric": false,
+      "inverse": null,
+      "requires_interventional_evidence": true,
+      "aliases": [
+        "ameliorates",
+        "alleviates",
+        "cures",
+        "reverses_disease"
+      ],
+      "definition": "Subject provides therapeutic benefit for clinical or preclinical condition Object in interventional study.",
+      "example": "Drug M treats refractory colitis in a phase II randomized cohort."
+    },
+    {
+      "id": "has_no_significant_effect_on",
+      "uri": "https://w3id.org/np/vocab/science/has_no_significant_effect_on",
+      "label": "has no significant effect on",
+      "category": "quantitative_regulatory",
+      "causality_tier": "null_effect",
+      "symmetric": false,
+      "inverse": null,
+      "requires_interventional_evidence": false,
+      "aliases": [
+        "does_not_affect",
+        "no_effect_on",
+        "unaffected_by",
+        "fails_to_alter",
+        "shows_no_change_in"
+      ],
+      "definition": "Subject produces no statistically or practically significant change in Object under stated experimental conditions.",
+      "example": "Dietary supplement D has no significant effect on systolic blood pressure (p = 0.64)."
+    },
+    {
+      "id": "correlates_with",
+      "uri": "https://w3id.org/np/vocab/science/correlates_with",
+      "label": "correlates with",
+      "category": "associative_correlational",
+      "causality_tier": "associative",
+      "symmetric": true,
+      "inverse": "correlates_with",
+      "requires_interventional_evidence": false,
+      "aliases": [
+        "positively_correlates_with",
+        "negatively_correlates_with",
+        "covaries_with",
+        "tracks_with"
+      ],
+      "definition": "Subject exhibits a quantified statistical correlation (positive or negative, captured in polarity/quantitative_values) with Object without establishing causation.",
+      "example": "Plasma biomarker B correlates with disease severity score (r = 0.71, p < 0.001)."
+    },
+    {
+      "id": "associated_with",
+      "uri": "https://w3id.org/np/vocab/science/associated_with",
+      "label": "associated with",
+      "category": "associative_correlational",
+      "causality_tier": "associative",
+      "symmetric": true,
+      "inverse": "associated_with",
+      "requires_interventional_evidence": false,
+      "aliases": [
+        "linked_to",
+        "related_to",
+        "co_occurs_with",
+        "enriched_in",
+        "connected_to"
+      ],
+      "definition": "Subject shows a non-causal statistical or observational association with Object.",
+      "example": "Variant rs1234 is associated with higher incidence of asthma (OR = 1.42)."
+    },
+    {
+      "id": "predicts",
+      "uri": "https://w3id.org/np/vocab/science/predicts",
+      "label": "predicts",
+      "category": "associative_correlational",
+      "causality_tier": "associative",
+      "symmetric": false,
+      "inverse": null,
+      "requires_interventional_evidence": false,
+      "aliases": [
+        "forecasts",
+        "prognosticates",
+        "discriminates",
+        "stratifies"
+      ],
+      "definition": "Subject serves as a statistical predictor or prognostic feature for Object.",
+      "example": "Baseline tumor burden predicts 12-month progression-free survival (AUROC = 0.84)."
+    },
+    {
+      "id": "outperforms",
+      "uri": "https://w3id.org/np/vocab/science/outperforms",
+      "label": "outperforms",
+      "category": "comparative_performance",
+      "causality_tier": "comparative",
+      "symmetric": false,
+      "inverse": "underperforms",
+      "requires_interventional_evidence": false,
+      "aliases": [
+        "exceeds",
+        "surpasses",
+        "beats",
+        "achieves_higher_accuracy_than",
+        "superior_to"
+      ],
+      "definition": "Subject achieves superior performance relative to baseline/comparator Object on a specified metric and benchmark.",
+      "example": "Model Alpha outperforms Baseline Beta by 4.6 F1 points on Dataset X."
+    },
+    {
+      "id": "underperforms",
+      "uri": "https://w3id.org/np/vocab/science/underperforms",
+      "label": "underperforms",
+      "category": "comparative_performance",
+      "causality_tier": "comparative",
+      "symmetric": false,
+      "inverse": "outperforms",
+      "requires_interventional_evidence": false,
+      "aliases": [
+        "inferior_to",
+        "lags_behind",
+        "worse_than"
+      ],
+      "definition": "Subject achieves lower performance relative to comparator Object on a specified metric.",
+      "example": "Zero-shot prompting underperforms fine-tuned extraction on noisy tables."
+    },
+    {
+      "id": "comparable_to",
+      "uri": "https://w3id.org/np/vocab/science/comparable_to",
+      "label": "comparable to",
+      "category": "comparative_performance",
+      "causality_tier": "comparative",
+      "symmetric": true,
+      "inverse": "comparable_to",
+      "requires_interventional_evidence": false,
+      "aliases": [
+        "matches",
+        "equivalent_to",
+        "similar_to",
+        "non_inferior_to",
+        "on_par_with"
+      ],
+      "definition": "Subject demonstrates equivalent or non-significantly different performance/property compared to Object.",
+      "example": "Quantized 8-bit model achieves accuracy comparable to FP16 baseline (within 0.2%)."
+    },
+    {
+      "id": "differs_from",
+      "uri": "https://w3id.org/np/vocab/science/differs_from",
+      "label": "differs from",
+      "category": "comparative_performance",
+      "causality_tier": "comparative",
+      "symmetric": true,
+      "inverse": "differs_from",
+      "requires_interventional_evidence": false,
+      "aliases": [
+        "distinct_from",
+        "diverges_from",
+        "varies_from"
+      ],
+      "definition": "Subject exhibits a statistically or structurally distinct property relative to Object without directional ranking.",
+      "example": "Surface crystal facet (111) differs from facet (100) in adsorption geometry."
+    },
+    {
+      "id": "measured_as",
+      "uri": "https://w3id.org/np/vocab/science/measured_as",
+      "label": "measured as",
+      "category": "quantitative_regulatory",
+      "causality_tier": "descriptive_quantitative",
+      "symmetric": false,
+      "inverse": null,
+      "requires_interventional_evidence": false,
+      "aliases": [
+        "equals",
+        "achieves",
+        "reaches",
+        "exhibits_value",
+        "has_value",
+        "quantified_as",
+        "observed_at"
+      ],
+      "definition": "Subject (property, material, system, or cohort metric) is empirically measured to have value/state Object.",
+      "example": "Device power conversion efficiency is measured as 24.7% under AM 1.5G illumination."
+    },
+    {
+      "id": "exhibits_property",
+      "uri": "https://w3id.org/np/vocab/science/exhibits_property",
+      "label": "exhibits property",
+      "category": "structural_relational",
+      "causality_tier": "descriptive",
+      "symmetric": false,
+      "inverse": null,
+      "requires_interventional_evidence": false,
+      "aliases": [
+        "shows",
+        "displays",
+        "possesses",
+        "demonstrates",
+        "characterized_by",
+        "has_property"
+      ],
+      "definition": "Subject exhibits a qualitative or structural physical, chemical, biological, or computational property Object.",
+      "example": "Alloy Ti-6Al-4V exhibits hexagonal close-packed alpha phase at room temperature."
+    },
+    {
+      "id": "binds_to",
+      "uri": "https://w3id.org/np/vocab/science/binds_to",
+      "label": "binds to",
+      "category": "structural_relational",
+      "causality_tier": "mechanistic_structural",
+      "symmetric": true,
+      "inverse": "binds_to",
+      "requires_interventional_evidence": false,
+      "aliases": [
+        "interacts_with",
+        "complexes_with",
+        "adsorbs_on",
+        "docks_to",
+        "targets"
+      ],
+      "definition": "Subject physically or molecularly binds or forms a complex with Object.",
+      "example": "Ligand L1 binds to receptor R2 with Kd = 3.2 nM."
+    },
+    {
+      "id": "regulates",
+      "uri": "https://w3id.org/np/vocab/science/regulates",
+      "label": "regulates",
+      "category": "causal_mechanistic",
+      "causality_tier": "directional_effect",
+      "symmetric": false,
+      "inverse": null,
+      "requires_interventional_evidence": false,
+      "aliases": [
+        "modulates",
+        "controls",
+        "governs",
+        "tunes"
+      ],
+      "definition": "Subject modulates or controls the state/dynamics of Object (use increases/decreases/activates/inhibits when direction is known).",
+      "example": "pH regulates the self-assembly morphology of peptide nanofibers."
+    },
+    {
+      "id": "requires_condition",
+      "uri": "https://w3id.org/np/vocab/science/requires_condition",
+      "label": "requires condition",
+      "category": "structural_relational",
+      "causality_tier": "conditional",
+      "symmetric": false,
+      "inverse": null,
+      "requires_interventional_evidence": false,
+      "aliases": [
+        "depends_on",
+        "needs",
+        "contingent_on",
+        "fails_without"
+      ],
+      "definition": "Subject process, effect, or performance requires condition or cofactor Object to hold.",
+      "example": "Catalytic stability requires operating temperature below 300 C."
+    },
+    {
+      "id": "composed_of",
+      "uri": "https://w3id.org/np/vocab/science/composed_of",
+      "label": "composed of",
+      "category": "structural_relational",
+      "causality_tier": "descriptive",
+      "symmetric": false,
+      "inverse": "part_of",
+      "requires_interventional_evidence": false,
+      "aliases": [
+        "contains",
+        "consists_of",
+        "comprises",
+        "built_from"
+      ],
+      "definition": "Subject material, structure, dataset, or system contains component Object.",
+      "example": "The composite electrode is composed of 85 wt% SiOx and 15 wt% graphene."
+    },
+    {
+      "id": "part_of",
+      "uri": "https://w3id.org/np/vocab/science/part_of",
+      "label": "part of",
+      "category": "structural_relational",
+      "causality_tier": "descriptive",
+      "symmetric": false,
+      "inverse": "composed_of",
+      "requires_interventional_evidence": false,
+      "aliases": [
+        "located_in",
+        "belongs_to",
+        "member_of",
+        "expressed_in"
+      ],
+      "definition": "Subject is a structural, anatomical, spatial, or taxonomic component of Object.",
+      "example": "Domain D3 is located in the transmembrane region of Protein P."
+    },
+    {
+      "id": "enables",
+      "uri": "https://w3id.org/np/vocab/science/enables",
+      "label": "enables",
+      "category": "causal_mechanistic",
+      "causality_tier": "directional_effect",
+      "symmetric": false,
+      "inverse": "prevents",
+      "requires_interventional_evidence": false,
+      "aliases": [
+        "allows",
+        "permits",
+        "makes_possible",
+        "facilitates"
+      ],
+      "definition": "Subject makes capability, reaction, or workflow Object achievable under stated conditions.",
+      "example": "Sparse attention enables 128k-token context inference on a single 24 GB GPU."
+    },
+    {
+      "id": "supports",
+      "uri": "https://w3id.org/np/vocab/science/supports",
+      "label": "supports",
+      "category": "epistemic_evidential",
+      "causality_tier": "epistemic",
+      "symmetric": false,
+      "inverse": "contradicts",
+      "requires_interventional_evidence": false,
+      "aliases": [
+        "confirms",
+        "corroborates",
+        "consistent_with",
+        "validates"
+      ],
+      "definition": "Subject empirical finding or theoretical result corroborates hypothesis, model, or prior claim Object.",
+      "example": "X-ray diffraction peak shift supports the lattice-expansion hypothesis."
+    },
+    {
+      "id": "contradicts",
+      "uri": "https://w3id.org/np/vocab/science/contradicts",
+      "label": "contradicts",
+      "category": "epistemic_evidential",
+      "causality_tier": "epistemic",
+      "symmetric": true,
+      "inverse": "supports",
+      "requires_interventional_evidence": false,
+      "aliases": [
+        "refutes",
+        "conflicts_with",
+        "inconsistent_with",
+        "challenges",
+        "disproves"
+      ],
+      "definition": "Subject empirical finding or evidence conflicts with prior claim, theory, or alternative measurement Object.",
+      "example": "Cryo-EM density map contradicts the previously proposed dimeric interface model."
+    },
+    {
+      "id": "applicable_to",
+      "uri": "https://w3id.org/np/vocab/science/applicable_to",
+      "label": "applicable to",
+      "category": "epistemic_evidential",
+      "causality_tier": "conditional",
+      "symmetric": false,
+      "inverse": null,
+      "requires_interventional_evidence": false,
+      "aliases": [
+        "generalizes_to",
+        "valid_for",
+        "limited_to",
+        "scoped_to"
+      ],
+      "definition": "Subject method, model, or finding holds for (or is explicitly bounded to) target domain/population Object.",
+      "example": "The calibration curve is applicable to aqueous solutions between pH 4.0 and 8.5."
+    }
+  ]
+}

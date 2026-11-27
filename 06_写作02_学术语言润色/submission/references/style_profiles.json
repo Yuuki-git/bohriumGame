@@ -1,0 +1,356 @@
+{
+  "schema_version": "1.0.0",
+  "description": "Structured academic register profiles used by academic-language-polishing for genre-aware editing and deterministic register/hype auditing.",
+  "profiles": {
+    "journal_paper": {
+      "label": "Peer-Reviewed Research Article (Journal Paper)",
+      "language_default": "en",
+      "tone": "objective, concise, precise, measured, peer-to-peer scholarly",
+      "person_policy": "Third person preferred; first-person plural ('we', 'our') acceptable for reporting author actions in Methods/Introduction/Discussion; avoid first-person singular ('I') and second-person ('you').",
+      "tense_conventions": {
+        "abstract": "Past tense for methods/findings; present tense for background facts and general conclusions.",
+        "introduction": "Present tense for established knowledge; present perfect for prior research trends; past tense for specific past studies and current study aims.",
+        "methods": "Past tense (active or passive voice) for procedures performed; present tense for standard equations/definitions.",
+        "results": "Past tense for observed measurements and outcomes; present tense when referring to figures/tables ('Fig. 2 shows').",
+        "discussion": "Present tense for interpretations and established principles; past tense for specific study findings; modal hedges for hypotheses."
+      },
+      "allow_contractions": false,
+      "forbidden_hype_en": [
+        "amazing",
+        "awesome",
+        "incredible",
+        "groundbreaking breakthrough",
+        "unprecedented breakthrough",
+        "revolutionary",
+        "game-changing",
+        "game changer",
+        "paradigm-shifting",
+        "mind-blowing",
+        "perfectly proves",
+        "conclusively proves beyond doubt",
+        "obviously",
+        "undoubtedly",
+        "needless to say",
+        "it goes without saying",
+        "super",
+        "very huge",
+        "totally",
+        "a lot of",
+        "lots of",
+        "kind of",
+        "sort of",
+        "pretty much",
+        "really good",
+        "very good",
+        "very bad",
+        "things like",
+        "etc., etc.",
+        "world-first revolutionary"
+      ],
+      "forbidden_hype_zh": [
+        "划时代",
+        "颠覆性突破",
+        "空前绝后",
+        "显而易见",
+        "毫无疑问",
+        "不言而喻",
+        "完美解决",
+        "彻底解决",
+        "绝对正确",
+        "非常厉害",
+        "超级",
+        "很多很多"
+      ],
+      "max_recommended_edit_ratio_minimal": 0.55,
+      "max_recommended_edit_ratio_standard": 0.68
+    },
+    "thesis": {
+      "label": "Graduate Thesis / Dissertation",
+      "language_default": "en",
+      "tone": "formal, comprehensive, rigorous, cautious, archivable",
+      "person_policy": "Impersonal third person or institutional phrasing ('this study', 'this dissertation', '本文', '本研究') strongly preferred; avoid casual 'I' or 'you'.",
+      "tense_conventions": {
+        "literature_review": "Present perfect for cumulative literature; past tense for individual cited studies.",
+        "methods": "Past tense describing completed experimental or computational protocols.",
+        "results": "Past tense for findings; present tense for figure/table pointers.",
+        "conclusion": "Past tense for completed work; present tense for contributions and limitations."
+      },
+      "allow_contractions": false,
+      "forbidden_hype_en": [
+        "amazing",
+        "awesome",
+        "revolutionary",
+        "game-changing",
+        "obviously",
+        "undoubtedly",
+        "needless to say",
+        "a lot of",
+        "lots of",
+        "super",
+        "totally",
+        "pretty much",
+        "really good",
+        "very good"
+      ],
+      "forbidden_hype_zh": [
+        "划时代",
+        "颠覆性突破",
+        "显而易见",
+        "毫无疑问",
+        "完美解决",
+        "绝对正确",
+        "特别好",
+        "很不错",
+        "超级",
+        "搞定",
+        "弄清楚"
+      ],
+      "max_recommended_edit_ratio_minimal": 0.55,
+      "max_recommended_edit_ratio_standard": 0.68
+    },
+    "grant_proposal": {
+      "label": "Research Grant / Funding Proposal",
+      "language_default": "en",
+      "tone": "persuasive yet evidence-grounded, forward-looking, structured, realistic about scope and feasibility",
+      "person_policy": "First-person plural ('we', 'our team') or 'this project / 本项目' appropriate; never exaggerate unverified preliminary results into proven facts.",
+      "tense_conventions": {
+        "background": "Present tense for field state and unmet scientific gaps.",
+        "preliminary_data": "Past tense for completed pilot experiments.",
+        "proposed_work": "Future tense ('will investigate', 'aims to establish', '拟开展') for planned objectives and milestones."
+      },
+      "allow_contractions": false,
+      "forbidden_hype_en": [
+        "amazing",
+        "awesome",
+        "mind-blowing",
+        "guaranteed to revolutionize",
+        "obviously",
+        "needless to say",
+        "a lot of",
+        "lots of",
+        "super",
+        "totally",
+        "pretty much",
+        "really good"
+      ],
+      "forbidden_hype_zh": [
+        "划时代",
+        "空前绝后",
+        "包治百病",
+        "显而易见",
+        "毫无疑问",
+        "绝对能够",
+        "完美实现",
+        "非常厉害",
+        "超级"
+      ],
+      "max_recommended_edit_ratio_minimal": 0.58,
+      "max_recommended_edit_ratio_standard": 0.72
+    },
+    "rebuttal_letter": {
+      "label": "Peer-Review Rebuttal / Response to Reviewers",
+      "language_default": "en",
+      "tone": "respectful, constructive, precise, non-defensive, point-by-point traceable",
+      "person_policy": "First-person plural ('We thank the reviewer...', 'We have revised...') standard; avoid confrontational second-person accusations ('you misunderstood', 'you failed to read').",
+      "tense_conventions": {
+        "acknowledgment": "Present tense ('We appreciate the reviewer's insightful comment').",
+        "revisions_made": "Present perfect ('We have added...', 'We have clarified...') with exact page/line/section pointers.",
+        "original_findings": "Past tense for experimental outcomes."
+      },
+      "allow_contractions": false,
+      "forbidden_hype_en": [
+        "you misunderstood",
+        "you failed to notice",
+        "obviously",
+        "clearly you missed",
+        "needless to say",
+        "amazing",
+        "awesome",
+        "revolutionary",
+        "totally wrong",
+        "completely wrong",
+        "a lot of",
+        "lots of"
+      ],
+      "forbidden_hype_zh": [
+        "审稿人误解了",
+        "显而易见",
+        "毫无疑问",
+        "不言而喻",
+        "完全错误",
+        "非常厉害"
+      ],
+      "max_recommended_edit_ratio_minimal": 0.55,
+      "max_recommended_edit_ratio_standard": 0.68
+    },
+    "english_abstract": {
+      "label": "English Scientific Abstract (Standalone or Translated from Chinese)",
+      "language_default": "en",
+      "tone": "high-density, self-contained, crisp, information-rich, free of literal translation artifacts",
+      "person_policy": "Impersonal or concise 'we'/'here, we'; avoid filler openings ('In this paper, the authors attempt to...').",
+      "tense_conventions": {
+        "background": "Present tense.",
+        "objective_and_methods": "Past tense (or present for 'Here, we present...').",
+        "results": "Past tense with exact numerical metrics preserved verbatim.",
+        "implications": "Present tense with calibrated hedging matching source claim strength."
+      },
+      "allow_contractions": false,
+      "forbidden_hype_en": [
+        "amazing",
+        "awesome",
+        "revolutionary",
+        "unprecedented breakthrough",
+        "game-changing",
+        "obviously",
+        "undoubtedly",
+        "needless to say",
+        "a lot of",
+        "lots of",
+        "super",
+        "very good",
+        "really good",
+        "in recent years, with the rapid development of"
+      ],
+      "forbidden_hype_zh": [],
+      "max_recommended_edit_ratio_minimal": 0.60,
+      "max_recommended_edit_ratio_standard": 0.75
+    },
+    "chinese_academic": {
+      "label": "Chinese Academic Paper / Thesis / Proposal (中文学术文本)",
+      "language_default": "zh",
+      "tone": "严谨客观、简明规范、书面学术语体，避免口语化与翻译腔",
+      "person_policy": "优先使用“本研究”“本文”“该方法”等第三人称书面主语，避免口语第一人称“我”“我们觉得”或第二人称“你”。",
+      "tense_conventions": {
+        "general": "通过体貌助词与时间状语准确区分已有结论、本次实证结果与拟开展工作，不滥用欧化长定语与冗余“的”字结构。"
+      },
+      "allow_contractions": false,
+      "forbidden_hype_en": [
+        "amazing",
+        "revolutionary",
+        "obviously",
+        "undoubtedly"
+      ],
+      "forbidden_hype_zh": [
+        "划时代",
+        "颠覆性突破",
+        "空前绝后",
+        "显而易见",
+        "毫无疑问",
+        "不言而喻",
+        "完美解决",
+        "彻底解决",
+        "绝对正确",
+        "非常厉害",
+        "特别好",
+        "超级",
+        "搞定",
+        "弄清楚",
+        "很多很多",
+        "众所周知的是"
+      ],
+      "max_recommended_edit_ratio_minimal": 0.55,
+      "max_recommended_edit_ratio_standard": 0.68
+    },
+    "unspecified_default_academic": {
+      "label": "Default Conservative Academic Register (Target Genre Unspecified)",
+      "language_default": "auto",
+      "tone": "conservative scholarly prose; minimal-edit bias; flag genre ambiguity for author confirmation",
+      "person_policy": "Preserve existing scholarly voice unless clearly informal or ungrammatical.",
+      "tense_conventions": {
+        "general": "Preserve source tense except where grammatically broken or internally inconsistent within a section."
+      },
+      "allow_contractions": false,
+      "forbidden_hype_en": [
+        "amazing",
+        "awesome",
+        "revolutionary",
+        "unprecedented breakthrough",
+        "game-changing",
+        "obviously",
+        "undoubtedly",
+        "needless to say",
+        "a lot of",
+        "lots of",
+        "super",
+        "totally",
+        "really good",
+        "very good"
+      ],
+      "forbidden_hype_zh": [
+        "划时代",
+        "颠覆性突破",
+        "显而易见",
+        "毫无疑问",
+        "不言而喻",
+        "完美解决",
+        "非常厉害",
+        "超级",
+        "搞定"
+      ],
+      "max_recommended_edit_ratio_minimal": 0.50,
+      "max_recommended_edit_ratio_standard": 0.62
+    }
+  },
+  "chinglish_diagnostic_patterns": [
+    {
+      "id": "CL01",
+      "pattern": "\\bwith the (?:rapid )?development of\\b",
+      "issue": "Stock Chinglish cliché opening ('随着...的快速发展')",
+      "suggestion": "Replace with a domain-specific opening or concise nominal framing."
+    },
+    {
+      "id": "CL02",
+      "pattern": "\\bmore and more\\b",
+      "issue": "Colloquial/literal translation ('越来越多')",
+      "suggestion": "Use 'increasingly', 'an increasing number of', or 'growing'."
+    },
+    {
+      "id": "CL03",
+      "pattern": "\\bplay(?:s|ed|ing)? an? (?:very )?(?:important|key|crucial|vital) role in\\b",
+      "issue": "Overused literal phrasing ('在...中起着重要作用') when a direct verb is sharper",
+      "suggestion": "Consider a direct functional verb when clarity improves (only if not altering precision)."
+    },
+    {
+      "id": "CL04",
+      "pattern": "\\bmake (?:a )?(?:great |big |significant )?contribution(?:s)? to\\b",
+      "issue": "Wordy verb-noun collocation ('做出重要贡献')",
+      "suggestion": "Prefer 'contribute significantly to' or a concrete action verb."
+    },
+    {
+      "id": "CL05",
+      "pattern": "\\bthere (?:is|are) still (?:some |many )?(?:problems|challenges|issues) (?:that )?need(?:s)? to be\\b",
+      "issue": "Broken relative clause / literal '仍有...问题需要被...' syntax",
+      "suggestion": "Use 'several challenges remain to be addressed' or 'unresolved challenges persist'."
+    },
+    {
+      "id": "CL06",
+      "pattern": "\\bin order to\\b",
+      "issue": "Often reducible to 'To ...' in concise scholarly prose",
+      "suggestion": "Trim to 'To' unless emphasis or disambiguation requires 'in order to'."
+    },
+    {
+      "id": "CL07",
+      "pattern": "\\bhas been widely used in\\b|\\bare widely used in\\b",
+      "issue": "Check for subject-verb agreement and specificity",
+      "suggestion": "Acceptable when accurate; tighten only if verbose or repetitive."
+    },
+    {
+      "id": "CL08",
+      "pattern": "\\baccording to the (?:above|aforementioned) (?:analysis|discussion|results),? we can (?:see|know|find|get) that\\b",
+      "issue": "Wordy literal transition ('根据上述分析我们可以看出')",
+      "suggestion": "Prefer 'These results indicate that...' while preserving exact epistemic strength."
+    },
+    {
+      "id": "CL09",
+      "pattern": "\\bget (?:a )?(?:better|higher|lower|good) (?:result|performance|accuracy)\\b",
+      "issue": "Colloquial verb 'get' ('得到更好的结果')",
+      "suggestion": "Prefer 'achieve', 'obtain', or 'yield'."
+    },
+    {
+      "id": "CL10",
+      "pattern": "\\bdo (?:the )?(?:experiment|research|analysis|simulation)\\b",
+      "issue": "Non-idiomatic verb collocation ('做实验/做研究')",
+      "suggestion": "Prefer 'conduct', 'perform', or 'carry out'."
+    }
+  ]
+}

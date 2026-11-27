@@ -1,0 +1,44 @@
+{
+  "_notice": "[ILLUSTRATIVE EXAMPLE ONLY — NOT A FORMAL CASE OUTPUT]",
+  "case_id": "illustrative_example_001",
+  "status": "completed",
+  "stage": "exported",
+  "language": "en",
+  "task_mode": "draft_both",
+  "target_style": "ieee",
+  "primary_manuscript_output": "introduction_and_related_work.md",
+  "summary": "[ILLUSTRATIVE EXAMPLE ONLY] Generated 'introduction_and_related_work.md' (draft_both, style=ieee) with 2 thematic route(s), 1 traced research gap(s), 2 evidence-aligned contribution(s), and 4/4 verified literature citations. 8-axis strict audit: PASS.",
+  "audit_overall_status": "PASS",
+  "output_contract": {
+    "deliverable_type": "introduction_and_related_work",
+    "require_traceability_matrix": true
+  },
+  "deliverable_type": "introduction_and_related_work",
+  "require_traceability_matrix": true,
+  "sources": [
+    { "role": "own_material", "path": "example_own_notes.md" },
+    { "role": "literature_source", "path": "example_refs.bib" }
+  ],
+  "fact_and_source_mapping": {
+    "citation_ledger_file": "citation_mapping_ledger.json",
+    "comparison_matrix_file": "related_work_comparison_matrix.md",
+    "traceability_ledger_file": "gap_and_contribution_traceability.md",
+    "author_checklist_file": "author_confirmation_checklist.md"
+  },
+  "uncertainty": [],
+  "change_records": [
+    {
+      "stage": "authoring_and_verification",
+      "detail": "Synthesized 2 methodological routes, traced GAP1 from 4 catalog works, and aligned C1-C2 with Fig. 1, Eq. (2), Eq. (4), and Table 1."
+    }
+  ],
+  "artifacts": [
+    { "role": "manuscript_markdown", "path": "introduction_and_related_work.md" },
+    { "role": "comparison_matrix_md", "path": "related_work_comparison_matrix.md" },
+    { "role": "comparison_matrix_csv", "path": "related_work_comparison_matrix.csv" },
+    { "role": "traceability_ledger_md", "path": "gap_and_contribution_traceability.md" },
+    { "role": "author_checklist_md", "path": "author_confirmation_checklist.md" },
+    { "role": "citation_mapping_ledger", "path": "citation_mapping_ledger.json" }
+  ],
+  "generated_at": "2026-11-26T00:00:00Z"
+}

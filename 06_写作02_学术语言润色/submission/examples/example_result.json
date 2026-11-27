@@ -1,0 +1,57 @@
+{
+  "_notice": "[ILLUSTRATIVE EXAMPLE ONLY — NOT A FORMAL CASE OUTPUT]",
+  "case_id": "EXAMPLE-POLISH-001",
+  "status": "completed",
+  "skill_name": "academic-language-polishing",
+  "schema_version": "1.0.0",
+  "target_genre": "journal_paper",
+  "polishing_mode": "standard_academic_polish",
+  "sources": [
+    {
+      "path": "example_draft.md",
+      "role": "primary_manuscript",
+      "format": "markdown",
+      "encoding": "utf-8"
+    }
+  ],
+  "deliverables": {
+    "polished_manuscript": "example_polished.md",
+    "polished_manuscript_markdown": "example_polished.md",
+    "sentence_change_log_md": "example_change_log.md",
+    "preview_artifacts": []
+  },
+  "summary_metrics": {
+    "total_sentences": 5,
+    "covered_sentences": 5,
+    "modified_sentences": 4,
+    "unchanged_sentences": 1,
+    "mean_edit_ratio": 0.241,
+    "author_confirmation_count": 0
+  },
+  "audit_summary": {
+    "passed": true,
+    "critical_count": 0,
+    "error_count": 0,
+    "warning_count": 0
+  },
+  "change_records": [
+    {
+      "sent_id": "P2_S1",
+      "modified": true,
+      "original": "As shown in Fig. 1, our amazing metal-organic framework (MOF) sample get a power density of 24.5 ± 0.8 mW cm^-2 (p = 0.032).",
+      "polished": "As shown in Fig. 1, our MOF sample achieved a power density of 24.5 ± 0.8 mW cm^-2 (p = 0.032).",
+      "edit_types": [
+        "hype_removal",
+        "tense_voice",
+        "collocation_word_choice",
+        "acronym_standardization"
+      ],
+      "rationale": "Removed promotional adjective 'amazing', corrected verb tense/collocation ('get' -> 'achieved'), and used bare 'MOF' after first-mention introduction while preserving Fig. 1, 24.5 ± 0.8 mW cm^-2, and p = 0.032.",
+      "claim_strength_before": { "tier": 0, "label": "neutral" },
+      "claim_strength_after": { "tier": 0, "label": "neutral" },
+      "needs_author_confirmation": false
+    }
+  ],
+  "uncertainty": [],
+  "author_confirmation_items": []
+}

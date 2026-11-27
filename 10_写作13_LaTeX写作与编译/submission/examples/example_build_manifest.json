@@ -1,0 +1,33 @@
+{
+  "_notice": "[ILLUSTRATIVE EXAMPLE ONLY — NOT A FORMAL CASE OUTPUT]",
+  "schema_version": "1.0",
+  "built_at": "2026-01-01T00:00:00+00:00",
+  "status": "compiled",
+  "compiler_available": true,
+  "converged": true,
+  "main_tex": "example_main.tex",
+  "jobname": "example_main",
+  "tex_workdir": ".",
+  "engine": "pdflatex",
+  "engine_version": "pdfTeX (TeX Live illustrative)",
+  "bib_tool": "bibtex",
+  "bib_version": "BibTeX (TeX Live illustrative)",
+  "final_exit_code": 0,
+  "bib_exit_code": 0,
+  "pass_count": 4,
+  "passes": [
+    { "step_type": "latex_pass_1", "exit_code": 0, "duration_ms": 420 },
+    { "step_type": "bibtex", "exit_code": 0, "duration_ms": 95 },
+    { "step_type": "latex_pass_2", "exit_code": 0, "duration_ms": 390 },
+    { "step_type": "latex_pass_3", "exit_code": 0, "duration_ms": 385 }
+  ],
+  "pdf_inspection": {
+    "exists": true,
+    "page_count": 1,
+    "unresolved_placeholders_in_pdf": [],
+    "rendered_previews": [{ "page": 1, "file": "page_01.png" }]
+  },
+  "source_checksums": [
+    { "path": "example_main.tex", "size_bytes": 1280, "sha256": "0000000000000000000000000000000000000000000000000000000000000000" }
+  ]
+}

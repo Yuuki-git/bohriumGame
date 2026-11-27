@@ -1,0 +1,68 @@
+{
+  "schema_version": "1.0",
+  "description": "Deterministic anti-cliche background patterns and overbroad absolutist hype patterns for English and Chinese academic introductions.",
+  "opening_cliche_patterns": [
+    {
+      "id": "EN_CLICHE_WIDESPREAD_ATTENTION",
+      "lang": "en",
+      "regex": "(?i)\\bin\\s+recent\\s+years,\\s+[^.?!]{0,120}\\bhas\\s+(?:attracted|garnered|received|drawn|gained)\\s+(?:widespread|increasing|considerable|significant|great|growing|extensive|much|intense)\\s+(?:attention|interest)\\b",
+      "reason": "Empty boilerplate 'In recent years, X has attracted widespread attention' opener without concrete technical framing.",
+      "rewrite_guidance": "Start directly with the specific scientific/engineering mechanism, operational constraint, and unresolved bottleneck."
+    },
+    {
+      "id": "EN_CLICHE_RAPID_DEVELOPMENT",
+      "lang": "en",
+      "regex": "(?i)^\\s*with\\s+the\\s+(?:rapid|continuous|explosive|ever-increasing|remarkable|unprecedented)\\s+(?:development|advancement|growth|rise|proliferation|progress)\\s+of\\b",
+      "reason": "Generic 'With the rapid development of X' throat-clearing opener.",
+      "rewrite_guidance": "Name the concrete task regime and state why existing designs hit a hard constraint."
+    },
+    {
+      "id": "EN_CLICHE_ERA_BOILERPLATE",
+      "lang": "en",
+      "regex": "(?i)^\\s*(?:nowadays,|in\\s+today'?s\\s+world,|since\\s+the\\s+dawn\\s+of|in\\s+the\\s+era\\s+of\\s+(?:big\\s+data|artificial\\s+intelligence|information))",
+      "reason": "Vague popular-science era opener unsuitable for peer-reviewed academic introductions.",
+      "rewrite_guidance": "Ground the opening sentence in the exact problem domain and target task."
+    },
+    {
+      "id": "EN_CLICHE_HOT_TOPIC",
+      "lang": "en",
+      "regex": "(?i)\\b(?:has\\s+become\\s+a\\s+(?:hot|popular)\\s+(?:research\\s+)?topic|plays\\s+an\\s+increasingly\\s+(?:important|vital|indispensable)\\s+role\\s+in\\s+all\\s+walks\\s+of\\s+life)\\b",
+      "reason": "Generic popularity appeal instead of scientific importance.",
+      "rewrite_guidance": "Replace popularity claims with concrete failure consequences or technical trade-offs."
+    },
+    {
+      "id": "ZH_CLICHE_RAPID_DEV_ATTENTION",
+      "lang": "zh",
+      "regex": "(?:^\\s*近年来[，,\\s]*随着[^。！？!?]{0,60}的?(?:快速发展|飞速发展|迅猛发展|不断深入|广泛应用)|(?:受到了?|引起了?)(?:学术界[、和与]?工业界的?|国内外学者的?)?(?:广泛关注|高度重视|极大兴趣))",
+      "reason": "空转铺垫式开头（‘近年来，随着…的快速发展 / 受到广泛关注’），未直接锚定具体科学问题与技术约束。",
+      "rewrite_guidance": "直接从研究对象的核心机制、实际工况约束与尚未解决的具体瓶颈切入。"
+    },
+    {
+      "id": "ZH_CLICHE_ERA_HOTSPOT",
+      "lang": "zh",
+      "regex": "(?:^\\s*在(?:大数据|人工智能|信息化|数字化)时代(?:背景下)?|成为了?(?:当前|目前|国内外)?(?:研究热点|热门课题|炙手可热的方向)|在社会各个领域发挥着越来越重要的作用)",
+      "reason": "泛泛的时代背景或‘成为研究热点’套话，缺乏具体问题脉络。",
+      "rewrite_guidance": "说明该具体问题在什么条件下失效、为什么现有路线无法满足当前技术需求。"
+    }
+  ],
+  "overbroad_hype_patterns": [
+    {
+      "id": "EN_HYPE_SOLVES_ALL",
+      "lang": "en",
+      "regex": "(?i)\\b(?:(?:completely|entirely|permanently|universally|thoroughly|fully)\\s+(?:solves?|eliminates?|overcomes?|resolves?)\\s+(?:all|every)\\b|solves?\\s+all\\s+(?:existing\\s+)?(?:challenges|problems|limitations|bottlenecks))",
+      "reason": "Absolutist claim ('solves all challenges / eliminates all limitations') exceeds empirical scope."
+    },
+    {
+      "id": "EN_HYPE_UNIVERSAL_OPTIMAL",
+      "lang": "en",
+      "regex": "(?i)\\b(?:100%\\s+(?:error-free|optimal|generalizable|universal)|zero-error\\s+under\\s+any\\s+condition|universally\\s+optimal\\s+across\\s+all\\s+domains|the\\s+first\\s+work\\s+ever\\s+in\\s+human\\s+history)\\b",
+      "reason": "Unbounded universality or perfection claim unsupported by bounded experimental benchmarks."
+    },
+    {
+      "id": "ZH_HYPE_SOLVES_ALL",
+      "lang": "zh",
+      "regex": "(?:(?:彻底|完全|永久|全面|根本上)(?:解决|消除|攻克)了?(?:所有|全部|一切)(?:问题|难题|挑战|局限|瓶颈)|完美解决(?:所有|一切)|在任何(?:场景|条件|工况)下均(?:最优|零误差|完美适用)|填补了整个(?:领域|学科)的全部空白)",
+      "reason": "绝对化夸大表述（‘彻底解决所有难题 / 任何场景下均最优’），超出本文实际实验证据与适用边界。"
+    }
+  ]
+}

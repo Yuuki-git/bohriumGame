@@ -1,0 +1,104 @@
+{
+  "schema_version": "1.0.0",
+  "description": "Boilerplate limitation anti-patterns (EN & ZH) rejected by Axis 8 (CONCRETE_FAILURE_LIMITATIONS), paired with concrete failure-regime indicators.",
+  "forbidden_boilerplate_patterns": [
+    {
+      "id": "BP_EN_MORE_DATASETS",
+      "language": "en",
+      "regex": "(?i)\\b(in\\s+future\\s+work,?\\s+we\\s+will|plan\\s+to|intend\\s+to)\\s+(apply|test|evaluate|extend|validate)\\s+(our|the|this)\\s+(model|method|approach|framework|system)\\s+(to|on)\\s+(more|additional|larger|diverse|other)\\s+(datasets|benchmarks|tasks|domains)\\b",
+      "reason": "Generic future-work promise without naming a concrete failure regime, distributional boundary, or assumption breakdown."
+    },
+    {
+      "id": "BP_EN_EXPLORE_HYPERPARAMS",
+      "language": "en",
+      "regex": "(?i)\\b(due\\s+to\\s+time\\s+constraints|in\\s+the\\s+future),?\\s+we\\s+(did\\s+not|will)\\s+(tune|explore|investigate)\\s+more\\s+(hyperparameters|architectures)\\b",
+      "reason": "Vague tuning excuse lacking concrete sensitivity or resource boundary quantification."
+    },
+    {
+      "id": "BP_EN_ROOM_FOR_IMPROVEMENT",
+      "language": "en",
+      "regex": "(?i)\\bthere\\s+is\\s+still\\s+room\\s+for\\s+improvement\\s+in\\s+(accuracy|performance|efficiency|generalization)\\b",
+      "reason": "Empty platitude that identifies zero actionable failure conditions."
+    },
+    {
+      "id": "BP_ZH_MORE_DATASETS",
+      "language": "zh",
+      "regex": "(未来工作|后续研究|下一步工作)中?，?我们(将|计划|拟)(在|向)?(更多|更大规模|更广泛|其他)(的)?(数据集|场景|任务|领域)(上)?(测试|验证|推广|应用|扩展)",
+      "reason": "空泛的“未来在更多数据集上验证”套话，未指明具体失效条件、分布边界或资源约束。"
+    },
+    {
+      "id": "BP_ZH_FURTHER_OPTIMIZE",
+      "language": "zh",
+      "regex": "(受限于时间|由于时间有限).*?(未进行充分调参|未来将进一步优化模型性能)",
+      "reason": "空泛的时间/调参托词，未给出具体假设边界或失效场景。"
+    },
+    {
+      "id": "BP_ZH_STILL_HAS_ROOM",
+      "language": "zh",
+      "regex": "(模型|方法|实验结果)在(性能|准确率|泛化能力)上仍有(一定的)?提升空间",
+      "reason": "无信息量的套话，未说明何种输入或实验条件下会失效。"
+    }
+  ],
+  "concrete_boundary_markers": {
+    "en": [
+      "fails when",
+      "degrades",
+      "exceeds",
+      "below",
+      "above",
+      "out-of-distribution",
+      "memory",
+      "vram",
+      "o(",
+      "scaling",
+      "assumption",
+      "noise",
+      "missing",
+      "resolution",
+      "sequence length",
+      "temperature",
+      "ph",
+      "concentration",
+      "humidity",
+      "batch effect",
+      "imbalance",
+      "latency",
+      "convergence",
+      "non-stationary",
+      "calibration",
+      "sensitivity"
+    ],
+    "zh": [
+      "失效",
+      "退化",
+      "下降",
+      "超过",
+      "低于",
+      "高于",
+      "显存",
+      "内存",
+      "复杂度",
+      "假设",
+      "噪声",
+      "缺失",
+      "序列长度",
+      "温度",
+      "湿度",
+      "浓度",
+      "酸碱度",
+      "批次效应",
+      "类别不平衡",
+      "收敛",
+      "分布偏移",
+      "分辨率",
+      "灵敏度",
+      "量程",
+      "边界"
+    ]
+  },
+  "minimum_field_lengths": {
+    "failure_scenario": 20,
+    "boundary_or_assumption": 15,
+    "impact_and_mitigation": 15
+  }
+}

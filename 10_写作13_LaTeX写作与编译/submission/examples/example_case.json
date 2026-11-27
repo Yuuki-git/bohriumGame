@@ -1,0 +1,12 @@
+{
+  "_notice": "[ILLUSTRATIVE EXAMPLE ONLY — NOT A FORMAL CASE OUTPUT]",
+  "case_id": "example_latex_demo_001",
+  "task_mode": "fix_broken_latex",
+  "main_tex": "example_main.tex",
+  "output_contract": {
+    "target_manuscript_tex": "latex_src/example_main.tex",
+    "compiled_pdf_file": "example_main.pdf",
+    "reproducible_build_script": "build.sh",
+    "verification_passed": true
+  }
+}

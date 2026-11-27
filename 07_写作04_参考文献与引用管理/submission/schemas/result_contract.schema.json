@@ -1,0 +1,36 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Harbor Output Contract Result Schema",
+  "type": "object",
+  "required": ["case_id", "status", "summary", "sources", "uncertainty", "change_records", "artifacts", "generated_at"],
+  "additionalProperties": true,
+  "properties": {
+    "case_id": { "type": "string" },
+    "status": { "type": "string", "enum": ["completed", "partial", "failed"] },
+    "stage": { "type": "string" },
+    "target_style": { "type": "string" },
+    "notation_mode": { "type": "string" },
+    "summary": { "type": "string" },
+    "primary_manuscript_output": { "type": "string" },
+    "bibliography_output": { "type": "string" },
+    "audit_overall_status": { "type": "string" },
+    "output_contract": { "type": ["object", "array", "null"] },
+    "sources": { "type": "array", "items": { "type": "object" } },
+    "uncertainty": { "type": "array", "items": { "type": "object" } },
+    "change_records": { "type": "array", "items": { "type": "object" } },
+    "artifacts": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["role", "path"],
+        "properties": {
+          "role": { "type": "string" },
+          "path": { "type": "string" },
+          "size_bytes": { "type": "integer" },
+          "sha256": { "type": "string" }
+        }
+      }
+    },
+    "generated_at": { "type": "string" }
+  }
+}

@@ -1,0 +1,52 @@
+% [ILLUSTRATIVE EXAMPLE ONLY — NOT A FORMAL CASE OUTPUT]
+\documentclass[11pt,a4paper]{article}
+\usepackage[T1]{fontenc}
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs}
+\usepackage[colorlinks=true,linkcolor=blue,citecolor=blue]{hyperref}
+\usepackage[nameinlink]{cleveref}
+
+\newcommand{\Rset}{\mathbb{R}}
+
+\title{Illustrative Convergence Note for Spectral Regularization}
+\author{Illustrative Skill Interface Author}
+\date{2026}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+This illustrative example demonstrates clean LaTeX source structure, aligned equations, booktabs tables, and resolved BibTeX citations \cite{knuth1984texbook}.
+\end{abstract}
+
+\section{Formulation}
+\label{sec:formulation}
+For $x \in \Rset^d$, consider the regularized objective in \cref{eq:obj}:
+\begin{equation}
+\label{eq:obj}
+\begin{aligned}
+  J(x) &= \frac{1}{2}\|A x - b\|_2^2 + \frac{\lambda}{2}\|x\|_2^2 \\
+       &\ge \frac{\lambda}{2}\|x\|_2^2.
+\end{aligned}
+\end{equation}
+
+\section{Illustrative Summary Table}
+\Cref{tab:demo} reports synthetic interface demonstration metrics.
+
+\begin{table}[htbp]
+  \centering
+  \caption{Illustrative demonstration metrics (synthetic example only).}
+  \label{tab:demo}
+  \begin{tabular}{lcc}
+    \toprule
+    Setting & Convergence Rate (\%) & Residual Norm \\
+    \midrule
+    Baseline & 88.5\% & 0.042 \\
+    Regularized & 94.2\% & 0.015 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\bibliographystyle{plain}
+\bibliography{example_refs}
+\end{document}

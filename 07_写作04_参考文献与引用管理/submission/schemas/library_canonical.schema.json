@@ -1,0 +1,84 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Canonical Bibliographic Library",
+  "type": "object",
+  "required": ["schema_version", "generated_at", "raw_count", "canonical_count", "duplicates_removed", "records"],
+  "properties": {
+    "schema_version": { "type": "string" },
+    "generated_at": { "type": "string" },
+    "raw_count": { "type": "integer", "minimum": 0 },
+    "canonical_count": { "type": "integer", "minimum": 0 },
+    "duplicates_removed": { "type": "integer", "minimum": 0 },
+    "records": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "canonical_id",
+          "citekey",
+          "ref_type",
+          "title",
+          "authors",
+          "merged_raw_ids",
+          "alias_keys",
+          "field_provenance",
+          "verification_status",
+          "external_verification"
+        ],
+        "properties": {
+          "canonical_id": { "type": "string" },
+          "citekey": { "type": "string" },
+          "ref_type": {
+            "type": "string",
+            "enum": [
+              "journal_article", "conference_paper", "book", "book_chapter",
+              "thesis", "report", "standard", "patent", "preprint", "webpage", "newspaper", "other"
+            ]
+          },
+          "is_preprint": { "type": "boolean" },
+          "language": { "type": "string" },
+          "title": { "type": "string" },
+          "alt_title": { "type": "string" },
+          "title_zh": { "type": "string" },
+          "title_en": { "type": "string" },
+          "authors": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["family", "given", "full"],
+              "properties": {
+                "family": { "type": "string" },
+                "given": { "type": "string" },
+                "full": { "type": "string" },
+                "initials": { "type": "string" },
+                "is_cjk": { "type": "boolean" },
+                "is_org": { "type": "boolean" }
+              }
+            }
+          },
+          "venue": { "type": "string" },
+          "year": { "type": ["integer", "null"] },
+          "volume": { "type": "string" },
+          "issue": { "type": "string" },
+          "pages": { "type": "string" },
+          "doi": { "type": "string" },
+          "arxiv_id": { "type": "string" },
+          "pmid": { "type": "string" },
+          "url": { "type": "string" },
+          "abstract": { "type": "string" },
+          "merged_raw_ids": { "type": "array", "items": { "type": "string" }, "minItems": 1 },
+          "alias_keys": { "type": "array", "items": { "type": "string" } },
+          "field_provenance": { "type": "object" },
+          "preprint_provenance": { "type": ["object", "null"] },
+          "bilingual_merged": { "type": "boolean" },
+          "verification_status": {
+            "type": "string",
+            "enum": ["verified_in_input_library", "incomplete_metadata", "suspected_fabricated"]
+          },
+          "external_verification": { "type": "string" },
+          "metadata_issues": { "type": "array", "items": { "type": "object" } }
+        }
+      }
+    }
+  }
+}

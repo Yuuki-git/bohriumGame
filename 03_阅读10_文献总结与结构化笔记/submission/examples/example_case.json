@@ -1,0 +1,20 @@
+{
+  "_notice": "[ILLUSTRATIVE EXAMPLE ONLY — NOT A FORMAL CASE OUTPUT]",
+  "case_id": "illustrative-example-001",
+  "title": "Illustrative Structured Literature Note-Taking Example",
+  "source_files": ["example_paper.md"],
+  "questions": [
+    "Under what exact environmental and operational conditions does the reported ionic conductivity hold?",
+    "Does the paper provide open-source code or raw characterization data?"
+  ],
+  "output_contract": {
+    "case_id": "illustrative-example-001",
+    "status": "",
+    "summary": "",
+    "structured_notes_path": "",
+    "evidence_anchors": [],
+    "sources": [],
+    "uncertainty": [],
+    "change_records": []
+  }
+}

@@ -1,0 +1,958 @@
+{
+  "schema_version": "1.0.0",
+  "case_id": "synthetic_example_nanopub_01",
+  "is_illustrative_example": true,
+  "notice": "[ILLUSTRATIVE SYNTHETIC EXAMPLE ONLY — NOT A FORMAL CASE OUTPUT] 20 reusable grounded scientific Nanopublication examples demonstrating atomicity, controlled predicates, minimal verbatim evidence, epistemic classification, deduplication, and exception handling.",
+  "provenance_registry": {
+    "doc01": {
+      "doc_id": "doc01",
+      "title": "Dual-Site Surface Fluorination Stabilizes Formamidinium Perovskite Solar Cells Under Damp Heat",
+      "authors": [
+        "Lin Mei",
+        "Carlos Alvarez",
+        "Hana Sato"
+      ],
+      "year": 2025,
+      "identifier": "doi:10.5555/synth.perovskite.2025.0042",
+      "venue": "Journal of Synthetic Energy Materials (Illustrative)",
+      "version": "v1.0-synthetic",
+      "source_locator": "example_source.md",
+      "license": "CC-BY-4.0"
+    }
+  },
+  "nanopublications": [
+    {
+      "assertion_id": "A001",
+      "assertion": {
+        "assertion_text": "Controlled F-PEAI spin-coating increases median power conversion efficiency of inverted FAPbI3 solar cells from 21.8% to 24.7%.",
+        "subject": "F-PEAI surface fluorination",
+        "predicate": "increases",
+        "object": "median power conversion efficiency of inverted FAPbI3 solar cells",
+        "polarity": "positive",
+        "conditions_and_scope": "Inverted p-i-n FAPbI3 solar cells under AM 1.5G illumination (n = 36 cells per group)",
+        "quantitative_values": [
+          {
+            "metric": "median power conversion efficiency",
+            "value": "24.7%",
+            "comparator_or_baseline": "21.8% untreated control",
+            "p_value": "p < 0.001",
+            "sample_size": "n = 36 cells per group"
+          }
+        ],
+        "falsifiability_note": "Falsified if controlled F-PEAI spin-coating on inverted FAPbI3 cells yields median PCE <= 21.8% or p >= 0.05."
+      },
+      "evidence": {
+        "doc_id": "doc01",
+        "section_id": "sec_05_3_results",
+        "section_title": "3. Results",
+        "page": null,
+        "paragraph_id": "doc01_p005",
+        "sentence_ids": ["doc01_p005_s01"],
+        "figure_id": null,
+        "table_id": "Table 1",
+        "equation_id": null,
+        "evidence_span": "Controlled spin-coating of F-PEAI on inverted FAPbI3 solar cells increased median power conversion efficiency from 21.8% to 24.7% (p < 0.001, n = 36 cells per group) under AM 1.5G illumination, while simultaneously reducing dark saturation current density by 64% (Table 1).",
+        "evidence_type": "direct_evidence",
+        "confidence": "high",
+        "confidence_rationale": "Direct controlled experiment (n = 36 per group) reporting median efficiency shift with p < 0.001 and Table 1 backing."
+      },
+      "provenance": {
+        "doc_id": "doc01",
+        "title": "Dual-Site Surface Fluorination Stabilizes Formamidinium Perovskite Solar Cells Under Damp Heat",
+        "authors": ["Lin Mei", "Carlos Alvarez", "Hana Sato"],
+        "year": 2025,
+        "identifier": "doi:10.5555/synth.perovskite.2025.0042",
+        "venue": "Journal of Synthetic Energy Materials (Illustrative)",
+        "version": "v1.0-synthetic",
+        "source_locator": "example_source.md",
+        "license": "CC-BY-4.0"
+      },
+      "tags": ["quantitative_result", "compound_split_part_1", "deduplicated_from_abstract"],
+      "merge_history": ["ABSTRACT_PCE_DUPLICATE"]
+    },
+    {
+      "assertion_id": "A002",
+      "assertion": {
+        "assertion_text": "Controlled F-PEAI spin-coating decreases dark saturation current density of inverted FAPbI3 solar cells by 64%.",
+        "subject": "F-PEAI surface fluorination",
+        "predicate": "decreases",
+        "object": "dark saturation current density of inverted FAPbI3 solar cells",
+        "polarity": "positive",
+        "conditions_and_scope": "Inverted p-i-n FAPbI3 solar cells under AM 1.5G benchmarking (n = 36 cells per group)",
+        "quantitative_values": [
+          {
+            "metric": "dark saturation current density reduction",
+            "value": "64%",
+            "sample_size": "n = 36 cells per group"
+          }
+        ],
+        "falsifiability_note": "Falsified if F-PEAI-treated inverted FAPbI3 cells fail to show reduced dark saturation current density."
+      },
+      "evidence": {
+        "doc_id": "doc01",
+        "section_id": "sec_05_3_results",
+        "section_title": "3. Results",
+        "page": null,
+        "paragraph_id": "doc01_p005",
+        "sentence_ids": ["doc01_p005_s01"],
+        "figure_id": null,
+        "table_id": "Table 1",
+        "equation_id": null,
+        "evidence_span": "Controlled spin-coating of F-PEAI on inverted FAPbI3 solar cells increased median power conversion efficiency from 21.8% to 24.7% (p < 0.001, n = 36 cells per group) under AM 1.5G illumination, while simultaneously reducing dark saturation current density by 64% (Table 1).",
+        "evidence_type": "direct_evidence",
+        "confidence": "high",
+        "confidence_rationale": "Direct controlled electrical measurement split atomically from the same compound Results sentence and Table 1."
+      },
+      "provenance": {
+        "doc_id": "doc01",
+        "title": "Dual-Site Surface Fluorination Stabilizes Formamidinium Perovskite Solar Cells Under Damp Heat",
+        "authors": ["Lin Mei", "Carlos Alvarez", "Hana Sato"],
+        "year": 2025,
+        "identifier": "doi:10.5555/synth.perovskite.2025.0042",
+        "venue": "Journal of Synthetic Energy Materials (Illustrative)",
+        "version": "v1.0-synthetic",
+        "source_locator": "example_source.md",
+        "license": "CC-BY-4.0"
+      },
+      "tags": ["quantitative_result", "compound_split_part_2"]
+    },
+    {
+      "assertion_id": "A003",
+      "assertion": {
+        "assertion_text": "F-PEAI treatment increases T80 operational lifetime of unencapsulated FAPbI3 devices from 310 h to 1,420 h under damp-heat stress.",
+        "subject": "F-PEAI treatment",
+        "predicate": "increases",
+        "object": "T80 operational lifetime of unencapsulated FAPbI3 devices",
+        "polarity": "positive",
+        "conditions_and_scope": "Unencapsulated FAPbI3 devices under damp-heat stress (85 C, 85% relative humidity)",
+        "quantitative_values": [
+          {
+            "metric": "T80 operational lifetime",
+            "value": "1420",
+            "unit": "h",
+            "comparator_or_baseline": "310 h untreated control (4.58-fold improvement)",
+            "p_value": "p < 0.001"
+          }
+        ],
+        "falsifiability_note": "Falsified if unencapsulated F-PEAI-treated devices degrade to 80% initial efficiency in <= 310 h at 85 C / 85% RH."
+      },
+      "evidence": {
+        "doc_id": "doc01",
+        "section_id": "sec_05_3_results",
+        "section_title": "3. Results",
+        "page": null,
+        "paragraph_id": "doc01_p006",
+        "sentence_ids": ["doc01_p006_s01"],
+        "figure_id": null,
+        "table_id": null,
+        "equation_id": null,
+        "evidence_span": "Under damp-heat stress (85 C, 85% relative humidity, unencapsulated), F-PEAI-treated FAPbI3 devices achieved a T80 operational lifetime of 1,420 h compared with 310 h for untreated controls (4.58-fold improvement, p < 0.001).",
+        "evidence_type": "direct_evidence",
+        "confidence": "high",
+        "confidence_rationale": "Direct accelerated damp-heat aging comparison with 4.58-fold effect size and p < 0.001."
+      },
+      "provenance": {
+        "doc_id": "doc01",
+        "title": "Dual-Site Surface Fluorination Stabilizes Formamidinium Perovskite Solar Cells Under Damp Heat",
+        "authors": ["Lin Mei", "Carlos Alvarez", "Hana Sato"],
+        "year": 2025,
+        "identifier": "doi:10.5555/synth.perovskite.2025.0042",
+        "venue": "Journal of Synthetic Energy Materials (Illustrative)",
+        "version": "v1.0-synthetic",
+        "source_locator": "example_source.md",
+        "license": "CC-BY-4.0"
+      },
+      "tags": ["stability", "deduplicated_from_abstract"],
+      "merge_history": ["ABSTRACT_T80_DUPLICATE"]
+    },
+    {
+      "assertion_id": "A004",
+      "assertion": {
+        "assertion_text": "F-PEAI treatment has no significant effect on phase transition rate of FAPbI3 films during dry thermal aging at 105 C.",
+        "subject": "F-PEAI treatment",
+        "predicate": "has_no_significant_effect_on",
+        "object": "phase transition rate of FAPbI3 films",
+        "polarity": "null_no_effect",
+        "conditions_and_scope": "105 C dry thermal aging compared with untreated controls (n = 18 films)",
+        "quantitative_values": [
+          {
+            "metric": "phase transition rate comparison",
+            "value": "no significant difference",
+            "p_value": "p = 0.62",
+            "sample_size": "n = 18 films"
+          }
+        ],
+        "falsifiability_note": "Falsified if F-PEAI significantly slows or accelerates phase transition at 105 C dry aging (p < 0.05)."
+      },
+      "evidence": {
+        "doc_id": "doc01",
+        "section_id": "sec_05_3_results",
+        "section_title": "3. Results",
+        "page": null,
+        "paragraph_id": "doc01_p006",
+        "sentence_ids": ["doc01_p006_s02"],
+        "figure_id": null,
+        "table_id": null,
+        "equation_id": null,
+        "evidence_span": "At 105 C dry thermal aging, however, F-PEAI treatment had no significant effect on phase transition rate compared with untreated controls (p = 0.62, n = 18 films).",
+        "evidence_type": "direct_evidence",
+        "confidence": "high",
+        "confidence_rationale": "Direct controlled null finding (p = 0.62, n = 18) defining a thermal boundary limit."
+      },
+      "provenance": {
+        "doc_id": "doc01",
+        "title": "Dual-Site Surface Fluorination Stabilizes Formamidinium Perovskite Solar Cells Under Damp Heat",
+        "authors": ["Lin Mei", "Carlos Alvarez", "Hana Sato"],
+        "year": 2025,
+        "identifier": "doi:10.5555/synth.perovskite.2025.0042",
+        "venue": "Journal of Synthetic Energy Materials (Illustrative)",
+        "version": "v1.0-synthetic",
+        "source_locator": "example_source.md",
+        "license": "CC-BY-4.0"
+      },
+      "tags": ["null_result", "boundary_condition"]
+    },
+    {
+      "assertion_id": "A005",
+      "assertion": {
+        "assertion_text": "F-PEAI passivation decreases non-radiative surface recombination velocity in FAPbI3 films from 480 cm/s to 115 cm/s.",
+        "subject": "F-PEAI passivation",
+        "predicate": "decreases",
+        "object": "non-radiative surface recombination velocity in FAPbI3 films",
+        "polarity": "positive",
+        "conditions_and_scope": "Time-resolved photoluminescence measurements on FAPbI3 films",
+        "quantitative_values": [
+          {
+            "metric": "non-radiative surface recombination velocity",
+            "value": "115",
+            "unit": "cm/s",
+            "comparator_or_baseline": "480 cm/s control (76% reduction)",
+            "p_value": "p < 0.001"
+          }
+        ]
+      },
+      "evidence": {
+        "doc_id": "doc01",
+        "section_id": "sec_05_3_results",
+        "section_title": "3. Results",
+        "page": null,
+        "paragraph_id": "doc01_p007",
+        "sentence_ids": ["doc01_p007_s01"],
+        "figure_id": null,
+        "table_id": null,
+        "equation_id": null,
+        "evidence_span": "Time-resolved photoluminescence measurements demonstrated that F-PEAI passivation decreased non-radiative surface recombination velocity from 480 cm/s to 115 cm/s in FAPbI3 films (76% reduction, p < 0.001).",
+        "evidence_type": "direct_evidence",
+        "confidence": "high",
+        "confidence_rationale": "Direct time-resolved photoluminescence quantification showing 76% reduction (p < 0.001)."
+      },
+      "provenance": {
+        "doc_id": "doc01",
+        "title": "Dual-Site Surface Fluorination Stabilizes Formamidinium Perovskite Solar Cells Under Damp Heat",
+        "authors": ["Lin Mei", "Carlos Alvarez", "Hana Sato"],
+        "year": 2025,
+        "identifier": "doi:10.5555/synth.perovskite.2025.0042",
+        "venue": "Journal of Synthetic Energy Materials (Illustrative)",
+        "version": "v1.0-synthetic",
+        "source_locator": "example_source.md",
+        "license": "CC-BY-4.0"
+      },
+      "tags": ["spectroscopy", "quantitative_result"]
+    },
+    {
+      "assertion_id": "A006",
+      "assertion": {
+        "assertion_text": "The fluorinated ammonium headgroup of F-PEAI binds to undercoordinated Pb2+ surface defects with a 0.42 eV binding energy shift.",
+        "subject": "fluorinated ammonium headgroup of F-PEAI",
+        "predicate": "binds_to",
+        "object": "undercoordinated Pb2+ surface defects",
+        "polarity": "positive",
+        "conditions_and_scope": "X-ray photoelectron spectroscopy of F-PEAI-passivated FAPbI3 films",
+        "quantitative_values": [
+          {
+            "metric": "XPS binding energy shift",
+            "value": "0.42",
+            "unit": "eV"
+          }
+        ]
+      },
+      "evidence": {
+        "doc_id": "doc01",
+        "section_id": "sec_05_3_results",
+        "section_title": "3. Results",
+        "page": null,
+        "paragraph_id": "doc01_p007",
+        "sentence_ids": ["doc01_p007_s02"],
+        "figure_id": "Figure 2a",
+        "table_id": null,
+        "equation_id": null,
+        "evidence_span": "Furthermore, X-ray photoelectron spectroscopy confirmed that the fluorinated ammonium headgroup binds to undercoordinated Pb2+ surface defects with a binding energy shift of 0.42 eV (Figure 2a).",
+        "evidence_type": "direct_evidence",
+        "confidence": "high",
+        "confidence_rationale": "Direct XPS chemical-shift measurement (0.42 eV) explicitly anchored to Figure 2a."
+      },
+      "provenance": {
+        "doc_id": "doc01",
+        "title": "Dual-Site Surface Fluorination Stabilizes Formamidinium Perovskite Solar Cells Under Damp Heat",
+        "authors": ["Lin Mei", "Carlos Alvarez", "Hana Sato"],
+        "year": 2025,
+        "identifier": "doi:10.5555/synth.perovskite.2025.0042",
+        "venue": "Journal of Synthetic Energy Materials (Illustrative)",
+        "version": "v1.0-synthetic",
+        "source_locator": "example_source.md",
+        "license": "CC-BY-4.0"
+      },
+      "tags": ["molecular_binding", "figure_anchored"]
+    },
+    {
+      "assertion_id": "A007",
+      "assertion": {
+        "assertion_text": "F-PEAI passivation outperforms standard PEAI passivation in 1,000 h damp-heat efficiency retention (84% versus 51%).",
+        "subject": "F-PEAI passivation",
+        "predicate": "outperforms",
+        "object": "standard PEAI passivation",
+        "polarity": "positive",
+        "conditions_and_scope": "Damp-heat aging at 85 C and 85% RH over 1,000 h",
+        "quantitative_values": [
+          {
+            "metric": "retained initial efficiency after 1000 h",
+            "value": "84%",
+            "comparator_or_baseline": "51% for PEAI"
+          }
+        ]
+      },
+      "evidence": {
+        "doc_id": "doc01",
+        "section_id": "sec_05_3_results",
+        "section_title": "3. Results",
+        "page": null,
+        "paragraph_id": "doc01_p008",
+        "sentence_ids": ["doc01_p008_s01"],
+        "figure_id": null,
+        "table_id": "Table 1",
+        "equation_id": null,
+        "evidence_span": "In comparative benchmarking against standard phenethylammonium iodide (PEAI) passivation under damp heat (85 C, 85% RH), F-PEAI outperformed PEAI by retaining 84% versus 51% of initial efficiency after 1,000 h (Table 1).",
+        "evidence_type": "direct_evidence",
+        "confidence": "high",
+        "confidence_rationale": "Direct head-to-head comparative benchmark under damp-heat stress backed by Table 1."
+      },
+      "provenance": {
+        "doc_id": "doc01",
+        "title": "Dual-Site Surface Fluorination Stabilizes Formamidinium Perovskite Solar Cells Under Damp Heat",
+        "authors": ["Lin Mei", "Carlos Alvarez", "Hana Sato"],
+        "year": 2025,
+        "identifier": "doi:10.5555/synth.perovskite.2025.0042",
+        "venue": "Journal of Synthetic Energy Materials (Illustrative)",
+        "version": "v1.0-synthetic",
+        "source_locator": "example_source.md",
+        "license": "CC-BY-4.0"
+      },
+      "tags": ["benchmark_comparison"]
+    },
+    {
+      "assertion_id": "A008",
+      "assertion": {
+        "assertion_text": "F-PEAI device efficiency (24.7%) is comparable to PEAI (24.5%) under dry nitrogen storage.",
+        "subject": "F-PEAI device performance",
+        "predicate": "comparable_to",
+        "object": "PEAI device performance",
+        "polarity": "neutral",
+        "conditions_and_scope": "Dry nitrogen storage (25 C, < 5% RH)",
+        "quantitative_values": [
+          {
+            "metric": "power conversion efficiency",
+            "value": "24.7%",
+            "comparator_or_baseline": "24.5% PEAI",
+            "p_value": "p = 0.41"
+          }
+        ]
+      },
+      "evidence": {
+        "doc_id": "doc01",
+        "section_id": "sec_05_3_results",
+        "section_title": "3. Results",
+        "page": null,
+        "paragraph_id": "doc01_p008",
+        "sentence_ids": ["doc01_p008_s02"],
+        "figure_id": null,
+        "table_id": null,
+        "equation_id": null,
+        "evidence_span": "Under dry nitrogen storage (25 C, < 5% RH), F-PEAI performance was comparable to PEAI (24.7% vs 24.5%, p = 0.41).",
+        "evidence_type": "direct_evidence",
+        "confidence": "high",
+        "confidence_rationale": "Direct statistical comparison under dry N2 storage showing non-significant difference (p = 0.41)."
+      },
+      "provenance": {
+        "doc_id": "doc01",
+        "title": "Dual-Site Surface Fluorination Stabilizes Formamidinium Perovskite Solar Cells Under Damp Heat",
+        "authors": ["Lin Mei", "Carlos Alvarez", "Hana Sato"],
+        "year": 2025,
+        "identifier": "doi:10.5555/synth.perovskite.2025.0042",
+        "venue": "Journal of Synthetic Energy Materials (Illustrative)",
+        "version": "v1.0-synthetic",
+        "source_locator": "example_source.md",
+        "license": "CC-BY-4.0"
+      },
+      "tags": ["equivalence", "boundary_condition"]
+    },
+    {
+      "assertion_id": "A009",
+      "assertion": {
+        "assertion_text": "Alpha-phase FAPbI3 films exhibit preferred (100) out-of-plane crystal orientation after annealing at 150 C.",
+        "subject": "alpha-phase FAPbI3 films",
+        "predicate": "exhibits_property",
+        "object": "preferred (100) out-of-plane crystal orientation",
+        "polarity": "positive",
+        "conditions_and_scope": "GIWAXS characterization after 150 C thermal annealing",
+        "quantitative_values": []
+      },
+      "evidence": {
+        "doc_id": "doc01",
+        "section_id": "sec_05_3_results",
+        "section_title": "3. Results",
+        "page": null,
+        "paragraph_id": "doc01_p009",
+        "sentence_ids": ["doc01_p009_s01"],
+        "figure_id": "Figure 3b",
+        "table_id": null,
+        "equation_id": null,
+        "evidence_span": "Grazing-incidence wide-angle X-ray scattering (GIWAXS) revealed that alpha-phase FAPbI3 films exhibit preferred (100) out-of-plane crystal orientation after 150 C annealing (Figure 3b).",
+        "evidence_type": "direct_evidence",
+        "confidence": "high",
+        "confidence_rationale": "Direct GIWAXS diffraction result anchored to Figure 3b."
+      },
+      "provenance": {
+        "doc_id": "doc01",
+        "title": "Dual-Site Surface Fluorination Stabilizes Formamidinium Perovskite Solar Cells Under Damp Heat",
+        "authors": ["Lin Mei", "Carlos Alvarez", "Hana Sato"],
+        "year": 2025,
+        "identifier": "doi:10.5555/synth.perovskite.2025.0042",
+        "venue": "Journal of Synthetic Energy Materials (Illustrative)",
+        "version": "v1.0-synthetic",
+        "source_locator": "example_source.md",
+        "license": "CC-BY-4.0"
+      },
+      "tags": ["structural_characterization"]
+    },
+    {
+      "assertion_id": "A010",
+      "assertion": {
+        "assertion_text": "F-PEAI-treated FAPbI3 samples exhibit smoother grain boundaries in qualitative cross-sectional SEM micrographs.",
+        "subject": "F-PEAI-treated FAPbI3 samples",
+        "predicate": "exhibits_property",
+        "object": "smoother grain boundaries",
+        "polarity": "positive",
+        "conditions_and_scope": "Qualitative cross-sectional SEM inspection (no quantified roughness metric reported)",
+        "quantitative_values": [],
+        "negation_or_caveat": "Qualitative visual figure observation only; roughness statistics were not reported."
+      },
+      "evidence": {
+        "doc_id": "doc01",
+        "section_id": "sec_05_3_results",
+        "section_title": "3. Results",
+        "page": null,
+        "paragraph_id": "doc01_p009",
+        "sentence_ids": ["doc01_p009_s02"],
+        "figure_id": "Figure 3c",
+        "table_id": null,
+        "equation_id": null,
+        "evidence_span": "As depicted qualitatively in Figure 3c, cross-sectional scanning electron microscopy shows smoother grain boundaries in F-PEAI-treated samples without quantified roughness statistics.",
+        "evidence_type": "visual_figure_only",
+        "confidence": "low",
+        "confidence_rationale": "Qualitative visual-figure-only SEM observation without numerical roughness statistics; requires figure verification."
+      },
+      "provenance": {
+        "doc_id": "doc01",
+        "title": "Dual-Site Surface Fluorination Stabilizes Formamidinium Perovskite Solar Cells Under Damp Heat",
+        "authors": ["Lin Mei", "Carlos Alvarez", "Hana Sato"],
+        "year": 2025,
+        "identifier": "doi:10.5555/synth.perovskite.2025.0042",
+        "venue": "Journal of Synthetic Energy Materials (Illustrative)",
+        "version": "v1.0-synthetic",
+        "source_locator": "example_source.md",
+        "license": "CC-BY-4.0"
+      },
+      "tags": ["visual_figure_caveat"]
+    },
+    {
+      "assertion_id": "A011",
+      "assertion": {
+        "assertion_text": "Higher ambient laboratory humidity during spin-coating correlates negatively with initial fill factor (r = -0.68).",
+        "subject": "ambient laboratory humidity during spin-coating",
+        "predicate": "correlates_with",
+        "object": "initial fill factor",
+        "polarity": "negative",
+        "conditions_and_scope": "Observational production batch audit across 120 unrandomized laboratory runs",
+        "quantitative_values": [
+          {
+            "metric": "Pearson correlation r",
+            "value": "-0.68",
+            "p_value": "p < 0.001",
+            "sample_size": "120 unrandomized runs"
+          }
+        ],
+        "negation_or_caveat": "Observational unrandomized audit; correlation does not establish standalone causation."
+      },
+      "evidence": {
+        "doc_id": "doc01",
+        "section_id": "sec_05_3_results",
+        "section_title": "3. Results",
+        "page": null,
+        "paragraph_id": "doc01_p010",
+        "sentence_ids": ["doc01_p010_s01"],
+        "figure_id": null,
+        "table_id": null,
+        "equation_id": null,
+        "evidence_span": "In an observational production batch audit across 120 unrandomized laboratory runs, higher ambient laboratory humidity during spin-coating was negatively correlated with initial fill factor (r = -0.68, p < 0.001).",
+        "evidence_type": "direct_evidence",
+        "confidence": "medium",
+        "confidence_rationale": "Strong statistical correlation (r = -0.68, p < 0.001, n = 120) but observational unrandomized design prevents causal predicate."
+      },
+      "provenance": {
+        "doc_id": "doc01",
+        "title": "Dual-Site Surface Fluorination Stabilizes Formamidinium Perovskite Solar Cells Under Damp Heat",
+        "authors": ["Lin Mei", "Carlos Alvarez", "Hana Sato"],
+        "year": 2025,
+        "identifier": "doi:10.5555/synth.perovskite.2025.0042",
+        "venue": "Journal of Synthetic Energy Materials (Illustrative)",
+        "version": "v1.0-synthetic",
+        "source_locator": "example_source.md",
+        "license": "CC-BY-4.0"
+      },
+      "tags": ["observational_correlation", "anti_causal_upgrade"]
+    },
+    {
+      "assertion_id": "A012",
+      "assertion": {
+        "assertion_text": "Precursor solution age is associated with increased yellow delta-phase impurity peaks (OR = 2.35).",
+        "subject": "batch-to-batch precursor solution age",
+        "predicate": "associated_with",
+        "object": "increased yellow delta-phase impurity peaks",
+        "polarity": "positive",
+        "conditions_and_scope": "Observational production batch audit across 120 unrandomized laboratory runs",
+        "quantitative_values": [
+          {
+            "metric": "odds ratio",
+            "value": "2.35",
+            "uncertainty_or_ci": "95% CI 1.48-3.74"
+          }
+        ]
+      },
+      "evidence": {
+        "doc_id": "doc01",
+        "section_id": "sec_05_3_results",
+        "section_title": "3. Results",
+        "page": null,
+        "paragraph_id": "doc01_p010",
+        "sentence_ids": ["doc01_p010_s02"],
+        "figure_id": null,
+        "table_id": null,
+        "equation_id": null,
+        "evidence_span": "Batch-to-batch precursor solution age was also associated with increased yellow delta-phase impurity peaks (OR = 2.35, 95% CI 1.48-3.74).",
+        "evidence_type": "direct_evidence",
+        "confidence": "medium",
+        "confidence_rationale": "Statistically significant observational odds ratio (95% CI excludes 1.0) without randomized intervention."
+      },
+      "provenance": {
+        "doc_id": "doc01",
+        "title": "Dual-Site Surface Fluorination Stabilizes Formamidinium Perovskite Solar Cells Under Damp Heat",
+        "authors": ["Lin Mei", "Carlos Alvarez", "Hana Sato"],
+        "year": 2025,
+        "identifier": "doi:10.5555/synth.perovskite.2025.0042",
+        "venue": "Journal of Synthetic Energy Materials (Illustrative)",
+        "version": "v1.0-synthetic",
+        "source_locator": "example_source.md",
+        "license": "CC-BY-4.0"
+      },
+      "tags": ["observational_association"]
+    },
+    {
+      "assertion_id": "A013",
+      "assertion": {
+        "assertion_text": "Present stability measurements at 85 C and 85% RH contradict Lee et al. (2021) claims that fluorinated phenethylammonium cations accelerate phase segregation above 75 C.",
+        "subject": "present F-PEAI damp-heat stability measurements at 85 C and 85% RH",
+        "predicate": "contradicts",
+        "object": "Lee et al. (2021) claim that fluorinated phenethylammonium cations accelerate phase segregation above 75 C",
+        "polarity": "positive",
+        "conditions_and_scope": "85 C and 85% RH damp-heat stability testing versus prior literature claim [3]",
+        "quantitative_values": []
+      },
+      "evidence": {
+        "doc_id": "doc01",
+        "section_id": "sec_05_3_results",
+        "section_title": "3. Results",
+        "page": null,
+        "paragraph_id": "doc01_p011",
+        "sentence_ids": ["doc01_p011_s01"],
+        "figure_id": null,
+        "table_id": null,
+        "equation_id": null,
+        "evidence_span": "Notably, our stability measurements at 85 C and 85% RH contradict earlier conclusions by Lee et al. (2021) claiming that fluorinated phenethylammonium cations accelerate phase segregation above 75 C [3].",
+        "evidence_type": "conflicting_evidence",
+        "confidence": "medium",
+        "confidence_rationale": "Explicit documented discrepancy between current study measurements and Lee et al. (2021) [3]; cross-study reconciliation unresolved.",
+        "supporting_citations": ["Lee et al. (2021)", "[3]"]
+      },
+      "provenance": {
+        "doc_id": "doc01",
+        "title": "Dual-Site Surface Fluorination Stabilizes Formamidinium Perovskite Solar Cells Under Damp Heat",
+        "authors": ["Lin Mei", "Carlos Alvarez", "Hana Sato"],
+        "year": 2025,
+        "identifier": "doi:10.5555/synth.perovskite.2025.0042",
+        "venue": "Journal of Synthetic Energy Materials (Illustrative)",
+        "version": "v1.0-synthetic",
+        "source_locator": "example_source.md",
+        "license": "CC-BY-4.0"
+      },
+      "tags": ["literature_conflict"]
+    },
+    {
+      "assertion_id": "A014",
+      "assertion": {
+        "assertion_text": "F-PEAI passivation requires annealing temperatures below 170 C to preserve performance.",
+        "subject": "F-PEAI passivation",
+        "predicate": "requires_condition",
+        "object": "annealing temperatures below 170 C",
+        "polarity": "positive",
+        "conditions_and_scope": "Thermal processing subgroup testing of F-PEAI-passivated FAPbI3 cells",
+        "quantitative_values": [
+          {
+            "metric": "upper annealing temperature threshold",
+            "value": "170",
+            "unit": "C"
+          }
+        ]
+      },
+      "evidence": {
+        "doc_id": "doc01",
+        "section_id": "sec_05_3_results",
+        "section_title": "3. Results",
+        "page": null,
+        "paragraph_id": "doc01_p011",
+        "sentence_ids": ["doc01_p011_s02"],
+        "figure_id": null,
+        "table_id": null,
+        "equation_id": null,
+        "evidence_span": "In addition, subgroup testing revealed that F-PEAI passivation requires annealing temperatures below 170 C; at 190 C, ligand desorption caused a 19% drop in fill factor.",
+        "evidence_type": "direct_evidence",
+        "confidence": "high",
+        "confidence_rationale": "Direct thermal subgroup test defining the < 170 C operational processing limit."
+      },
+      "provenance": {
+        "doc_id": "doc01",
+        "title": "Dual-Site Surface Fluorination Stabilizes Formamidinium Perovskite Solar Cells Under Damp Heat",
+        "authors": ["Lin Mei", "Carlos Alvarez", "Hana Sato"],
+        "year": 2025,
+        "identifier": "doi:10.5555/synth.perovskite.2025.0042",
+        "venue": "Journal of Synthetic Energy Materials (Illustrative)",
+        "version": "v1.0-synthetic",
+        "source_locator": "example_source.md",
+        "license": "CC-BY-4.0"
+      },
+      "tags": ["boundary_condition", "compound_split_part_1"]
+    },
+    {
+      "assertion_id": "A015",
+      "assertion": {
+        "assertion_text": "Ligand desorption at 190 C causes a 19% drop in fill factor of F-PEAI-passivated devices.",
+        "subject": "F-PEAI ligand desorption at 190 C",
+        "predicate": "causes",
+        "object": "19% drop in fill factor",
+        "polarity": "negative",
+        "conditions_and_scope": "F-PEAI-passivated devices annealed at 190 C",
+        "quantitative_values": [
+          {
+            "metric": "fill factor drop",
+            "value": "19%",
+            "comparator_or_baseline": "below-170 C annealing regime"
+          }
+        ]
+      },
+      "evidence": {
+        "doc_id": "doc01",
+        "section_id": "sec_05_3_results",
+        "section_title": "3. Results",
+        "page": null,
+        "paragraph_id": "doc01_p011",
+        "sentence_ids": ["doc01_p011_s02"],
+        "figure_id": null,
+        "table_id": null,
+        "equation_id": null,
+        "evidence_span": "In addition, subgroup testing revealed that F-PEAI passivation requires annealing temperatures below 170 C; at 190 C, ligand desorption caused a 19% drop in fill factor.",
+        "evidence_type": "direct_evidence",
+        "confidence": "medium",
+        "confidence_rationale": "Direct interventional high-temperature subgroup test showing 19% fill-factor degradation at 190 C."
+      },
+      "provenance": {
+        "doc_id": "doc01",
+        "title": "Dual-Site Surface Fluorination Stabilizes Formamidinium Perovskite Solar Cells Under Damp Heat",
+        "authors": ["Lin Mei", "Carlos Alvarez", "Hana Sato"],
+        "year": 2025,
+        "identifier": "doi:10.5555/synth.perovskite.2025.0042",
+        "venue": "Journal of Synthetic Energy Materials (Illustrative)",
+        "version": "v1.0-synthetic",
+        "source_locator": "example_source.md",
+        "license": "CC-BY-4.0"
+      },
+      "tags": ["causal_failure_mode", "compound_split_part_2"]
+    },
+    {
+      "assertion_id": "A016",
+      "assertion": {
+        "assertion_text": "Inverted p-i-n FAPbI3 absorber films are composed of 92 mol% alpha-phase FAPbI3 and 8 mol% CsPbI3 stabilizer.",
+        "subject": "inverted p-i-n FAPbI3 absorber films",
+        "predicate": "composed_of",
+        "object": "92 mol% alpha-phase FAPbI3 and 8 mol% CsPbI3 stabilizer",
+        "polarity": "neutral",
+        "conditions_and_scope": "Annealed at 150 C for 20 min in nitrogen glovebox (O2 < 1 ppm, H2O < 1 ppm)",
+        "quantitative_values": [
+          {"metric": "alpha-phase FAPbI3 molar fraction", "value": "92", "unit": "mol%"},
+          {"metric": "CsPbI3 stabilizer molar fraction", "value": "8", "unit": "mol%"}
+        ]
+      },
+      "evidence": {
+        "doc_id": "doc01",
+        "section_id": "sec_04_2_methods",
+        "section_title": "2. Methods",
+        "page": null,
+        "paragraph_id": "doc01_p004",
+        "sentence_ids": ["doc01_p004_s01"],
+        "figure_id": null,
+        "table_id": null,
+        "equation_id": null,
+        "evidence_span": "Inverted p-i-n FAPbI3 absorber films were composed of 92 mol% alpha-phase FAPbI3 and 8 mol% CsPbI3 stabilizer, annealed at 150 C for 20 min in a nitrogen glovebox (O2 < 1 ppm, H2O < 1 ppm).",
+        "evidence_type": "direct_evidence",
+        "confidence": "high",
+        "confidence_rationale": "Direct formulation specification stated in Methods."
+      },
+      "provenance": {
+        "doc_id": "doc01",
+        "title": "Dual-Site Surface Fluorination Stabilizes Formamidinium Perovskite Solar Cells Under Damp Heat",
+        "authors": ["Lin Mei", "Carlos Alvarez", "Hana Sato"],
+        "year": 2025,
+        "identifier": "doi:10.5555/synth.perovskite.2025.0042",
+        "venue": "Journal of Synthetic Energy Materials (Illustrative)",
+        "version": "v1.0-synthetic",
+        "source_locator": "example_source.md",
+        "license": "CC-BY-4.0"
+      },
+      "tags": ["material_composition"]
+    },
+    {
+      "assertion_id": "A017",
+      "assertion": {
+        "assertion_text": "Alkylammonium iodide capping layers increase ambient shelf stability of methylammonium-based perovskite devices by 2.1-fold according to Chen et al. (2022).",
+        "subject": "alkylammonium iodide capping layers",
+        "predicate": "increases",
+        "object": "ambient shelf stability of methylammonium-based devices",
+        "polarity": "positive",
+        "conditions_and_scope": "Prior study by Chen et al. (2022) on methylammonium-based devices [1]",
+        "quantitative_values": [
+          {"metric": "ambient shelf stability fold increase", "value": "2.1", "unit": "fold"}
+        ]
+      },
+      "evidence": {
+        "doc_id": "doc01",
+        "section_id": "sec_03_1_introduction",
+        "section_title": "1. Introduction",
+        "page": null,
+        "paragraph_id": "doc01_p003",
+        "sentence_ids": ["doc01_p003_s01"],
+        "figure_id": null,
+        "table_id": null,
+        "equation_id": null,
+        "evidence_span": "Previous studies by Chen et al. (2022) reported that alkylammonium iodide capping layers improved ambient shelf stability by 2.1-fold in methylammonium-based devices [1].",
+        "evidence_type": "cited_prior_work",
+        "confidence": "medium",
+        "confidence_rationale": "Secondary citation to Chen et al. (2022) [1] in Introduction; not independently measured in this paper.",
+        "supporting_citations": ["Chen et al. (2022)", "[1]"]
+      },
+      "provenance": {
+        "doc_id": "doc01",
+        "title": "Dual-Site Surface Fluorination Stabilizes Formamidinium Perovskite Solar Cells Under Damp Heat",
+        "authors": ["Lin Mei", "Carlos Alvarez", "Hana Sato"],
+        "year": 2025,
+        "identifier": "doi:10.5555/synth.perovskite.2025.0042",
+        "venue": "Journal of Synthetic Energy Materials (Illustrative)",
+        "version": "v1.0-synthetic",
+        "source_locator": "example_source.md",
+        "license": "CC-BY-4.0"
+      },
+      "tags": ["cited_prior_work"]
+    },
+    {
+      "assertion_id": "A018",
+      "assertion": {
+        "assertion_text": "Combined spectroscopy and water-contact-angle elevation from 54 deg to 98 deg support the dual-protection passivation model.",
+        "subject": "combined spectroscopy and water-contact-angle elevation (54 deg to 98 deg)",
+        "predicate": "supports",
+        "object": "dual-protection moisture-repulsion and Pb2+ trap neutralization model",
+        "polarity": "positive",
+        "conditions_and_scope": "Mechanistic synthesis in Discussion for F-PEAI-treated FAPbI3 films",
+        "quantitative_values": [
+          {"metric": "water contact angle", "value": "98", "unit": "deg", "comparator_or_baseline": "54 deg"}
+        ]
+      },
+      "evidence": {
+        "doc_id": "doc01",
+        "section_id": "sec_06_4_discussion",
+        "section_title": "4. Discussion",
+        "page": null,
+        "paragraph_id": "doc01_p012",
+        "sentence_ids": ["doc01_p012_s01"],
+        "figure_id": null,
+        "table_id": null,
+        "equation_id": null,
+        "evidence_span": "Combined spectroscopy and water-contact-angle elevation (from 54 deg to 98 deg) support the dual-protection model in which hydrophobic aryl-fluorine tails repel moisture while ammonium groups neutralize Pb2+ traps.",
+        "evidence_type": "indirect_inference",
+        "confidence": "medium",
+        "confidence_rationale": "Indirect mechanistic synthesis combining contact-angle and spectroscopic measurements in Discussion."
+      },
+      "provenance": {
+        "doc_id": "doc01",
+        "title": "Dual-Site Surface Fluorination Stabilizes Formamidinium Perovskite Solar Cells Under Damp Heat",
+        "authors": ["Lin Mei", "Carlos Alvarez", "Hana Sato"],
+        "year": 2025,
+        "identifier": "doi:10.5555/synth.perovskite.2025.0042",
+        "venue": "Journal of Synthetic Energy Materials (Illustrative)",
+        "version": "v1.0-synthetic",
+        "source_locator": "example_source.md",
+        "license": "CC-BY-4.0"
+      },
+      "tags": ["indirect_inference"]
+    },
+    {
+      "assertion_id": "A019",
+      "assertion": {
+        "assertion_text": "Steric repulsion between ortho-fluorine substituents is hypothesized to inhibit halide vacancy diffusion across grain boundaries during multi-year outdoor operation.",
+        "subject": "steric repulsion between ortho-fluorine substituents",
+        "predicate": "inhibits",
+        "object": "halide vacancy diffusion across grain boundaries",
+        "polarity": "uncertain",
+        "conditions_and_scope": "Proposed untested mechanism for multi-year outdoor operation",
+        "quantitative_values": [],
+        "negation_or_caveat": "Explicitly marked by authors as an untested hypothesis requiring direct experimental validation."
+      },
+      "evidence": {
+        "doc_id": "doc01",
+        "section_id": "sec_06_4_discussion",
+        "section_title": "4. Discussion",
+        "page": null,
+        "paragraph_id": "doc01_p012",
+        "sentence_ids": ["doc01_p012_s02"],
+        "figure_id": null,
+        "table_id": null,
+        "equation_id": null,
+        "evidence_span": "We hypothesize that steric repulsion between ortho-fluorine substituents could suppress halide vacancy diffusion across grain boundaries over multi-year outdoor operation, although this mechanism remains to be tested directly.",
+        "evidence_type": "author_hypothesis",
+        "confidence": "low",
+        "confidence_rationale": "Explicitly framed as an untested author hypothesis ('we hypothesize', 'remains to be tested directly')."
+      },
+      "provenance": {
+        "doc_id": "doc01",
+        "title": "Dual-Site Surface Fluorination Stabilizes Formamidinium Perovskite Solar Cells Under Damp Heat",
+        "authors": ["Lin Mei", "Carlos Alvarez", "Hana Sato"],
+        "year": 2025,
+        "identifier": "doi:10.5555/synth.perovskite.2025.0042",
+        "venue": "Journal of Synthetic Energy Materials (Illustrative)",
+        "version": "v1.0-synthetic",
+        "source_locator": "example_source.md",
+        "license": "CC-BY-4.0"
+      },
+      "tags": ["author_hypothesis"]
+    },
+    {
+      "assertion_id": "A020",
+      "assertion": {
+        "assertion_text": "F-PEAI treatment underperforms conventional octylammonium iodide by 1.3% absolute efficiency on mesoporous n-i-p TiO2 scaffolds.",
+        "subject": "F-PEAI treatment on mesoporous n-i-p TiO2 scaffolds",
+        "predicate": "underperforms",
+        "object": "conventional octylammonium iodide treatment",
+        "polarity": "negative",
+        "conditions_and_scope": "Preliminary trials on mesoporous n-i-p TiO2 scaffolds (n = 10 cells)",
+        "quantitative_values": [
+          {
+            "metric": "power conversion efficiency",
+            "value": "22.1%",
+            "comparator_or_baseline": "23.4% octylammonium iodide (-1.3% absolute)",
+            "sample_size": "n = 10 cells"
+          }
+        ],
+        "negation_or_caveat": "Small preliminary sample (n = 10); reverses the positive advantage observed in inverted p-i-n architecture."
+      },
+      "evidence": {
+        "doc_id": "doc01",
+        "section_id": "sec_06_4_discussion",
+        "section_title": "4. Discussion",
+        "page": null,
+        "paragraph_id": "doc01_p013",
+        "sentence_ids": ["doc01_p013_s01"],
+        "figure_id": null,
+        "table_id": null,
+        "equation_id": null,
+        "evidence_span": "In contrast to the inverted p-i-n architecture, preliminary trials on mesoporous n-i-p TiO2 scaffolds showed that F-PEAI treatment underperformed conventional octylammonium iodide by 1.3% absolute efficiency (22.1% vs 23.4%, n = 10 cells).",
+        "evidence_type": "conflicting_evidence",
+        "confidence": "medium",
+        "confidence_rationale": "Direct preliminary subgroup trial (n = 10) demonstrating architecture-dependent performance reversal."
+      },
+      "provenance": {
+        "doc_id": "doc01",
+        "title": "Dual-Site Surface Fluorination Stabilizes Formamidinium Perovskite Solar Cells Under Damp Heat",
+        "authors": ["Lin Mei", "Carlos Alvarez", "Hana Sato"],
+        "year": 2025,
+        "identifier": "doi:10.5555/synth.perovskite.2025.0042",
+        "venue": "Journal of Synthetic Energy Materials (Illustrative)",
+        "version": "v1.0-synthetic",
+        "source_locator": "example_source.md",
+        "license": "CC-BY-4.0"
+      },
+      "tags": ["subgroup_reversal", "scope_boundary"]
+    }
+  ],
+  "uncertainty": [
+    {
+      "scope": "A010",
+      "category": "cross_figure_visual_dependency",
+      "description": "Figure 3c cross-sectional SEM smoother grain-boundary claim lacks quantified surface roughness metrics in text.",
+      "handling": "Tagged evidence_type='visual_figure_only' with confidence='low'; no roughness numbers fabricated.",
+      "source_locator": "example_source.md#doc01_p009"
+    },
+    {
+      "scope": "A013",
+      "category": "conflicting_findings",
+      "description": "Present 85 C / 85% RH damp-heat stability results contradict Lee et al. (2021) [3].",
+      "handling": "Preserved as explicit 'contradicts' Nanopublication without resolving external literature discrepancy.",
+      "source_locator": "example_source.md#doc01_p011"
+    },
+    {
+      "scope": "A019",
+      "category": "untested_author_hypothesis",
+      "description": "Ortho-fluorine steric suppression of halide vacancy diffusion is explicitly untested.",
+      "handling": "Tagged evidence_type='author_hypothesis', polarity='uncertain', confidence='low'.",
+      "source_locator": "example_source.md#doc01_p012"
+    },
+    {
+      "scope": "A020",
+      "category": "subgroup_architecture_conflict",
+      "description": "F-PEAI advantage in inverted p-i-n cells reverses to -1.3% in preliminary mesoporous n-i-p trials (n = 10).",
+      "handling": "Preserved as separate scoped Nanopublication rather than collapsing across architectures.",
+      "source_locator": "example_source.md#doc01_p013"
+    }
+  ],
+  "change_records": [
+    {
+      "timestamp": "2026-01-01T00:00:00Z",
+      "action": "compound_split",
+      "target": "A001,A002",
+      "reason": "Decomposed compound Results sentence (doc01_p005) reporting both PCE increase and dark current reduction into two atomic assertions.",
+      "details": "Preserved shared Table 1 provenance."
+    },
+    {
+      "timestamp": "2026-01-01T00:00:00Z",
+      "action": "deduplicate_merge",
+      "target": "A001,A003",
+      "reason": "Merged repeated Abstract PCE and T80 claims into higher-specificity Results anchors (doc01_p005, doc01_p006).",
+      "details": "Recorded ABSTRACT_PCE_DUPLICATE and ABSTRACT_T80_DUPLICATE in merge_history."
+    }
+  ]
+}

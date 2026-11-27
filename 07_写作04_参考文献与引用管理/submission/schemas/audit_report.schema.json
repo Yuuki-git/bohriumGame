@@ -1,0 +1,53 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "7-Axis Citation Audit Report",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "generated_at",
+    "audited_manuscript",
+    "target_style",
+    "notation_mode",
+    "overall_status",
+    "score_summary",
+    "checks",
+    "errors",
+    "warnings",
+    "manual_confirmation_items"
+  ],
+  "properties": {
+    "schema_version": { "type": "string" },
+    "generated_at": { "type": "string" },
+    "audited_manuscript": { "type": "string" },
+    "target_style": { "type": "string" },
+    "notation_mode": { "type": "string" },
+    "strict_mode": { "type": "boolean" },
+    "overall_status": { "type": "string", "enum": ["PASS", "PASS_WITH_WARNINGS", "FAIL"] },
+    "score_summary": {
+      "type": "object",
+      "required": ["axes_passed", "axes_total", "error_count", "warning_count", "manual_confirmation_items_count"],
+      "properties": {
+        "axes_passed": { "type": "integer", "minimum": 0, "maximum": 7 },
+        "axes_total": { "type": "integer", "const": 7 },
+        "error_count": { "type": "integer", "minimum": 0 },
+        "warning_count": { "type": "integer", "minimum": 0 },
+        "manual_confirmation_items_count": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "checks": {
+      "type": "object",
+      "required": [
+        "bidirectional_sync",
+        "placement_and_notation",
+        "deduplication_integrity",
+        "style_conformance",
+        "metadata_and_anti_fabrication",
+        "claim_alignment_ledger",
+        "manuscript_body_integrity"
+      ]
+    },
+    "errors": { "type": "array", "items": { "type": "object" } },
+    "warnings": { "type": "array", "items": { "type": "object" } },
+    "manual_confirmation_items": { "type": "array", "items": { "type": "object" } }
+  }
+}

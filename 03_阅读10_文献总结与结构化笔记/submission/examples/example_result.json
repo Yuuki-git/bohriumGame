@@ -1,0 +1,63 @@
+{
+  "_notice": "[ILLUSTRATIVE EXAMPLE ONLY — NOT A FORMAL CASE OUTPUT]",
+  "case_id": "illustrative-example-001",
+  "status": "completed",
+  "summary": "Halide-Stabilized Solid-State Electrolyte Membranes for Room-Temperature Lithium Metal Batteries | Bromide-substituted Li6PS5Cl0.8Br0.2 doubles room-temperature ionic conductivity (4.6 vs 2.1 mS cm-1) and sustains 400 cycles (91.5% retention) strictly under dry Ar and 50 MPa stack pressure, with moisture (>15% RH) and low stack pressure (5 MPa) as primary failure boundaries.",
+  "structured_notes_path": "/app/output/structured_notes.md",
+  "structured_notes_json_path": "/app/output/structured_notes.json",
+  "knowledge_items_jsonl_path": "/app/output/knowledge_items.jsonl",
+  "paper_card_csv_path": "/app/output/paper_card_row.csv",
+  "evidence_anchors": [
+    {
+      "owner": "paper_card.key_quantitative_findings",
+      "doc_id": "d1",
+      "section_id": "sec_05",
+      "page": 1,
+      "paragraph_id": "p1_b013",
+      "evidence_quote": "At 25 °C under dry Ar and 50 MPa stack pressure, Li6PS5Cl0.8Br0.2 achieved 4.6 +/- 0.2 mS cm-1"
+    }
+  ],
+  "sources": [
+    {
+      "doc_id": "d1",
+      "filename": "example_paper.md",
+      "backend": "utf8_text_parser",
+      "page_count": 1,
+      "extraction_status": "ok"
+    }
+  ],
+  "uncertainty": [
+    {
+      "category": "not_reported",
+      "field": "paper_card.code_and_data_availability",
+      "description": "Checked all sections (sec_00..sec_07); no code repository or raw dataset link is provided."
+    },
+    {
+      "category": "not_reported",
+      "field": "paper_card.doi_or_identifier",
+      "description": "No DOI printed in the illustrative synthetic manuscript."
+    }
+  ],
+  "preserved_contract_fields": [
+    "case_id",
+    "status",
+    "summary",
+    "structured_notes_path",
+    "evidence_anchors",
+    "sources",
+    "uncertainty",
+    "change_records"
+  ],
+  "change_records": [
+    {
+      "timestamp": "2026-01-01T00:00:00Z",
+      "stage": "bootstrap",
+      "action": "Discovered 1 source document and initialized early honest partial checkpoint."
+    },
+    {
+      "timestamp": "2026-01-01T00:01:00Z",
+      "stage": "export",
+      "action": "Exported verified structured notes (illustrative example)."
+    }
+  ]
+}

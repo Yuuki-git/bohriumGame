@@ -1,0 +1,70 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "result_contract.schema.json",
+  "title": "Harbor Output Result Contract",
+  "description": "Contract-preserving result.json schema retaining case_id, original output_contract fields, deliverables, fact provenance, uncertainties, conflicts, and change records.",
+  "type": "object",
+  "required": [
+    "case_id",
+    "status",
+    "output_contract",
+    "summary",
+    "deliverables",
+    "sources_and_provenance",
+    "uncertainties_and_gaps",
+    "conflicts",
+    "change_records",
+    "audit_summary"
+  ],
+  "properties": {
+    "case_id": { "type": "string" },
+    "status": {
+      "type": "string",
+      "enum": ["completed", "completed_with_author_confirmations", "partial", "failed"]
+    },
+    "output_contract": { "type": "object" },
+    "summary": { "type": "string" },
+    "deliverables": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["role", "path", "format"],
+        "properties": {
+          "role": { "type": "string" },
+          "path": { "type": "string" },
+          "format": { "type": "string" },
+          "preview_paths": {
+            "type": "array",
+            "items": { "type": "string" }
+          }
+        }
+      }
+    },
+    "sources_and_provenance": {
+      "type": "object",
+      "required": ["input_files_read", "total_extracted_facts", "ledger_path"],
+      "properties": {
+        "input_files_read": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "total_extracted_facts": { "type": "integer", "minimum": 0 },
+        "ledger_path": { "type": "string" }
+      }
+    },
+    "uncertainties_and_gaps": {
+      "type": "array",
+      "items": { "type": "object" }
+    },
+    "conflicts": {
+      "type": "array",
+      "items": { "type": "object" }
+    },
+    "change_records": {
+      "type": "array",
+      "items": { "type": "object" }
+    },
+    "audit_summary": { "type": "object" }
+  },
+  "additionalProperties": true
+}

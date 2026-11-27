@@ -1,0 +1,59 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ResultContract",
+  "description": "Harbor /app/output/result.json contract preserving case_id, all original output_contract fields, honest status, sources, change records, audit metrics, and uncertainty disclosures.",
+  "type": "object",
+  "required": [
+    "case_id",
+    "status",
+    "skill_name",
+    "target_genre",
+    "sources",
+    "deliverables",
+    "summary_metrics",
+    "change_records",
+    "uncertainty",
+    "author_confirmation_items"
+  ],
+  "properties": {
+    "case_id": { "type": "string" },
+    "status": { "type": "string", "enum": ["partial", "completed", "failed"] },
+    "skill_name": { "type": "string" },
+    "target_genre": { "type": "string" },
+    "sources": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["path", "role"],
+        "properties": {
+          "path": { "type": "string" },
+          "role": { "type": "string" },
+          "format": { "type": "string" },
+          "encoding": { "type": "string" }
+        }
+      }
+    },
+    "deliverables": {
+      "type": "object",
+      "properties": {
+        "polished_manuscript": { "type": ["string", "null"] },
+        "polished_manuscript_markdown": { "type": ["string", "null"] },
+        "sentence_change_log_md": { "type": ["string", "null"] },
+        "sentence_change_log_json": { "type": ["string", "null"] },
+        "terminology_registry_md": { "type": ["string", "null"] },
+        "terminology_registry_json": { "type": ["string", "null"] },
+        "author_confirmation_checklist_md": { "type": ["string", "null"] },
+        "audit_report_md": { "type": ["string", "null"] },
+        "audit_report_json": { "type": ["string", "null"] },
+        "preview_artifacts": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "summary_metrics": { "type": "object" },
+    "terminology_summary": { "type": "object" },
+    "audit_summary": { "type": "object" },
+    "change_records": { "type": "array", "items": { "type": "object" } },
+    "uncertainty": { "type": "array", "items": { "type": "object" } },
+    "author_confirmation_items": { "type": "array", "items": { "type": "object" } }
+  },
+  "additionalProperties": true
+}

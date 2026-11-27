@@ -1,0 +1,41 @@
+{
+  "_notice": "[ILLUSTRATIVE EXAMPLE ONLY — NOT A FORMAL CASE OUTPUT]",
+  "schema_version": "1.0",
+  "translation_direction": "en->zh",
+  "locked": true,
+  "entries": [
+    {
+      "term_id": "T001",
+      "source_term": "photocatalytic hydrogen evolution",
+      "aliases": ["PHE"],
+      "target_term": "光催化析氢",
+      "priority": "mandatory",
+      "locked": true,
+      "do_not_translate": false,
+      "section_buckets": ["abstract", "caption", "conclusion", "table", "title"],
+      "notes": "Case-provided mandatory translation enforced across all sections."
+    },
+    {
+      "term_id": "T002",
+      "source_term": "graphitic carbon nitride",
+      "aliases": ["g-C3N4"],
+      "target_term": "石墨相氮化碳",
+      "priority": "high",
+      "locked": true,
+      "do_not_translate": false,
+      "section_buckets": ["abstract", "body", "conclusion", "table", "title"],
+      "notes": "Keep chemical formula g-C3N4 verbatim alongside locked Chinese name."
+    },
+    {
+      "term_id": "T003",
+      "source_term": "charge-carrier recombination",
+      "aliases": [],
+      "target_term": "载流子复合",
+      "priority": "high",
+      "locked": true,
+      "do_not_translate": false,
+      "section_buckets": ["body"],
+      "notes": "Standard photochemistry terminology."
+    }
+  ]
+}

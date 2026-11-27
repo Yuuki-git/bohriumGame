@@ -1,0 +1,85 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://w3id.org/np/schema/audit_report.schema.json",
+  "title": "Deterministic Nanopublication Audit Report Schema",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "case_id",
+    "audited_at",
+    "passed",
+    "strict_mode",
+    "summary",
+    "dimension_scores",
+    "findings"
+  ],
+  "properties": {
+    "schema_version": { "type": "string" },
+    "case_id": { "type": "string" },
+    "audited_at": { "type": "string" },
+    "passed": { "type": "boolean" },
+    "strict_mode": { "type": "boolean" },
+    "summary": {
+      "type": "object",
+      "required": [
+        "total_nanopubs",
+        "error_count",
+        "warning_count",
+        "info_count",
+        "grounded_ratio",
+        "atomic_ratio",
+        "vocabulary_compliance_ratio",
+        "provenance_complete_ratio"
+      ],
+      "properties": {
+        "total_nanopubs": { "type": "integer", "minimum": 0 },
+        "error_count": { "type": "integer", "minimum": 0 },
+        "warning_count": { "type": "integer", "minimum": 0 },
+        "info_count": { "type": "integer", "minimum": 0 },
+        "grounded_ratio": { "type": "number", "minimum": 0, "maximum": 1 },
+        "atomic_ratio": { "type": "number", "minimum": 0, "maximum": 1 },
+        "vocabulary_compliance_ratio": { "type": "number", "minimum": 0, "maximum": 1 },
+        "provenance_complete_ratio": { "type": "number", "minimum": 0, "maximum": 1 }
+      }
+    },
+    "dimension_scores": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "required": ["errors", "warnings", "status"],
+        "properties": {
+          "errors": { "type": "integer" },
+          "warnings": { "type": "integer" },
+          "status": { "type": "string", "enum": ["pass", "warn", "fail"] }
+        }
+      }
+    },
+    "duplicate_groups": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["match_type", "assertion_ids", "reason"],
+        "properties": {
+          "match_type": { "type": "string", "enum": ["exact", "near_duplicate"] },
+          "assertion_ids": { "type": "array", "items": { "type": "string" } },
+          "reason": { "type": "string" }
+        }
+      }
+    },
+    "findings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["dimension", "code", "severity", "assertion_id", "message", "remediation"],
+        "properties": {
+          "dimension": { "type": "string" },
+          "code": { "type": "string" },
+          "severity": { "type": "string", "enum": ["ERROR", "WARNING", "INFO"] },
+          "assertion_id": { "type": "string" },
+          "message": { "type": "string" },
+          "remediation": { "type": "string" }
+        }
+      }
+    }
+  }
+}
