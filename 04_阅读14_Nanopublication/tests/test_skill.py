@@ -832,9 +832,10 @@ def test_bundled_20_examples() -> None:
         assert rep["summary"]["warning_count"] == 0
 
     trig_errs = export_nanopubs.validate_trig_syntax(
-        (ex_dir / "example_nanopubs.trig").read_text(encoding="utf-8"), expected_nanopub_count=20
+        (ex_dir / "example_nanopubs_trig.txt").read_text(encoding="utf-8"), expected_nanopub_count=20
     )
-    assert not trig_errs, f"Bundled example_nanopubs.trig invalid: {trig_errs}"
+    assert not trig_errs, f"Bundled example_nanopubs_trig.txt invalid: {trig_errs}"
+    json.loads((ex_dir / "example_nanopubs_jsonld.json").read_text(encoding="utf-8"))
     print("  [PASS] All 20 bundled synthetic examples pass strict audit (0 errors, 0 warnings) & TriG validation!")
 
 
@@ -888,9 +889,11 @@ def test_harbor_compliance() -> Dict[str, Any]:
     # Validate GITHUB_URL.txt presence
     assert (SUBMISSION_DIR / "GITHUB_URL.txt").is_file(), "Missing GITHUB_URL.txt!"
 
-    # Validate all JSON files parse cleanly
+    # Validate all files use Harbor-supported extensions & JSON files parse cleanly
+    allowed_exts = {".md", ".py", ".json", ".txt", ".yaml", ".yml", ".csv"}
     for fp in files:
-        if fp.suffix in (".json", ".jsonld"):
+        assert fp.suffix.lower() in allowed_exts, f"Unsupported Skill resource extension: {fp}"
+        if fp.suffix == ".json":
             json.loads(fp.read_text(encoding="utf-8"))
 
     metrics = {
