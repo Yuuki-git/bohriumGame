@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """Stage 1: Case bootstrap, input discovery, and initial Harbor contract checkpoint.
 
-Inspects /input/case.json, task.md, and source files, detects translation direction,
-scope constraints, and user-provided glossaries, probes available PDF/OCR backends,
-initializes /app/work/, and writes an early honest partial /app/output/result.json
-preserving all original output_contract fields and case_id.
+Inspects /input/case.json, task.md, and source files (PDF, JATS XML, material.json,
+DOCX, Markdown, HTML, LaTeX, TXT, or inline passages inside case.json), detects
+translation direction, scope constraints, custom output filenames, and user-provided
+glossaries, probes available PDF/OCR backends, initializes /app/work/, and writes an
+early honest partial /app/output/result.json preserving all original output_contract
+fields and case_id.
 """
 
 from __future__ import annotations
@@ -22,6 +24,7 @@ if str(SCRIPT_DIR) not in sys.path:
 
 from common import (
     ensure_dir,
+    extract_custom_output_requests,
     preserve_output_contract,
     probe_environment,
     read_json,
@@ -31,17 +34,55 @@ from common import (
     write_json,
 )
 
-SOURCE_EXTENSIONS = {".pdf", ".md", ".markdown", ".txt", ".html", ".htm", ".docx", ".tex"}
+SOURCE_EXTENSIONS = {".pdf", ".xml", ".nxml", ".md", ".markdown", ".txt", ".html", ".htm", ".docx", ".tex"}
 GLOSSARY_EXTENSIONS = {".json", ".csv", ".tsv", ".md", ".txt", ".yaml", ".yml"}
 GLOSSARY_NAME_HINTS = ("glossary", "terminology", "terms", "vocab", "dict", "术语", "词表")
+SKIP_JSON_NAMES = {
+    "case.json", "manifest.json", "result.json", "schema.json",
+    "config.json", "metadata.json", "audit_report.json", "chunk_plan.json",
+}
+MATERIAL_JSON_KEYS = {
+    "title", "abstract", "sections", "paragraphs", "text", "content", "body",
+    "full_text", "markdown", "pages", "blocks", "units", "chunks", "segments",
+    "documents", "materials", "articles", "papers", "passages", "excerpts",
+}
+
+
+def _looks_like_material_json(path: Path) -> bool:
+    """Return True if a .json file holds structured article/material text rather than metadata."""
+    lname = path.name.lower()
+    if lname in SKIP_JSON_NAMES:
+        return False
+    if any(h in lname for h in GLOSSARY_NAME_HINTS):
+        return False
+    try:
+        data = read_json(path)
+    except Exception:
+        return False
+    if isinstance(data, dict):
+        keys_low = {str(k).lower() for k in data.keys()}
+        if keys_low & MATERIAL_JSON_KEYS:
+            # Verify there is substantive text content
+            serialized = json.dumps(data, ensure_ascii=False)
+            return len(serialized) >= 40
+    elif isinstance(data, list) and data:
+        first = data[0]
+        if isinstance(first, str) and len(first.strip()) >= 15:
+            return True
+        if isinstance(first, dict):
+            fk = {str(k).lower() for k in first.keys()}
+            if fk & {"text", "content", "paragraph", "source_text", "body", "abstract", "paragraphs", "sections"}:
+                return True
+    return False
 
 
 def _extract_paths_from_case_obj(obj: Any, base_dir: Path) -> List[Path]:
     """Recursively look for file path strings in case.json."""
     found: List[Path] = []
+    allowed_exts = SOURCE_EXTENSIONS | GLOSSARY_EXTENSIONS | {".json"}
     if isinstance(obj, str):
         s = obj.strip()
-        if any(s.lower().endswith(ext) for ext in SOURCE_EXTENSIONS | GLOSSARY_EXTENSIONS | {".json"}):
+        if len(s) <= 300 and "\n" not in s and any(s.lower().endswith(ext) for ext in allowed_exts):
             p = Path(s)
             candidates = [p] if p.is_absolute() else [base_dir / p, base_dir / p.name]
             for c in candidates:
@@ -53,10 +94,59 @@ def _extract_paths_from_case_obj(obj: Any, base_dir: Path) -> List[Path]:
             found.extend(_extract_paths_from_case_obj(item, base_dir))
     elif isinstance(obj, dict):
         for k, v in obj.items():
-            if k in ("output_contract", "expected_output", "schema"):
+            if k in ("output_contract", "expected_output", "schema", "output_files", "expected_files", "deliverable_files"):
                 continue
             found.extend(_extract_paths_from_case_obj(v, base_dir))
     return found
+
+
+def _extract_inline_case_source(case_data: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """Extract substantive inline literature text/paragraphs embedded directly inside case.json."""
+    if not isinstance(case_data, dict):
+        return None
+
+    inline_doc: Dict[str, Any] = {}
+    has_substantive = False
+
+    # Direct nested article/document dict
+    for key in ("document", "article", "paper", "material", "primary_material"):
+        val = case_data.get(key)
+        if isinstance(val, dict):
+            if any(k in val for k in ("title", "abstract", "sections", "paragraphs", "text", "content", "body", "pages", "blocks")):
+                return val
+        elif isinstance(val, str) and len(val.strip()) >= 60 and not val.strip().endswith((".pdf", ".md", ".json", ".xml", ".docx", ".txt")):
+            inline_doc["text"] = val.strip()
+            has_substantive = True
+
+    if isinstance(case_data.get("title"), str) and case_data["title"].strip():
+        inline_doc["title"] = case_data["title"].strip()
+
+    if isinstance(case_data.get("abstract"), str) and len(case_data["abstract"].strip()) >= 30:
+        inline_doc["abstract"] = case_data["abstract"].strip()
+        has_substantive = True
+
+    for list_key in ("sections", "paragraphs", "blocks", "passages", "excerpts", "pages", "units"):
+        val = case_data.get(list_key)
+        if isinstance(val, list) and val:
+            # Ensure elements are actual text or structured dicts (not just filenames)
+            if isinstance(val[0], dict) or (isinstance(val[0], str) and len(val[0].strip()) >= 25):
+                inline_doc[list_key] = val
+                has_substantive = True
+
+    if isinstance(case_data.get("materials"), list) and case_data["materials"]:
+        mat_dicts = [m for m in case_data["materials"] if isinstance(m, dict) and any(k in m for k in ("text", "content", "paragraphs", "sections", "abstract", "body"))]
+        if mat_dicts:
+            inline_doc["materials"] = mat_dicts
+            has_substantive = True
+
+    for txt_key in ("source_text", "passage", "input_text", "content", "body", "full_text", "text"):
+        val = case_data.get(txt_key)
+        if isinstance(val, str) and len(val.strip()) >= 40:
+            inline_doc["text"] = val.strip()
+            has_substantive = True
+            break
+
+    return inline_doc if has_substantive else None
 
 
 def discover_inputs(
@@ -65,22 +155,18 @@ def discover_inputs(
     explicit_sources: Optional[List[str]] = None,
     explicit_glossaries: Optional[List[str]] = None,
 ) -> Tuple[List[Path], List[Path]]:
-    """Discover source literature files and optional glossary files."""
-    sources: List[Path] = []
+    """Discover source literature files and optional glossary files in priority order."""
+    explicit_list: List[Path] = []
+    case_ref_list: List[Path] = []
+    scanned_list: List[Path] = []
     glossaries: List[Path] = []
     seen: set[Path] = set()
 
-    def _add_source(p: Path) -> None:
+    def _add(target: List[Path], p: Path) -> None:
         rp = p.resolve()
         if rp not in seen and rp.is_file():
             seen.add(rp)
-            sources.append(rp)
-
-    def _add_glossary(p: Path) -> None:
-        rp = p.resolve()
-        if rp not in seen and rp.is_file():
-            seen.add(rp)
-            glossaries.append(rp)
+            target.append(rp)
 
     if explicit_sources:
         for s in explicit_sources:
@@ -88,7 +174,7 @@ def discover_inputs(
             if not p.is_file():
                 p = input_dir / s
             if p.is_file():
-                _add_source(p)
+                _add(explicit_list, p)
 
     if explicit_glossaries:
         for g in explicit_glossaries:
@@ -96,17 +182,19 @@ def discover_inputs(
             if not p.is_file():
                 p = input_dir / g
             if p.is_file():
-                _add_glossary(p)
+                _add(glossaries, p)
 
-    # Check paths mentioned in case.json
+    # Check paths mentioned in case.json (preserve declared priority)
     for p in _extract_paths_from_case_obj(case_data, input_dir):
         lname = p.name.lower()
         if lname in ("case.json", "task.md", "task.txt"):
             continue
         if any(h in lname for h in GLOSSARY_NAME_HINTS):
-            _add_glossary(p)
-        elif p.suffix.lower() in SOURCE_EXTENSIONS or p.suffix.lower() == ".json":
-            _add_source(p)
+            _add(glossaries, p)
+        elif p.suffix.lower() in SOURCE_EXTENSIONS:
+            _add(case_ref_list, p)
+        elif p.suffix.lower() == ".json" and _looks_like_material_json(p):
+            _add(case_ref_list, p)
 
     # Scan input_dir up to depth 3
     if input_dir.is_dir():
@@ -125,15 +213,26 @@ def discover_inputs(
             if lname in ("case.json", "task.md", "task.txt", "readme.md"):
                 continue
             if any(h in lname for h in GLOSSARY_NAME_HINTS) and p.suffix.lower() in GLOSSARY_EXTENSIONS:
-                _add_glossary(p)
+                _add(glossaries, p)
             elif p.suffix.lower() in SOURCE_EXTENSIONS:
-                _add_source(p)
+                _add(scanned_list, p)
+            elif p.suffix.lower() == ".json" and _looks_like_material_json(p):
+                _add(scanned_list, p)
 
-    # Prioritize PDF > DOCX > MD > HTML > TEX > TXT > JSON if multiple discovered automatically
-    if not explicit_sources and len(sources) > 1:
-        order = {".pdf": 0, ".docx": 1, ".md": 2, ".markdown": 2, ".html": 3, ".htm": 3, ".tex": 4, ".txt": 5, ".json": 6}
-        sources.sort(key=lambda p: (order.get(p.suffix.lower(), 9), p.name.lower()))
+    # Sort only auto-scanned extras by format richness; preserve explicit & case.json priority!
+    if len(scanned_list) > 1:
+        order = {
+            ".pdf": 0, ".xml": 1, ".nxml": 1, ".docx": 2,
+            ".md": 3, ".markdown": 3, ".html": 4, ".htm": 4,
+            ".tex": 5, ".json": 6, ".txt": 7,
+        }
+        scanned_list.sort(key=lambda p: (
+            order.get(p.suffix.lower(), 9),
+            0 if "primary" in p.name.lower() or "material" in p.name.lower() else 1,
+            p.name.lower(),
+        ))
 
+    sources = explicit_list + case_ref_list + scanned_list
     return sources, glossaries
 
 
@@ -146,7 +245,6 @@ def detect_target_language(
     if override and override.lower() != "auto":
         return override.lower(), f"cli_override:{override}"
 
-    # Check explicit fields in case.json
     for key in ("target_language", "target_lang", "lang", "translation_target"):
         val = case_data.get(key)
         if isinstance(val, str) and val.strip():
@@ -185,7 +283,6 @@ def detect_scope_constraints(case_data: Dict[str, Any], task_text: str) -> Dict[
         "notes": [],
     }
 
-    # Explicit case.json keys
     if isinstance(case_data.get("pages"), (list, str)):
         scope["pages"] = case_data["pages"]
         scope["mode"] = "range"
@@ -198,7 +295,6 @@ def detect_scope_constraints(case_data: Dict[str, Any], task_text: str) -> Dict[
         if any(scope.get(k) for k in ("pages", "sections", "paragraph_range")):
             scope["mode"] = "range"
 
-    # Light regex hints from task.md (kept advisory unless explicit)
     m_pages = re.search(r"(?:pages?|第)\s*(\d+)\s*[-–—~至到]\s*(\d+)\s*(?:页)?", task_text, re.I)
     if m_pages and not scope["pages"]:
         scope["notes"].append(f"detected_page_hint:{m_pages.group(1)}-{m_pages.group(2)}")
@@ -214,7 +310,6 @@ def extract_inline_glossary_from_case(case_data: Dict[str, Any], task_text: str)
     """Extract any glossary terms embedded directly inside case.json or task.md."""
     entries: List[Dict[str, Any]] = []
 
-    # 1. From case.json fields
     for key in ("glossary", "terminology", "terms", "locked_terms"):
         raw = case_data.get(key)
         if isinstance(raw, dict):
@@ -243,7 +338,6 @@ def extract_inline_glossary_from_case(case_data: Dict[str, Any], task_text: str)
                             "origin": f"case_json:{key}",
                         })
 
-    # 2. Markdown table in task.md under a glossary/术语 heading
     sec_match = re.search(r"(?:^|\n)#+\s*.*(?:glossary|terminology|术语表|指定译名).*\n([\s\S]*?)(?=\n#+\s|\Z)", task_text, re.I)
     if sec_match:
         block = sec_match.group(1)
@@ -307,20 +401,34 @@ def bootstrap_case(
     sources, glossaries = discover_inputs(
         input_dir, case_data, explicit_sources=explicit_sources, explicit_glossaries=explicit_glossaries
     )
+
+    inline_materialized: Optional[Path] = None
+    if not sources:
+        inline_doc = _extract_inline_case_source(case_data)
+        if inline_doc:
+            inline_materialized = work_dir / "extracted" / "inline_case_source.json"
+            write_json(inline_materialized, inline_doc)
+            sources = [inline_materialized.resolve()]
+
     target_lang, target_lang_reason = detect_target_language(case_data, task_text, override=target_lang_override)
     scope = detect_scope_constraints(case_data, task_text)
     inline_glossary = extract_inline_glossary_from_case(case_data, task_text)
+    requested_output_files = extract_custom_output_requests(case_data, task_text)
     env = probe_environment()
 
     source_records: List[Dict[str, Any]] = []
     for p in sources:
-        source_records.append({
+        rec: Dict[str, Any] = {
             "path": str(p),
             "name": p.name,
             "suffix": p.suffix.lower(),
             "size_bytes": p.stat().st_size,
             "sha256": sha256_file(p),
-        })
+        }
+        if inline_materialized and p.resolve() == inline_materialized.resolve():
+            rec["origin"] = "inline_case_json"
+            rec["source_case_json"] = str(case_path) if case_path.is_file() else None
+        source_records.append(rec)
 
     glossary_records: List[Dict[str, Any]] = []
     for p in glossaries:
@@ -334,14 +442,14 @@ def bootstrap_case(
 
     warnings: List[str] = []
     if not source_records:
-        warnings.append("No source literature files discovered in input_dir; specify --source explicitly or inspect /input.")
+        warnings.append("No source literature files or inline passages discovered in input_dir; specify --source explicitly or inspect /input.")
     if any(r["suffix"] == ".pdf" for r in source_records) and not env["pdf_backends"]:
         warnings.append("PDF input detected but no PDF extraction backend is installed.")
 
     case_id = str(case_data.get("case_id") or input_dir.name or "unknown_case")
 
     manifest: Dict[str, Any] = {
-        "schema_version": "1.0",
+        "schema_version": "2.0",
         "created_at": utc_now_iso(),
         "case_id": case_id,
         "input_dir": str(input_dir),
@@ -356,6 +464,7 @@ def bootstrap_case(
         "sources": source_records,
         "glossary_files": glossary_records,
         "inline_glossary": inline_glossary,
+        "requested_output_files": requested_output_files,
         "output_contract_keys": list(case_data["output_contract"].keys()) if isinstance(case_data.get("output_contract"), dict) else [],
         "environment": env,
         "warnings": warnings,
@@ -371,7 +480,7 @@ def bootstrap_case(
         "case_id": case_id,
         "status": "blocked" if not source_records else "partial",
         "status_reason": (
-            "No source literature files found in input directory."
+            "No source literature files or inline passages found in input directory."
             if not source_records
             else "Case bootstrapped; extraction, glossary locking, translation, and audit pending."
         ),
@@ -414,6 +523,7 @@ def main() -> int:
         "sources_found": [s["name"] for s in manifest["sources"]],
         "glossary_files": [g["name"] for g in manifest["glossary_files"]],
         "inline_glossary_count": len(manifest["inline_glossary"]),
+        "requested_output_files": manifest["requested_output_files"],
         "target_lang": manifest["target_lang"],
         "pdf_backends": manifest["environment"]["pdf_backends"],
         "ocr_available": manifest["environment"]["ocr_available"],

@@ -44,7 +44,7 @@ _EN_ABBREV = (
 _SIMPLE_UNITS = (
     r"mmol|μmol|umol|nmol|pmol|mol|"
     r"kJ|MJ|mJ|J|eV|keV|MeV|GeV|meV|"
-    r"nm|μm|um|mm|cm|dm|km|Å|pm|fm|"
+    r"nm|μm|um|mm|cm|dm|km|Å|pm|fm|m\^?[23]|m[²³]|"
     r"mL|μL|uL|nL|dL|L|"
     r"kg|mg|μg|ug|ng|pg|g|"
     r"GPa|MPa|kPa|hPa|Pa|bar|mbar|atm|Torr|mmHg|"
@@ -58,7 +58,7 @@ _SIMPLE_UNITS = (
 )
 
 _UNIT_TOKEN = rf"(?:{_SIMPLE_UNITS}|m|g|h|s|L|cm|mm|mol|kg|min|hr|d|K)"
-_UNIT_EXP = r"(?:\^?\s*[\-−]?\d+|[⁻⁺]?[⁰¹²³⁴⁵⁶⁷⁸⁹]+)"
+_UNIT_EXP = r"(?:\^?\s*\{?[\-−]?\d+\}?|[⁻⁺]?[⁰¹²³⁴⁵⁶⁷⁸⁹]+)"
 
 _UNIT_AFTER_NUM_RE = re.compile(
     rf"(?:(?:\d+(?:\.\d+)?)\s*(?:(?:±|\+/-)\s*\d+(?:\.\d+)?)?\s*)"
@@ -69,18 +69,25 @@ _UNIT_AFTER_NUM_RE = re.compile(
 
 _PVALUE_RE = re.compile(
     r"(?<![A-Za-z])([pP]\s*(?:<=|>=|≤|≥|<|>|=)\s*0?\.\d+(?:[eE][\-+]?\d+)?|"
-    r"[pP]\s*(?:<=|>=|≤|≥|<|>|=)\s*\d+(?:\.\d+)?\s*[×xX]\s*10\^?[\-−]?\d+|"
-    r"[Rr]\^?2\s*=\s*0?\.\d+)"
+    r"[pP]\s*(?:<=|>=|≤|≥|<|>|=)\s*\d+(?:\.\d+)?\s*(?:[×xX]|\\times)\s*10(?:\^?\{?[\-−]?\d+\}?|[⁻⁺]?[⁰¹²³⁴⁵⁶⁷⁸⁹]+)|"
+    r"[Rr]\^?\{?2\}?\s*=\s*0?\.\d+)"
 )
 
 _PERCENT_RE = re.compile(r"(?<![\w.])([\-−+]?\d+(?:,\d{3})*(?:\.\d+)?\s*(?:%|wt%|vol%|at%|mol%))")
 
 _SCI_NUM_RE = re.compile(
-    r"(?<![A-Za-z0-9.])([\-−+]?\d+(?:\.\d+)?\s*(?:[×xX]\s*10(?:\^?[\-−+]?\d+|[⁻⁺]?[⁰¹²³⁴⁵⁶⁷⁸⁹]+)|[eE][\-+]?\d+))"
+    r"(?<![A-Za-z0-9.])([\-−+]?\d+(?:\.\d+)?\s*(?:(?:[×xX]|\\times)\s*10(?:\^?\{?[\-−+]?\d+\}?|[⁻⁺]?[⁰¹²³⁴⁵⁶⁷⁸⁹]+)|[eE][\-+]?\d+))"
 )
 
 _UNCERTAINTY_NUM_RE = re.compile(
     r"(?<![A-Za-z0-9.])(\d+(?:,\d{3})*(?:\.\d+)?\s*(?:±|\+/-)\s*\d+(?:\.\d+)?)"
+)
+
+_UNCERTAINTY_WITH_UNIT_RE = re.compile(
+    rf"(?<![A-Za-z0-9.])(\d+(?:,\d{{3}})*(?:\.\d+)?\s*(?:±|\+/-)\s*\d+(?:\.\d+)?"
+    rf"(?:\s*(?:{_SIMPLE_UNITS})(?:{_UNIT_EXP})?"
+    rf"(?:(?:\s*[·⋅/]\s*{_UNIT_TOKEN}(?:{_UNIT_EXP})?)|(?:\s+{_UNIT_TOKEN}{_UNIT_EXP})){{0,3}})?)"
+    rf"(?![A-Za-z])"
 )
 
 _NUMBER_RE = re.compile(
@@ -118,8 +125,35 @@ _URL_DOI_RE = re.compile(
 )
 
 _CHEM_RE = re.compile(
-    r"(?<![A-Za-z0-9])((?:[A-Z][a-z]?\d+){1,4}(?:[\-/][A-Z][a-z]?\d*)*|g\-C3N4|[A-Z][a-z]?\d+[A-Z][a-z]?\d*)(?![A-Za-z0-9])"
+    r"(?<![A-Za-z0-9])((?:[a-z]\-)?(?:[A-Z][a-z]?\d*){1,5}(?:/(?:[a-z]\-)?(?:[A-Z][a-z]?\d*){1,5})?)(?![A-Za-z0-9])"
 )
+_DIATOMIC_CHEMS = {"H2", "O2", "N2", "F2", "Cl2", "Br2", "I2", "O3", "S8"}
+_NON_CHEM_CODES = {"COVID19", "SARS2", "GPT4", "GPT3", "HTTP2", "UTF8", "MP3", "MP4", "IEEE", "ISO", "R2"}
+
+
+def _is_chemical_formula(tok: str) -> bool:
+    """Distinguish genuine chemical formulas (TiO2, CO2, H2O, g-C3N4, BiVO4, Pt/TiO2) from labels/acronyms."""
+    if not tok or not re.search(r"\d", tok):
+        return False
+    if re.search(r"\d{3,}", tok):
+        return False
+    if tok.upper() in _NON_CHEM_CODES:
+        return False
+    if re.match(r"^(?:S\d+|P\d+|Fig\d+|Eq\d+|Tab\d+|U\d+|R2|H\d+|A\d+|B\d+|C\d+|T\d+)$", tok):
+        return tok in _DIATOMIC_CHEMS
+    if re.match(r"^[A-Z]{4,}\d+$", tok):
+        return False
+    if tok in _DIATOMIC_CHEMS:
+        return True
+    # Must contain at least two chemical element symbols (e.g., Ti+O2, C+O2, H2+O, g-C3+N4, Bi+V+O4)
+    elems = re.findall(r"[A-Z][a-z]?", tok)
+    return len(elems) >= 2 and bool(re.search(r"[A-Za-z]\d", tok))
+
+_INLINE_LATEX_RE = re.compile(
+    r"(\$\$[^$\n]{1,300}?\$\$|(?<!\\)\$(?!\s)([^$\n]{1,200}?)(?<!\s)\$|\\\((.{1,200}?)\\\)|\\\[(.{1,300}?)\\\])"
+)
+
+_PLACEHOLDER_TOKEN_RE = re.compile(r"\{\s*v(\d+)\s*\}")
 
 # Polarity / logic cues for both English and Chinese
 POLARITY_PATTERNS: Dict[str, Dict[str, List[re.Pattern]]] = {
@@ -351,15 +385,13 @@ def split_sentences(text: str, lang: Optional[str] = None) -> List[Dict[str, Any
 
 
 def canonicalize_number(raw: str) -> str:
-    """Canonicalize numeric tokens for cross-lingual comparison."""
+    """Canonicalize numeric tokens (including LaTeX scientific notation) for cross-lingual comparison."""
     s = raw.strip()
     s = s.replace(",", "").replace("−", "-").replace("–", "-").replace(" ", "")
-    # Normalize scientific notation
-    s = s.replace("×", "x").replace("X", "x")
-    # Convert unicode superscripts to ascii digits
+    s = s.replace("\\times", "x").replace("×", "x").replace("X", "x")
     sup_map = str.maketrans("⁰¹²³⁴⁵⁶⁷⁸⁹⁻⁺", "0123456789-+")
     s = s.translate(sup_map)
-    s = re.sub(r"x10\^?([\-+]?\d+)", r"e\1", s)
+    s = re.sub(r"x10\^?\{?([\-+]?\d+)\}?", r"e\1", s)
     return s.lower()
 
 
@@ -393,8 +425,38 @@ def expand_citation_indices(bracket_content: str) -> List[str]:
     return _dedupe_preserve(nums)
 
 
+def _is_valid_inline_formula(full_match: str, inner: str) -> bool:
+    """Distinguish genuine inline LaTeX math from prose between two currency dollar signs."""
+    s = inner.strip()
+    if not s:
+        return False
+    # Exclude bare currency amounts like $100 or $12.50
+    if full_match.startswith("$") and not full_match.startswith("$$"):
+        if re.match(r"^\d+(?:,\d{3})*(?:\.\d+)?$", s):
+            return False
+        # Exclude prose spans containing >= 4 normal words and zero math cues
+        has_math_cue = bool(re.search(r"[\\_^=<>±×÷∑∫≈≤≥∞α-ωΑ-Ω]|(?:\d\s*[+\-*/]\s*\d)", s))
+        prose_words = re.findall(r"\b[A-Za-z]{3,}\b", s)
+        if not has_math_cue and len(prose_words) >= 3:
+            return False
+    return True
+
+
+def extract_inline_formulas(text: str) -> List[str]:
+    """Extract inline/display LaTeX formulas ($...$, $$...$$, \\(...\\), \\[...\\])."""
+    if not text:
+        return []
+    found: List[str] = []
+    for m in _INLINE_LATEX_RE.finditer(text):
+        full = m.group(1)
+        inner = m.group(2) or m.group(3) or m.group(4) or full.strip("$")
+        if _is_valid_inline_formula(full, inner):
+            found.append(full.strip())
+    return _dedupe_preserve(found)
+
+
 def extract_protected_tokens(text: str) -> Dict[str, List[str]]:
-    """Extract numbers, units, p-values, citations, fig/table/eq refs, URLs/DOIs, and formulas."""
+    """Extract numbers, units, p-values, citations, fig/table/eq refs, URLs/DOIs, chemicals, and formulas."""
     if not text:
         return {
             "numbers": [],
@@ -408,7 +470,10 @@ def extract_protected_tokens(text: str) -> Dict[str, List[str]]:
             "fig_tab_refs": [],
             "urls_dois": [],
             "chemical_or_symbols": [],
+            "inline_formulas": [],
         }
+
+    inline_formulas = extract_inline_formulas(text)
 
     urls_dois = _dedupe_preserve(m.group(1).rstrip(".,;:") for m in _URL_DOI_RE.finditer(text))
     # Mask URLs/DOIs before extracting numbers/citations so DOIs don't pollute numbers
@@ -454,12 +519,17 @@ def extract_protected_tokens(text: str) -> Dict[str, List[str]]:
     masked_nums = _FIG_REF_RE.sub(" ", masked_no_cites)
     masked_nums = _TAB_REF_RE.sub(" ", masked_nums)
     masked_nums = _EQ_REF_RE.sub(" ", masked_nums)
-    # Also mask author-year citations so publication years aren't confused with data numbers
     masked_nums = _AUTHOR_YEAR_CITE_RE.sub(" ", masked_nums)
 
     # P-values & R^2
     p_values = _dedupe_preserve(
-        re.sub(r"\s+", "", m.group(1)).replace("≤", "<=").replace("≥", ">=").lower()
+        re.sub(r"\s+", "", m.group(1))
+        .replace("≤", "<=")
+        .replace("≥", ">=")
+        .replace("\\times", "×")
+        .replace("{", "")
+        .replace("}", "")
+        .lower()
         for m in _PVALUE_RE.finditer(masked_nums)
     )
 
@@ -475,16 +545,22 @@ def extract_protected_tokens(text: str) -> Dict[str, List[str]]:
         for m in _PERCENT_RE.finditer(masked_nums)
     )
 
-    # Scientific notation numbers
+    # Mask inline LaTeX formulas from plain number/chemical parsing to avoid noisy double-alerts
+    # (inline_formulas themselves are verified verbatim in audit!)
+    masked_no_latex = masked_nums
+    for fm in inline_formulas:
+        masked_no_latex = masked_no_latex.replace(fm, " ")
+
+    # Scientific notation numbers (including inside prose or simple math)
     sci_nums = [canonicalize_number(m.group(1)) for m in _SCI_NUM_RE.finditer(masked_nums)]
 
-    # Chemical formulas (mask before plain numbers so H2O doesn't emit '2')
+    # Chemical formulas (mask before plain numbers so H2O / TiO2 / CO2 don't emit bare digits)
     chemicals = _dedupe_preserve(
         m.group(1)
-        for m in _CHEM_RE.finditer(masked_nums)
-        if not re.match(r"^(?:S\d+|P\d+|Fig\d+|Eq\d+|Tab\d+|U\d+)$", m.group(1))
+        for m in _CHEM_RE.finditer(masked_no_latex)
+        if _is_chemical_formula(m.group(1))
     )
-    masked_for_plain = _SCI_NUM_RE.sub(" ", masked_nums)
+    masked_for_plain = _SCI_NUM_RE.sub(" ", masked_no_latex)
     for chem in chemicals:
         masked_for_plain = masked_for_plain.replace(chem, " ")
 
@@ -501,7 +577,6 @@ def extract_protected_tokens(text: str) -> Dict[str, List[str]]:
     units_found: List[str] = []
     for m in _UNIT_AFTER_NUM_RE.finditer(masked_no_cites):
         u = re.sub(r"\s+", " ", m.group(1)).strip()
-        # Drop trailing punctuation or single stray letters
         u = re.sub(r"[\.,;:]+$", "", u).strip()
         if u:
             units_found.append(u)
@@ -519,7 +594,120 @@ def extract_protected_tokens(text: str) -> Dict[str, List[str]]:
         "fig_tab_refs": fig_tab_refs,
         "urls_dois": urls_dois,
         "chemical_or_symbols": chemicals,
+        "inline_formulas": inline_formulas,
     }
+
+
+def build_protected_spans(text: str) -> Tuple[str, List[Dict[str, str]]]:
+    """PDFMathTranslate-inspired deterministic span masker ({v0}, {v1}, ...).
+
+    Masks verbatim-immutable spans (inline LaTeX formulas, URLs/DOIs, uncertainty+unit
+    measurements, p-values, citation brackets/author-year markers, and chemical formulas)
+    into ordered non-overlapping placeholders {v0}, {v1}, ... while leaving translatable
+    prose and cross-lingual labels (like Fig. 1 -> 图1) natural.
+    """
+    if not text:
+        return "", []
+
+    # Candidate (start, end, priority, kind, raw_text)
+    candidates: List[Tuple[int, int, int, str, str]] = []
+
+    for m in _INLINE_LATEX_RE.finditer(text):
+        full = m.group(1)
+        inner = m.group(2) or m.group(3) or m.group(4) or full.strip("$")
+        if _is_valid_inline_formula(full, inner):
+            candidates.append((m.start(1), m.end(1), 0, "formula", full))
+
+    for m in _URL_DOI_RE.finditer(text):
+        raw = m.group(1).rstrip(".,;:")
+        end = m.start(1) + len(raw)
+        candidates.append((m.start(1), end, 1, "url_doi", raw))
+
+    for m in _UNCERTAINTY_WITH_UNIT_RE.finditer(text):
+        candidates.append((m.start(1), m.end(1), 2, "uncertainty", m.group(1)))
+
+    for m in _PVALUE_RE.finditer(text):
+        candidates.append((m.start(1), m.end(1), 3, "pvalue", m.group(1)))
+
+    for m in _BRACKET_CITE_RE.finditer(text):
+        candidates.append((m.start(0), m.end(0), 4, "citation", m.group(0)))
+
+    for m in _AUTHOR_YEAR_CITE_RE.finditer(text):
+        candidates.append((m.start(0), m.end(0), 4, "citation", m.group(0)))
+
+    for m in _CHEM_RE.finditer(text):
+        tok = m.group(1)
+        if _is_chemical_formula(tok):
+            candidates.append((m.start(1), m.end(1), 5, "chemical", tok))
+
+    if not candidates:
+        return text, []
+
+    # Resolve overlaps: highest priority first, then longest span, then earliest start
+    candidates.sort(key=lambda c: (c[2], -(c[1] - c[0]), c[0]))
+    accepted: List[Tuple[int, int, str, str]] = []
+    for start, end, _prio, kind, raw in candidates:
+        if any(not (end <= a_s or start >= a_e) for a_s, a_e, _, _ in accepted):
+            continue
+        accepted.append((start, end, kind, raw))
+
+    # Order left-to-right for readable {v0}, {v1}, ...
+    accepted.sort(key=lambda item: item[0])
+
+    spans: List[Dict[str, str]] = []
+    out_parts: List[str] = []
+    cursor = 0
+    for idx, (start, end, kind, raw) in enumerate(accepted):
+        pid = f"{{v{idx}}}"
+        out_parts.append(text[cursor:start])
+        out_parts.append(pid)
+        cursor = end
+        spans.append({"id": pid, "kind": kind, "text": raw})
+    out_parts.append(text[cursor:])
+    return "".join(out_parts), spans
+
+
+def restore_protected_spans(
+    text: str,
+    spans: Sequence[Dict[str, str]],
+) -> Tuple[str, List[str], List[str]]:
+    """Restore {v0}/{v1} placeholders back to exact verbatim source spans.
+
+    If `text` uses no {vN} placeholders (direct translation mode), returns `(text, [], [])`.
+    If `text` uses one or more {vN} placeholders, restores all valid ones and reports any
+    dropped placeholders (whose verbatim text is also absent) or unknown placeholder IDs.
+    """
+    if not text or not spans:
+        return text, [], []
+
+    found_nums = _PLACEHOLDER_TOKEN_RE.findall(text)
+    if not found_nums:
+        return text, [], []
+
+    span_by_id = {sp["id"]: sp["text"] for sp in spans if sp.get("id") and "text" in sp}
+    unknown: List[str] = []
+    used_ids: set[str] = set()
+
+    def _repl(match: re.Match) -> str:
+        pid = f"{{v{match.group(1)}}}"
+        if pid in span_by_id:
+            used_ids.add(pid)
+            return span_by_id[pid]
+        unknown.append(pid)
+        return match.group(0)
+
+    restored = _PLACEHOLDER_TOKEN_RE.sub(_repl, text)
+
+    missing: List[str] = []
+    for sp in spans:
+        pid = sp.get("id", "")
+        raw = sp.get("text", "")
+        if pid and pid not in used_ids:
+            # Allow translator to have written the verbatim span directly instead of {vN}
+            if raw and raw not in restored and re.sub(r"\s+", "", raw) not in re.sub(r"\s+", "", restored):
+                missing.append(f"{pid} ({raw})")
+
+    return restored, _dedupe_preserve(missing), _dedupe_preserve(unknown)
 
 
 def extract_polarity_cues(text: str, lang: Optional[str] = None) -> Dict[str, List[str]]:
@@ -537,40 +725,212 @@ def extract_polarity_cues(text: str, lang: Optional[str] = None) -> Dict[str, Li
     return found
 
 
+def extract_custom_output_requests(case_data: Optional[Dict[str, Any]], task_text: str) -> List[str]:
+    """Detect explicit output filenames requested under /app/output or by filename in case/task."""
+    requested: List[str] = []
+    combined = json.dumps(case_data or {}, ensure_ascii=False) + "\n" + (task_text or "")
+
+    # Look for /app/output/<filename> or explicit output file paths
+    for m in re.finditer(r"(?:/app/output/|output/)([A-Za-z0-9_\-./]+\.(?:md|json|csv|tsv|txt|docx|html))", combined, re.I):
+        rel = m.group(1).strip().lstrip("/")
+        if rel and rel != "result.json":
+            requested.append(rel)
+
+    # Check explicit output_files / deliverable_files fields in case.json
+    if isinstance(case_data, dict):
+        for key in ("output_files", "expected_files", "required_files", "deliverable_files"):
+            val = case_data.get(key)
+            if isinstance(val, list):
+                for item in val:
+                    if isinstance(item, str) and item.strip():
+                        name = Path(item.strip()).name if "/app/output/" in item else item.strip()
+                        if name and name != "result.json":
+                            requested.append(name)
+
+    return _dedupe_preserve(requested)
+
+
+def _is_placeholder_value(val: Any) -> bool:
+    if val is None:
+        return True
+    if val == "" or val == [] or val == {}:
+        return True
+    if isinstance(val, str) and val.strip().upper() in ("TBD", "TODO", "<FILL>", "STRING", "NONE", "NULL"):
+        return True
+    return False
+
+
+def _choose_typed_alias(template_val: Any, options: Dict[str, Any]) -> Any:
+    """Pick list/dict/str representation matching the output_contract placeholder type."""
+    if isinstance(template_val, list) and "list" in options and options["list"] is not None:
+        return options["list"]
+    if isinstance(template_val, dict) and "dict" in options and options["dict"] is not None:
+        return options["dict"]
+    if isinstance(template_val, str) and "str" in options and options["str"] is not None:
+        return options["str"]
+    for pref in ("default", "str", "dict", "list"):
+        if pref in options and options[pref] is not None:
+            return options[pref]
+    return None
+
+
 def preserve_output_contract(
     case_data: Optional[Dict[str, Any]],
     payload: Dict[str, Any],
+    contract_values: Optional[Dict[str, Any]] = None,
+    alias_context: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Build final result.json preserving ALL original output_contract fields and case_id.
 
     Rules:
-    - Never drop any key declared in case.json['output_contract'].
-    - If output_contract lists 'required_fields', ensure every listed key exists at top level.
-    - Always preserve exact case_id from case.json.
-    - Always include honest status, sources, uncertainty, and change_records.
+    - Never drop any key declared in case.json['output_contract'] (or its required_fields).
+    - Auto-map semantic contract aliases (type-aware: list/dict/str) so no contract field
+      is left null/empty when real pipeline data exists.
+    - Apply explicit `--contract-values` overrides cleanly so task-specific answers land exact.
+    - Preserve literal non-placeholder evaluator tokens untouched.
+    - Always preserve exact case_id from case.json and honest status/sources/uncertainty/change_records.
     """
     result: Dict[str, Any] = {}
     case_data = case_data or {}
     contract = case_data.get("output_contract")
+    contract_templates: Dict[str, Any] = {}
 
     if isinstance(contract, dict):
-        # Copy all original fields as baseline so nothing is ever lost
         for k, v in contract.items():
             result[k] = copy.deepcopy(v)
-        # If contract explicitly declares required_fields, ensure they exist
+            contract_templates[k] = copy.deepcopy(v)
         req_fields = contract.get("required_fields")
         if isinstance(req_fields, list):
             for field_name in req_fields:
                 if isinstance(field_name, str) and field_name not in result:
                     result[field_name] = None
+                    contract_templates[field_name] = None
+        for schema_holder in ("properties", "fields"):
+            props = contract.get(schema_holder)
+            if isinstance(props, dict):
+                for field_name, spec in props.items():
+                    if isinstance(field_name, str) and field_name not in result:
+                        t_hint: Any = None
+                        if isinstance(spec, dict):
+                            st = str(spec.get("type", "")).lower()
+                            t_hint = [] if st == "array" else ({} if st == "object" else "")
+                        result[field_name] = copy.deepcopy(t_hint)
+                        contract_templates[field_name] = copy.deepcopy(t_hint)
 
-    # Merge payload fields (concrete outputs override template placeholders)
+    # Merge payload fields (concrete pipeline outputs override template placeholders)
     for k, v in payload.items():
         if k == "output_contract" and isinstance(contract, dict):
-            # Keep original output_contract intact if it was nested
             result[k] = copy.deepcopy(contract)
         else:
             result[k] = copy.deepcopy(v)
+
+    # Type-aware semantic alias mapping for all declared contract fields still empty/null
+    ctx = alias_context or {}
+    deliv = payload.get("deliverables") or {}
+    bilingual_md = deliv.get("bilingual_markdown")
+    bilingual_json = deliv.get("bilingual_json")
+    glossary_md = deliv.get("glossary_markdown")
+    checklist_md = deliv.get("manual_review_checklist")
+    audit_md = deliv.get("audit_report_markdown")
+    summary_text = payload.get("summary")
+    audit_metrics = payload.get("audit_metrics")
+    glossary_summary = payload.get("glossary_summary")
+    sources_val = payload.get("sources") or []
+    uncertainty_val = payload.get("uncertainty") or []
+    changes_val = payload.get("change_records") or []
+    compact_pairs = ctx.get("compact_bilingual_pairs")
+    glossary_list = ctx.get("glossary_list")
+    manual_review_list = ctx.get("manual_review_list")
+    evidence_list = ctx.get("evidence_list") or sources_val
+
+    semantic_aliases: Dict[str, Dict[str, Any]] = {
+        "translation": {
+            "str": bilingual_md or summary_text,
+            "list": compact_pairs,
+            "dict": {"file": bilingual_md, "json": bilingual_json, "summary": summary_text},
+            "default": bilingual_md or summary_text,
+        },
+        "bilingual_translation": {
+            "str": bilingual_md,
+            "list": compact_pairs,
+            "dict": {"markdown": bilingual_md, "json": bilingual_json, "summary": summary_text},
+            "default": bilingual_md,
+        },
+        "translated_text": {"str": bilingual_md or summary_text, "default": bilingual_md or summary_text},
+        "translated_document": {"str": bilingual_md or summary_text, "default": bilingual_md or summary_text},
+        "bilingual_pairs": {"list": compact_pairs, "str": bilingual_json or bilingual_md, "default": compact_pairs},
+        "bilingual_units": {"list": compact_pairs, "str": bilingual_json or bilingual_md, "default": compact_pairs},
+        "segments": {"list": compact_pairs, "str": bilingual_json or bilingual_md, "default": compact_pairs},
+        "paragraphs": {"list": compact_pairs, "str": bilingual_json or bilingual_md, "default": compact_pairs},
+        "aligned_units": {"list": compact_pairs, "str": bilingual_json or bilingual_md, "default": compact_pairs},
+        "translations": {"list": compact_pairs, "str": bilingual_json or bilingual_md, "default": compact_pairs},
+        "alignment": {
+            "list": compact_pairs,
+            "dict": {"file": bilingual_json or bilingual_md, "unit_summary": payload.get("unit_summary")},
+            "str": bilingual_json or bilingual_md,
+            "default": {"file": bilingual_json or bilingual_md, "unit_summary": payload.get("unit_summary")},
+        },
+        "glossary": {
+            "dict": glossary_summary,
+            "list": glossary_list,
+            "str": glossary_md,
+            "default": glossary_summary,
+        },
+        "terminology": {
+            "dict": glossary_summary,
+            "list": glossary_list,
+            "str": glossary_md,
+            "default": glossary_summary,
+        },
+        "terms": {"list": glossary_list, "dict": glossary_summary, "str": glossary_md, "default": glossary_list},
+        "locked_terms": {"list": glossary_list, "dict": glossary_summary, "default": glossary_list},
+        "quality_report": {"dict": audit_metrics, "str": audit_md, "default": audit_metrics},
+        "audit": {"dict": audit_metrics, "str": audit_md, "default": audit_metrics},
+        "audit_report": {"dict": audit_metrics, "str": audit_md, "default": audit_metrics},
+        "quality_metrics": {"dict": audit_metrics, "default": audit_metrics},
+        "verification": {"dict": audit_metrics, "str": audit_md, "default": audit_metrics},
+        "manual_review": {
+            "list": manual_review_list,
+            "str": checklist_md,
+            "dict": {"checklist": checklist_md, "items": manual_review_list or []},
+            "default": checklist_md,
+        },
+        "review_checklist": {"str": checklist_md, "list": manual_review_list, "default": checklist_md},
+        "manual_review_checklist": {"str": checklist_md, "list": manual_review_list, "default": checklist_md},
+        "review_items": {"list": manual_review_list, "str": checklist_md, "default": manual_review_list},
+        "deliverables": {"dict": deliv, "list": list(deliv.values()), "default": deliv},
+        "artifacts": {"dict": deliv, "list": list(deliv.values()), "default": deliv},
+        "output_files": {"list": list(deliv.values()), "dict": deliv, "default": list(deliv.values())},
+        "summary": {"str": summary_text, "default": summary_text},
+        "overview": {"str": summary_text, "default": summary_text},
+        "answer": {"str": summary_text, "default": summary_text},
+        "result": {"str": summary_text, "dict": {"summary": summary_text, "deliverables": deliv}, "default": summary_text},
+        "warnings": {"list": uncertainty_val, "default": uncertainty_val},
+        "uncertainties": {"list": uncertainty_val, "default": uncertainty_val},
+        "limitations": {"list": uncertainty_val, "default": uncertainty_val},
+        "issues": {"list": uncertainty_val, "default": uncertainty_val},
+        "evidence": {"list": evidence_list, "default": evidence_list},
+        "provenance": {"list": sources_val, "default": sources_val},
+        "citations": {"list": evidence_list, "default": evidence_list},
+        "change_log": {"list": changes_val, "default": changes_val},
+        "revisions": {"list": changes_val, "default": changes_val},
+    }
+
+    for field_name, tmpl_val in contract_templates.items():
+        cur_val = result.get(field_name)
+        if not _is_placeholder_value(cur_val):
+            continue
+        alias_opts = semantic_aliases.get(field_name) or semantic_aliases.get(field_name.lower())
+        if alias_opts:
+            chosen = _choose_typed_alias(tmpl_val, alias_opts)
+            if chosen is not None:
+                result[field_name] = copy.deepcopy(chosen)
+
+    # Apply explicit Agent-supplied --contract-values overrides (highest priority for domain fields)
+    if isinstance(contract_values, dict):
+        for k, v in contract_values.items():
+            if k != "case_id":
+                result[k] = copy.deepcopy(v)
 
     # Guarantee case_id matches case.json verbatim when provided
     if "case_id" in case_data and case_data["case_id"] is not None:
@@ -583,23 +943,5 @@ def preserve_output_contract(
     result.setdefault("sources", [])
     result.setdefault("uncertainty", [])
     result.setdefault("change_records", [])
-
-    # Also mirror core deliverables onto common contract alias keys if those keys were
-    # originally declared as null/empty placeholders in output_contract
-    if isinstance(contract, dict):
-        alias_map = {
-            "translation": payload.get("deliverables", {}).get("bilingual_markdown") or payload.get("summary"),
-            "bilingual_translation": payload.get("deliverables", {}).get("bilingual_markdown"),
-            "glossary": payload.get("glossary_summary"),
-            "audit": payload.get("audit_metrics"),
-            "review_checklist": payload.get("deliverables", {}).get("manual_review_checklist"),
-            "answer": payload.get("summary"),
-            "result": payload.get("summary"),
-        }
-        for alias, value in alias_map.items():
-            if alias in contract and value is not None:
-                cur = result.get(alias)
-                if cur is None or cur == "" or cur == [] or cur == {}:
-                    result[alias] = copy.deepcopy(value)
 
     return result

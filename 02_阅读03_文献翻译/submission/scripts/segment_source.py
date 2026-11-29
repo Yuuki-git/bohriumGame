@@ -3,7 +3,8 @@
 
 Supports PDF (pymupdf -> pdfplumber -> pdftotext -> pypdf with 2-column reading order,
 running header/footer removal, hyphenation repair, cross-page stitching, and scanned
-page detection), Markdown, plain text, HTML, DOCX, LaTeX, and structured JSON.
+page detection), JATS/PMC XML (.xml/.nxml), Harbor material.json / inline case JSON,
+Markdown, plain text, HTML, DOCX, and LaTeX.
 """
 
 from __future__ import annotations
@@ -15,6 +16,7 @@ import re
 import subprocess
 import sys
 import warnings
+import xml.etree.ElementTree as ET
 from collections import Counter
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
@@ -24,6 +26,7 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 from common import (
+    build_protected_spans,
     detect_language,
     estimate_tokens,
     extract_polarity_cues,
@@ -516,12 +519,10 @@ def extract_pdf_fallback(path: Path) -> Tuple[List[Dict[str, Any]], Dict[str, An
     return blocks, {"backend": "pypdf", "page_count": len(reader.pages), "body_font_size": 10.0, "page_diagnostics": diags}
 
 
-def extract_markdown_or_text(path: Path) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
-    """Extract structured blocks from Markdown or plain text files preserving headings, tables, equations."""
-    raw = read_text(path)
+def _extract_markdown_from_string(raw: str, page: int = 1) -> List[Dict[str, Any]]:
+    """Parse Markdown/text string into structured blocks (headings, tables, equations, footnotes, paragraphs)."""
     lines = raw.replace("\r\n", "\n").replace("\r", "\n").split("\n")
 
-    # Skip YAML frontmatter if present
     start_idx = 0
     if lines and lines[0].strip() == "---":
         for i in range(1, min(len(lines), 80)):
@@ -541,7 +542,6 @@ def extract_markdown_or_text(path: Path) -> Tuple[List[Dict[str, Any]], Dict[str
             i += 1
             continue
 
-        # Display math block $$...$$
         if stripped.startswith("$$"):
             start_ln = i + 1
             eq_lines = [stripped]
@@ -553,7 +553,7 @@ def extract_markdown_or_text(path: Path) -> Tuple[List[Dict[str, Any]], Dict[str
                         break
                     i += 1
             blocks.append({
-                "page": 1,
+                "page": page,
                 "line_span": [start_ln, i + 1],
                 "text": "\n".join(eq_lines).strip(),
                 "forced_type": "equation",
@@ -562,7 +562,6 @@ def extract_markdown_or_text(path: Path) -> Tuple[List[Dict[str, Any]], Dict[str
             i += 1
             continue
 
-        # Markdown ATX heading
         m_h = re.match(r"^(#{1,6})\s+(.+?)\s*#*\s*$", stripped)
         if m_h:
             level = len(m_h.group(1))
@@ -571,7 +570,7 @@ def extract_markdown_or_text(path: Path) -> Tuple[List[Dict[str, Any]], Dict[str
             if level == 1:
                 seen_h1 = True
             blocks.append({
-                "page": 1,
+                "page": page,
                 "line_span": [i + 1, i + 1],
                 "text": htext,
                 "heading_level": level,
@@ -581,20 +580,19 @@ def extract_markdown_or_text(path: Path) -> Tuple[List[Dict[str, Any]], Dict[str
             i += 1
             continue
 
-        # Markdown pipe table
         if stripped.startswith("|") and stripped.endswith("|") and i + 1 < n and re.match(r"^\|[\s:\-\|]+\|$", lines[i + 1].strip()):
             hdr_line = i + 1
             blocks.append({
-                "page": 1,
+                "page": page,
                 "line_span": [hdr_line, hdr_line],
                 "text": stripped,
                 "forced_type": "table_header",
                 "quality_flags": [],
             })
-            i += 2  # skip separator row
+            i += 2
             while i < n and lines[i].strip().startswith("|") and lines[i].strip().endswith("|"):
                 blocks.append({
-                    "page": 1,
+                    "page": page,
                     "line_span": [i + 1, i + 1],
                     "text": lines[i].strip(),
                     "forced_type": "table_row",
@@ -603,7 +601,6 @@ def extract_markdown_or_text(path: Path) -> Tuple[List[Dict[str, Any]], Dict[str
                 i += 1
             continue
 
-        # Footnote line
         if _FOOTNOTE_RE.match(stripped):
             start_ln = i + 1
             fn_lines = [stripped]
@@ -612,7 +609,7 @@ def extract_markdown_or_text(path: Path) -> Tuple[List[Dict[str, Any]], Dict[str
                 fn_lines.append(lines[i].strip())
                 i += 1
             blocks.append({
-                "page": 1,
+                "page": page,
                 "line_span": [start_ln, i],
                 "text": normalize_whitespace(" ".join(fn_lines)),
                 "forced_type": "footnote",
@@ -620,7 +617,6 @@ def extract_markdown_or_text(path: Path) -> Tuple[List[Dict[str, Any]], Dict[str
             })
             continue
 
-        # Regular paragraph (accumulate until blank line or structural break)
         start_ln = i + 1
         para_lines = [stripped]
         i += 1
@@ -637,12 +633,18 @@ def extract_markdown_or_text(path: Path) -> Tuple[List[Dict[str, Any]], Dict[str
             para_lines.append(nxt)
             i += 1
         blocks.append({
-            "page": 1,
+            "page": page,
             "line_span": [start_ln, i],
             "text": repair_hyphenation(para_lines),
             "quality_flags": [],
         })
 
+    return blocks
+
+
+def extract_markdown_or_text(path: Path) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
+    """Extract structured blocks from Markdown or plain text files preserving headings, tables, equations."""
+    blocks = _extract_markdown_from_string(read_text(path), page=1)
     return blocks, {"backend": "markdown_text", "page_count": 1, "body_font_size": 10.0, "page_diagnostics": []}
 
 
@@ -798,41 +800,475 @@ def extract_html(path: Path) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
     return parser.blocks, {"backend": "html_parser", "page_count": 1, "body_font_size": 10.0, "page_diagnostics": []}
 
 
-def extract_json_article(path: Path) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
-    data = read_json(path)
+def _local_tag(tag: str) -> str:
+    if "}" in tag:
+        return tag.split("}", 1)[1].lower()
+    return tag.lower()
+
+
+def _render_xml_inline(elem: ET.Element, in_bibr_xref: bool = False) -> str:
+    """Serialize XML inline content preserving sub/sup, inline-formula, and citation brackets."""
+    parts: List[str] = []
+    if elem.text:
+        parts.append(elem.text)
+
+    for child in elem:
+        ctag = _local_tag(child.tag)
+        if ctag in ("fig", "table-wrap"):
+            if child.tail:
+                parts.append(child.tail)
+            continue
+        if ctag == "sub":
+            sub_txt = normalize_whitespace(_render_xml_inline(child))
+            if sub_txt:
+                parts.append(sub_txt)
+        elif ctag == "sup":
+            sup_txt = normalize_whitespace(_render_xml_inline(child))
+            if sup_txt:
+                if in_bibr_xref or re.match(r"^\d+(?:\s*[,–\-—]\s*\d+)*$", sup_txt):
+                    # Check whether previous text already has a unit/number (e.g. 10^-4 or g^-1) vs citation
+                    prev_joined = "".join(parts).rstrip()
+                    if in_bibr_xref:
+                        parts.append(f"[{sup_txt}]" if not sup_txt.startswith("[") else sup_txt)
+                    elif re.search(r"(?:10|[A-Za-z°])$", prev_joined):
+                        parts.append(f"^{sup_txt}")
+                    else:
+                        parts.append(f"^{sup_txt}")
+                else:
+                    parts.append(f"^{sup_txt}")
+        elif ctag == "tex-math":
+            tex = normalize_whitespace(child.text or "")
+            if tex:
+                parts.append(tex if (tex.startswith("$") or tex.startswith("\\(")) else f"${tex}$")
+        elif ctag in ("inline-formula", "disp-formula"):
+            tex = None
+            for sub in child.iter():
+                if _local_tag(sub.tag) == "tex-math" and (sub.text or "").strip():
+                    tex = normalize_whitespace(sub.text or "")
+                    break
+            if tex:
+                if not (tex.startswith("$") or tex.startswith("\\(")):
+                    tex = f"${tex}$"
+                parts.append(tex)
+            else:
+                parts.append(_render_xml_inline(child))
+        elif ctag == "xref":
+            ref_type = (child.attrib.get("ref-type") or "").lower()
+            inner = _render_xml_inline(child, in_bibr_xref=(ref_type == "bibr"))
+            if ref_type == "bibr" and inner.strip() and re.match(r"^\d+(?:\s*[,–\-—]\s*\d+)*$", inner.strip()):
+                parts.append(f"[{inner.strip()}]")
+            else:
+                parts.append(inner)
+        elif ctag in ("alternatives",):
+            # Prefer tex-math if available, else textual content
+            tex_node = next((c for c in child if _local_tag(c.tag) == "tex-math" and (c.text or "").strip()), None)
+            if tex_node is not None:
+                t = normalize_whitespace(tex_node.text or "")
+                parts.append(t if t.startswith("$") else f"${t}$")
+            else:
+                parts.append(_render_xml_inline(child))
+        else:
+            parts.append(_render_xml_inline(child, in_bibr_xref=in_bibr_xref))
+
+        if child.tail:
+            parts.append(child.tail)
+
+    return "".join(parts)
+
+
+def extract_xml_article(path: Path) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
+    """Extract structured blocks from JATS/PMC XML (.xml/.nxml) or generic scientific XML."""
+    raw = read_text(path)
+    root = ET.fromstring(raw)
     blocks: List[Dict[str, Any]] = []
     idx = 0
 
-    def _add(txt: str, ftype: Optional[str] = None) -> None:
+    def _add(
+        txt: str,
+        ftype: Optional[str] = None,
+        hlevel: Optional[int] = None,
+        source_id: Optional[str] = None,
+        page: int = 1,
+    ) -> None:
         nonlocal idx
         t = normalize_whitespace(txt)
-        if t:
-            idx += 1
-            blocks.append({"page": 1, "line_span": [idx, idx], "text": t, "forced_type": ftype, "quality_flags": []})
+        if not t:
+            return
+        idx += 1
+        blk: Dict[str, Any] = {
+            "page": page,
+            "line_span": [idx, idx],
+            "text": t,
+            "forced_type": ftype,
+            "quality_flags": [],
+        }
+        if hlevel is not None:
+            blk["heading_level"] = hlevel
+        if source_id:
+            blk["source_id"] = source_id
+        blocks.append(blk)
 
-    if isinstance(data, dict):
-        if isinstance(data.get("title"), str):
-            _add(data["title"], "title")
-        if isinstance(data.get("abstract"), str):
-            _add("Abstract", "heading")
-            _add(data["abstract"], "abstract")
-        for sec in data.get("sections", []) or []:
+    def _extract_table_wrap(tw: ET.Element) -> None:
+        tw_id = tw.attrib.get("id")
+        lbl = ""
+        cap_parts: List[str] = []
+        for ch in tw:
+            t = _local_tag(ch.tag)
+            if t == "label":
+                lbl = normalize_whitespace(_render_xml_inline(ch))
+            elif t == "caption":
+                cap_parts.append(normalize_whitespace(_render_xml_inline(ch)))
+        cap_txt = " ".join(p for p in [lbl, " ".join(cap_parts).strip()] if p).strip()
+        if cap_txt:
+            _add(cap_txt, "table_caption", source_id=tw_id)
+
+        for tbl in tw.iter():
+            if _local_tag(tbl.tag) != "table":
+                continue
+            for sec in tbl:
+                stag = _local_tag(sec.tag)
+                if stag in ("thead", "tbody", "tfoot"):
+                    for r_i, tr in enumerate(sec):
+                        if _local_tag(tr.tag) != "tr":
+                            continue
+                        cells = [normalize_whitespace(_render_xml_inline(c)) for c in tr if _local_tag(c.tag) in ("th", "td")]
+                        if any(cells):
+                            is_hdr = (stag == "thead") or all(_local_tag(c.tag) == "th" for c in tr if _local_tag(c.tag) in ("th", "td"))
+                            _add("| " + " | ".join(cells) + " |", "table_header" if is_hdr else "table_row")
+                elif stag == "tr":
+                    cells = [normalize_whitespace(_render_xml_inline(c)) for c in sec if _local_tag(c.tag) in ("th", "td")]
+                    if any(cells):
+                        is_hdr = all(_local_tag(c.tag) == "th" for c in sec if _local_tag(c.tag) in ("th", "td"))
+                        _add("| " + " | ".join(cells) + " |", "table_header" if is_hdr else "table_row")
+
+    def _extract_fig(fig: ET.Element) -> None:
+        fid = fig.attrib.get("id")
+        lbl = ""
+        cap_parts: List[str] = []
+        for ch in fig:
+            t = _local_tag(ch.tag)
+            if t == "label":
+                lbl = normalize_whitespace(_render_xml_inline(ch))
+            elif t == "caption":
+                cap_parts.append(normalize_whitespace(_render_xml_inline(ch)))
+        cap_txt = " ".join(p for p in [lbl, " ".join(cap_parts).strip()] if p).strip()
+        if cap_txt:
+            _add(cap_txt, "caption", source_id=fid)
+
+    def _walk_body_container(container: ET.Element, depth: int = 2) -> None:
+        for ch in container:
+            tag = _local_tag(ch.tag)
+            cid = ch.attrib.get("id")
+            if tag == "title":
+                _add(_render_xml_inline(ch), "heading", hlevel=depth, source_id=cid)
+            elif tag == "p":
+                # Handle embedded figures/tables/disp-formulas inside <p> cleanly
+                inner_figs = [sub for sub in ch if _local_tag(sub.tag) == "fig"]
+                inner_tbls = [sub for sub in ch if _local_tag(sub.tag) == "table-wrap"]
+                _add(_render_xml_inline(ch), "paragraph", source_id=cid)
+                for f in inner_figs:
+                    _extract_fig(f)
+                for tw in inner_tbls:
+                    _extract_table_wrap(tw)
+            elif tag == "sec":
+                _walk_body_container(ch, depth=min(6, depth + 1 if _local_tag(container.tag) == "sec" else depth))
+            elif tag == "fig":
+                _extract_fig(ch)
+            elif tag == "table-wrap":
+                _extract_table_wrap(ch)
+            elif tag == "disp-formula":
+                lbl = ""
+                body_parts: List[str] = []
+                if ch.text and ch.text.strip():
+                    body_parts.append(ch.text.strip())
+                for sub in ch:
+                    st = _local_tag(sub.tag)
+                    if st == "label":
+                        lbl = normalize_whitespace(_render_xml_inline(sub))
+                    elif st == "tex-math":
+                        t = normalize_whitespace(sub.text or "")
+                        if t:
+                            body_parts.append(t if (t.startswith("$") or t.startswith("\\(")) else f"${t}$")
+                    else:
+                        part = normalize_whitespace(_render_xml_inline(sub))
+                        if part:
+                            body_parts.append(part)
+                    if sub.tail and sub.tail.strip():
+                        body_parts.append(sub.tail.strip())
+                eq_txt = normalize_whitespace(" ".join(body_parts))
+                if lbl and lbl not in eq_txt:
+                    eq_txt = f"{eq_txt} {lbl}".strip()
+                _add(eq_txt, "equation", source_id=cid)
+            elif tag == "list":
+                for li in ch:
+                    if _local_tag(li.tag) == "list-item":
+                        _add(_render_xml_inline(li), "paragraph", source_id=li.attrib.get("id"))
+            elif tag == "fn":
+                _add(_render_xml_inline(ch), "footnote", source_id=cid)
+
+    # 1. Article Title
+    for el in root.iter():
+        if _local_tag(el.tag) == "article-title":
+            _add(_render_xml_inline(el), "title", hlevel=1, source_id=el.attrib.get("id"))
+            break
+
+    # 2. Abstract
+    for el in root.iter():
+        if _local_tag(el.tag) == "abstract":
+            _add("Abstract", "heading", hlevel=2)
+            abs_ps = [p for p in el.iter() if _local_tag(p.tag) == "p"]
+            if abs_ps:
+                for p in abs_ps:
+                    _add(_render_xml_inline(p), "abstract", source_id=p.attrib.get("id"))
+            else:
+                _add(_render_xml_inline(el), "abstract")
+            break
+
+    # 3. Body
+    body_el = next((el for el in root.iter() if _local_tag(el.tag) == "body"), None)
+    if body_el is not None:
+        _walk_body_container(body_el, depth=2)
+
+    # 4. Back matter (footnotes & references)
+    back_el = next((el for el in root.iter() if _local_tag(el.tag) == "back"), None)
+    if back_el is not None:
+        for el in back_el.iter():
+            tag = _local_tag(el.tag)
+            if tag == "fn":
+                _add(_render_xml_inline(el), "footnote", source_id=el.attrib.get("id"))
+        ref_list = next((el for el in back_el.iter() if _local_tag(el.tag) == "ref-list"), None)
+        if ref_list is not None:
+            _add("References", "heading", hlevel=2)
+            for r_i, ref in enumerate(ref_list, start=1):
+                if _local_tag(ref.tag) != "ref":
+                    continue
+                rtxt = normalize_whitespace(_render_xml_inline(ref))
+                if rtxt:
+                    if not re.match(r"^(?:\[\d+\]|\d+\.)", rtxt):
+                        rtxt = f"[{r_i}] {rtxt}"
+                    _add(rtxt, "reference", source_id=ref.attrib.get("id"))
+
+    # 5. Generic non-JATS XML fallback
+    if not blocks:
+        for el in root.iter():
+            tag = _local_tag(el.tag)
+            if tag in ("title", "heading", "h1", "h2", "h3"):
+                _add(_render_xml_inline(el), "title" if tag in ("title", "h1") and not blocks else "heading", source_id=el.attrib.get("id"))
+            elif tag in ("p", "paragraph", "text", "content", "abstract"):
+                _add(_render_xml_inline(el), "abstract" if tag == "abstract" else "paragraph", source_id=el.attrib.get("id"))
+
+    return blocks, {"backend": "jats_xml", "page_count": 1, "body_font_size": 10.0, "page_diagnostics": []}
+
+
+def extract_json_article(path: Path) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
+    """Extract structured blocks from Harbor material.json, primary-material.json, or inline case JSON."""
+    data = read_json(path)
+    blocks: List[Dict[str, Any]] = []
+    idx = 0
+    max_page = 1
+    last_emitted_section: Optional[str] = None
+
+    def _normalize_type(raw_type: Optional[str]) -> Optional[str]:
+        if not raw_type:
+            return None
+        low = str(raw_type).strip().lower()
+        mapping = {
+            "title": "title",
+            "abstract": "abstract",
+            "heading": "heading",
+            "section_heading": "heading",
+            "header": "heading",
+            "paragraph": "paragraph",
+            "para": "paragraph",
+            "body": "paragraph",
+            "text": "paragraph",
+            "caption": "caption",
+            "figure_caption": "caption",
+            "fig_caption": "caption",
+            "table_caption": "table_caption",
+            "table_header": "table_header",
+            "table_row": "table_row",
+            "equation": "equation",
+            "formula": "equation",
+            "footnote": "footnote",
+            "reference": "reference",
+            "references": "reference",
+        }
+        return mapping.get(low)
+
+    def _add(
+        txt: str,
+        ftype: Optional[str] = None,
+        page: int = 1,
+        hlevel: Optional[int] = None,
+        source_id: Optional[str] = None,
+    ) -> None:
+        nonlocal idx, max_page
+        t = normalize_whitespace(txt)
+        if not t:
+            return
+        idx += 1
+        max_page = max(max_page, page)
+        blk: Dict[str, Any] = {
+            "page": page,
+            "line_span": [idx, idx],
+            "text": t,
+            "forced_type": ftype,
+            "quality_flags": [],
+        }
+        if hlevel is not None:
+            blk["heading_level"] = hlevel
+        if source_id:
+            blk["source_id"] = source_id
+        blocks.append(blk)
+
+    def _ingest_paragraph_item(item: Any, default_type: Optional[str] = "paragraph", default_page: int = 1) -> None:
+        nonlocal last_emitted_section
+        if isinstance(item, str):
+            _add(item, default_type, page=default_page)
+            return
+        if not isinstance(item, dict):
+            return
+
+        sec_name = item.get("section") or item.get("section_title") or item.get("section_name") or item.get("heading")
+        if isinstance(sec_name, list):
+            sec_name = " > ".join(str(x) for x in sec_name if x)
+        if isinstance(sec_name, str) and sec_name.strip():
+            sec_clean = sec_name.strip()
+            if sec_clean != last_emitted_section and sec_clean.lower() not in ("title", "front matter"):
+                _add(sec_clean, "heading", page=int(item.get("page") or item.get("page_number") or default_page), hlevel=2)
+                last_emitted_section = sec_clean
+
+        page_val = int(item.get("page") or item.get("page_number") or default_page)
+        sid = item.get("paragraph_id") or item.get("unit_id") or item.get("id") or item.get("chunk_id")
+        sid_str = str(sid) if sid is not None else None
+        raw_t = _normalize_type(item.get("unit_type") or item.get("type") or item.get("role"))
+        if raw_t is None and isinstance(sec_name, str) and any(k in sec_name.lower() for k in ("abstract", "摘要")):
+            raw_t = "abstract"
+        ftype = raw_t or default_type
+
+        txt = item.get("text") or item.get("source_text") or item.get("content") or item.get("paragraph") or item.get("body")
+        if isinstance(txt, str) and txt.strip():
+            _add(txt, ftype, page=page_val, source_id=sid_str)
+        elif isinstance(item.get("paragraphs"), list):
+            for sub_p in item["paragraphs"]:
+                _ingest_paragraph_item(sub_p, default_type=default_type, default_page=page_val)
+
+    def _ingest_section(sec: Dict[str, Any], depth: int = 2) -> None:
+        nonlocal last_emitted_section
+        heading = sec.get("heading") or sec.get("title") or sec.get("name") or sec.get("section")
+        page_val = int(sec.get("page") or sec.get("page_number") or 1)
+        if isinstance(heading, str) and heading.strip():
+            _add(heading.strip(), "heading", page=page_val, hlevel=depth, source_id=str(sec.get("id")) if sec.get("id") else None)
+            last_emitted_section = heading.strip()
+        for list_k in ("paragraphs", "blocks", "units", "items", "chunks"):
+            if isinstance(sec.get(list_k), list):
+                for p in sec[list_k]:
+                    _ingest_paragraph_item(p, default_type="paragraph", default_page=page_val)
+        for txt_k in ("text", "content", "body"):
+            if isinstance(sec.get(txt_k), str) and sec[txt_k].strip():
+                for para in re.split(r"\n\s*\n", sec[txt_k]):
+                    _add(para, "paragraph", page=page_val)
+        for sub_sec in sec.get("subsections", []) or []:
+            if isinstance(sub_sec, dict):
+                _ingest_section(sub_sec, depth=min(6, depth + 1))
+
+    def _ingest_doc(obj: Any) -> None:
+        nonlocal last_emitted_section
+        if isinstance(obj, list):
+            for item in obj:
+                _ingest_paragraph_item(item, default_type="paragraph")
+            return
+        if not isinstance(obj, dict):
+            return
+
+        if isinstance(obj.get("title"), str) and obj["title"].strip():
+            _add(obj["title"], "title", hlevel=1)
+
+        abs_val = obj.get("abstract")
+        if isinstance(abs_val, str) and abs_val.strip():
+            _add("Abstract", "heading", hlevel=2)
+            last_emitted_section = "Abstract"
+            _add(abs_val, "abstract")
+        elif isinstance(abs_val, list) and abs_val:
+            _add("Abstract", "heading", hlevel=2)
+            last_emitted_section = "Abstract"
+            for ap in abs_val:
+                _ingest_paragraph_item(ap, default_type="abstract")
+
+        for sec in obj.get("sections", []) or []:
             if isinstance(sec, dict):
-                if sec.get("heading") or sec.get("title"):
-                    _add(str(sec.get("heading") or sec.get("title")), "heading")
-                if isinstance(sec.get("paragraphs"), list):
-                    for p in sec["paragraphs"]:
-                        _add(str(p), "paragraph")
-                elif isinstance(sec.get("text"), str):
-                    for p in re.split(r"\n\s*\n", sec["text"]):
-                        _add(p, "paragraph")
-        if isinstance(data.get("paragraphs"), list):
-            for p in data["paragraphs"]:
-                _add(str(p), "paragraph")
-        elif isinstance(data.get("text"), str) and not blocks:
-            for p in re.split(r"\n\s*\n", data["text"]):
-                _add(p, "paragraph")
-    return blocks, {"backend": "json_article", "page_count": 1, "body_font_size": 10.0, "page_diagnostics": []}
+                _ingest_section(sec, depth=2)
+
+        for list_k in ("paragraphs", "blocks", "units", "chunks", "segments", "passages", "excerpts"):
+            if isinstance(obj.get(list_k), list):
+                for p in obj[list_k]:
+                    _ingest_paragraph_item(p, default_type="paragraph")
+
+        if isinstance(obj.get("pages"), list):
+            for pg_i, pg in enumerate(obj["pages"], start=1):
+                if isinstance(pg, str):
+                    for para in re.split(r"\n\s*\n", pg):
+                        _add(para, "paragraph", page=pg_i)
+                elif isinstance(pg, dict):
+                    pno = int(pg.get("page") or pg.get("page_number") or pg_i)
+                    if isinstance(pg.get("blocks"), list):
+                        for b in pg["blocks"]:
+                            _ingest_paragraph_item(b, default_type="paragraph", default_page=pno)
+                    elif isinstance(pg.get("paragraphs"), list):
+                        for b in pg["paragraphs"]:
+                            _ingest_paragraph_item(b, default_type="paragraph", default_page=pno)
+                    elif isinstance(pg.get("text") or pg.get("content"), str):
+                        raw_p = str(pg.get("text") or pg.get("content"))
+                        for para in re.split(r"\n\s*\n", raw_p):
+                            _add(para, "paragraph", page=pno)
+
+        for cap_k, cap_type in (("figures", "caption"), ("captions", "caption"), ("tables", "table_caption")):
+            if isinstance(obj.get(cap_k), list):
+                for item in obj[cap_k]:
+                    if isinstance(item, str):
+                        _add(item, cap_type)
+                    elif isinstance(item, dict):
+                        lbl = str(item.get("label") or item.get("id") or "").strip()
+                        cap = str(item.get("caption") or item.get("text") or item.get("title") or "").strip()
+                        combined = f"{lbl}. {cap}".strip(". ") if lbl and lbl not in cap else cap
+                        if combined:
+                            _add(combined, cap_type, page=int(item.get("page") or 1), source_id=str(item.get("id")) if item.get("id") else None)
+                        if isinstance(item.get("headers"), list) and item["headers"]:
+                            _add("| " + " | ".join(str(h) for h in item["headers"]) + " |", "table_header", page=int(item.get("page") or 1))
+                        if isinstance(item.get("rows"), list):
+                            for r in item["rows"]:
+                                if isinstance(r, list):
+                                    _add("| " + " | ".join(str(c) for c in r) + " |", "table_row", page=int(item.get("page") or 1))
+
+        if isinstance(obj.get("references"), list) and obj["references"]:
+            _add("References", "heading", hlevel=2)
+            for ref in obj["references"]:
+                _ingest_paragraph_item(ref, default_type="reference")
+
+        for nested_k in ("materials", "documents", "articles", "papers"):
+            if isinstance(obj.get(nested_k), list):
+                for sub_doc in obj[nested_k]:
+                    if isinstance(sub_doc, dict):
+                        _ingest_doc(sub_doc)
+
+        if not blocks or (len(blocks) == 1 and blocks[0].get("forced_type") == "title"):
+            for txt_k in ("markdown", "full_text", "text", "content", "body", "source_text", "passage"):
+                raw_txt = obj.get(txt_k)
+                if isinstance(raw_txt, str) and raw_txt.strip():
+                    if re.search(r"(?:^|\n)#{1,6}\s+|\n\|.*\|\n\|[\s:\-\|]+\|", raw_txt):
+                        md_blks = _extract_markdown_from_string(raw_txt, page=1)
+                        # Avoid duplicating title if already added
+                        if blocks and md_blks and md_blks[0].get("forced_type") == "title" and md_blks[0]["text"] == blocks[0]["text"]:
+                            md_blks = md_blks[1:]
+                        blocks.extend(md_blks)
+                    else:
+                        for para in re.split(r"\n\s*\n", raw_txt):
+                            _add(para, "paragraph")
+                    break
+
+    _ingest_doc(data)
+    return blocks, {"backend": "json_article", "page_count": max_page, "body_font_size": 10.0, "page_diagnostics": []}
 
 
 def _classify_block_type(
@@ -1004,6 +1440,8 @@ def segment_document(
         raw_blocks, extract_meta = extract_docx(source_path)
     elif suffix in (".html", ".htm"):
         raw_blocks, extract_meta = extract_html(source_path)
+    elif suffix in (".xml", ".nxml"):
+        raw_blocks, extract_meta = extract_xml_article(source_path)
     elif suffix == ".json":
         raw_blocks, extract_meta = extract_json_article(source_path)
     else:
@@ -1047,6 +1485,8 @@ def segment_document(
             bbox_or_line["bbox"] = blk["bbox"]
         if blk.get("line_span") is not None:
             bbox_or_line["line_span"] = blk["line_span"]
+        if blk.get("source_id") is not None:
+            bbox_or_line["source_id"] = blk["source_id"]
 
         classified.append({
             "unit_type": utype,
@@ -1124,6 +1564,7 @@ def segment_document(
 
         sentences = split_sentences(src_text, slang)
         protected = extract_protected_tokens(src_text)
+        _masked_text, protected_spans = build_protected_spans(src_text)
         polarity = extract_polarity_cues(src_text, slang)
         bucket = _section_bucket(utype, item["section_path"])
 
@@ -1142,6 +1583,7 @@ def segment_document(
             "sentences": sentences,
             "sentence_count": len(sentences),
             "protected_tokens": protected,
+            "protected_spans": protected_spans,
             "polarity_cues": polarity,
             "quality_flags": flags,
             "in_scope": in_scope,

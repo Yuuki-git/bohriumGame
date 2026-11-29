@@ -27,9 +27,11 @@ if str(SCRIPT_DIR) not in sys.path:
 from build_glossary import term_matches_text
 from common import (
     UNCERTAINTY_TAGS,
+    build_protected_spans,
     extract_polarity_cues,
     extract_protected_tokens,
     read_json,
+    restore_protected_spans,
     split_sentences,
     utc_now_iso,
     write_json,
@@ -75,8 +77,9 @@ _STRONG_LIM_ZH = re.compile(r"仅在|仅仅|仅|只|唯独|除非|除了|限于|
 def load_translations(
     translations_dir: Optional[Path] = None,
     translations_files: Optional[List[Path]] = None,
+    parse_errors: Optional[List[Dict[str, Any]]] = None,
 ) -> Tuple[Dict[str, Dict[str, Any]], List[Dict[str, Any]]]:
-    """Load all translated unit records and flag duplicate unit_ids."""
+    """Load all translated unit records cleanly; flag duplicate unit_ids and JSON parse errors."""
     files: List[Path] = []
     if translations_dir and translations_dir.is_dir():
         for p in sorted(translations_dir.glob("*.json")):
@@ -91,7 +94,12 @@ def load_translations(
     duplicates: List[Dict[str, Any]] = []
 
     for f in files:
-        data = read_json(f)
+        try:
+            data = read_json(f)
+        except Exception as exc:
+            if parse_errors is not None:
+                parse_errors.append({"file": str(f), "error": str(exc)})
+            continue
         batch_id = f.stem
         items: List[Dict[str, Any]] = []
         if isinstance(data, dict):
@@ -195,6 +203,7 @@ def audit_translations(
     glossary_doc: Optional[Dict[str, Any]],
     trans_map: Dict[str, Dict[str, Any]],
     duplicates: List[Dict[str, Any]],
+    parse_errors: Optional[List[Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
     units = units_doc.get("units", [])
     in_scope = [u for u in units if u.get("in_scope", True)]
@@ -207,9 +216,30 @@ def audit_translations(
         e for e in ((glossary_doc or {}).get("entries") or [])
         if e.get("locked") and (e.get("target_term") or e.get("do_not_translate"))
     ]
+    locked_chem_targets: Dict[str, List[str]] = defaultdict(list)
+    for e in locked_terms:
+        t_val = (e.get("target_term") or "").strip()
+        if t_val:
+            for alias_src in [e["source_term"]] + list(e.get("aliases") or []):
+                if alias_src:
+                    locked_chem_targets[alias_src.strip().lower()].append(t_val)
 
     issues: List[Dict[str, Any]] = []
     manual_review_items: List[Dict[str, Any]] = []
+
+    for pe in parse_errors or []:
+        _add_issue(
+            issues,
+            severity="CRITICAL",
+            category="completeness",
+            code="BATCH_PARSE_ERROR",
+            unit_id=None,
+            page=None,
+            section_bucket=None,
+            batch_id=Path(pe["file"]).stem,
+            message=f"Failed to parse translation batch file {pe['file']}: {pe['error']}",
+            suggestion="Fix JSON syntax in the malformed batch file and re-run audit.",
+        )
 
     # 1. Duplicate and unknown unit_ids
     for dup in duplicates:
@@ -278,10 +308,10 @@ def audit_translations(
             continue
 
         batch_id = rec.get("_batch_id")
-        tgt_text = str(rec.get("target_text") or "").strip()
+        raw_tgt_text = str(rec.get("target_text") or "").strip()
         u_uncertainty = list(rec.get("uncertainty_flags") or [])
 
-        if not tgt_text:
+        if not raw_tgt_text:
             _add_issue(
                 issues,
                 severity="CRITICAL",
@@ -296,6 +326,44 @@ def audit_translations(
                 suggestion=f"Provide a complete translation (or explicit [IMAGE_ONLY]/[MANUAL_REVIEW] note) for {uid}.",
             )
             continue
+
+        # Restore PDFMathTranslate-style {v0}/{v1} placeholders if translator used masked mode
+        u_spans = u.get("protected_spans")
+        if u_spans is None:
+            _, u_spans = build_protected_spans(src_text)
+        tgt_text, missing_ph, unknown_ph = restore_protected_spans(raw_tgt_text, u_spans)
+        for mph in missing_ph:
+            token_checks_total += 1
+            _add_issue(
+                issues,
+                severity="CRITICAL",
+                category="protected_tokens",
+                code="PLACEHOLDER_LOST",
+                unit_id=uid,
+                page=page,
+                section_bucket=bucket,
+                batch_id=batch_id,
+                message=f"Masked placeholder {mph} was dropped in {uid}.",
+                source_excerpt=src_text,
+                target_excerpt=raw_tgt_text,
+                suggestion=f"Restore placeholder or exact verbatim span {mph} in {uid}.",
+            )
+        for uph in unknown_ph:
+            token_checks_total += 1
+            _add_issue(
+                issues,
+                severity="ERROR",
+                category="protected_tokens",
+                code="PLACEHOLDER_UNKNOWN",
+                unit_id=uid,
+                page=page,
+                section_bucket=bucket,
+                batch_id=batch_id,
+                message=f"Unknown placeholder {uph} found in {uid} (not defined in unit protected_spans).",
+                source_excerpt=src_text,
+                target_excerpt=raw_tgt_text,
+                suggestion=f"Remove or correct fabricated placeholder {uph} in {uid}.",
+            )
 
         covered_units += 1
 
@@ -371,10 +439,12 @@ def audit_translations(
 
         # Skip strict prose checks on verbatim references/equations
         is_verbatim_type = (utype in ("reference", "equation")) or ("do_not_translate_verbatim" in qflags)
+        u_src_lang = u.get("source_lang") if u.get("source_lang") in ("en", "zh") else src_lang
+        already_in_target_lang = (u.get("source_lang") == tgt_lang)
 
         # Untranslated source leakage check
-        if not is_verbatim_type and len(src_text) >= 40:
-            if src_lang == "en" and tgt_lang == "zh":
+        if not is_verbatim_type and not already_in_target_lang and len(src_text) >= 40:
+            if u_src_lang == "en" and tgt_lang == "zh":
                 cjk_cnt = len(re.findall(r"[\u4e00-\u9fff]", tgt_text))
                 if cjk_cnt < 3:
                     _add_issue(
@@ -391,7 +461,7 @@ def audit_translations(
                         target_excerpt=tgt_text,
                         suggestion="Translate the full unit into academic Chinese.",
                     )
-            elif src_lang == "zh" and tgt_lang == "en":
+            elif u_src_lang == "zh" and tgt_lang == "en":
                 latin_cnt = len(re.findall(r"[A-Za-z]", tgt_text))
                 cjk_cnt = len(re.findall(r"[\u4e00-\u9fff]", tgt_text))
                 if latin_cnt < 10 and cjk_cnt > 10:
@@ -661,12 +731,63 @@ def audit_translations(
                     suggestion=f"Restore exact unit '{sunit}' in {uid}.",
                 )
 
+        # 3i. Inline LaTeX formulas ($...$, \(...\))
+        tgt_no_ws = re.sub(r"\s+", "", tgt_text)
+        for fm in src_toks.get("inline_formulas", []):
+            token_checks_total += 1
+            fm_compact = re.sub(r"\s+", "", fm)
+            fm_inner = re.sub(r"\s+", "", fm.strip("$"))
+            if fm in tgt_text or fm_compact in tgt_no_ws or (len(fm_inner) >= 3 and fm_inner in tgt_no_ws):
+                token_checks_passed += 1
+            else:
+                _add_issue(
+                    issues,
+                    severity="ERROR",
+                    category="protected_tokens",
+                    code="FORMULA_MISMATCH",
+                    unit_id=uid,
+                    page=page,
+                    section_bucket=bucket,
+                    batch_id=batch_id,
+                    message=f"Inline formula '{fm}' from source is missing or altered in {uid}.",
+                    source_excerpt=src_text,
+                    target_excerpt=tgt_text,
+                    suggestion=f"Keep inline formula '{fm}' verbatim (or use its {{vN}} placeholder).",
+                )
+
+        # 3j. Chemical formulas / symbols (accept verbatim OR locked glossary target if mapped)
+        if utype != "reference":
+            for chem in src_toks.get("chemical_or_symbols", []):
+                token_checks_total += 1
+                alt_targets = locked_chem_targets.get(chem.lower(), [])
+                if (
+                    chem in tgt_text
+                    or chem.lower() in tgt_text.lower()
+                    or any(term_matches_text(at, tgt_text) for at in alt_targets)
+                ):
+                    token_checks_passed += 1
+                else:
+                    _add_issue(
+                        issues,
+                        severity="ERROR",
+                        category="protected_tokens",
+                        code="CHEMICAL_FORMULA_MISMATCH",
+                        unit_id=uid,
+                        page=page,
+                        section_bucket=bucket,
+                        batch_id=batch_id,
+                        message=f"Chemical formula/symbol '{chem}' from source is missing or altered in {uid}.",
+                        source_excerpt=src_text,
+                        target_excerpt=tgt_text,
+                        suggestion=f"Keep chemical formula '{chem}' verbatim in {uid}.",
+                    )
+
         # 4. Polarity, Negation, Limitation & Contrast Guard (on prose units)
         if utype in ("abstract", "paragraph", "caption", "footnote") and not is_verbatim_type:
             tgt_pol = extract_polarity_cues(tgt_text, tgt_lang)
 
             # 4a. Critical statistical non-significance guard
-            has_stat_neg = bool(_STRONG_STAT_NEG_EN.search(src_text) if src_lang == "en" else _STRONG_STAT_NEG_ZH.search(src_text))
+            has_stat_neg = bool(_STRONG_STAT_NEG_EN.search(src_text) if u_src_lang == "en" else _STRONG_STAT_NEG_ZH.search(src_text))
             if has_stat_neg:
                 polarity_checks_total += 1
                 if tgt_pol.get("negation"):
@@ -688,7 +809,7 @@ def audit_translations(
                     )
 
             # 4b. General strong negation guard
-            elif bool(_STRONG_NEG_EN.search(src_text) if src_lang == "en" else _STRONG_NEG_ZH.search(src_text)):
+            elif bool(_STRONG_NEG_EN.search(src_text) if u_src_lang == "en" else _STRONG_NEG_ZH.search(src_text)):
                 polarity_checks_total += 1
                 if tgt_pol.get("negation"):
                     polarity_checks_passed += 1
@@ -709,7 +830,7 @@ def audit_translations(
                     )
 
             # 4c. Limitation / exclusive scope guard
-            if bool(_STRONG_LIM_EN.search(src_text) if src_lang == "en" else _STRONG_LIM_ZH.search(src_text)):
+            if bool(_STRONG_LIM_EN.search(src_text) if u_src_lang == "en" else _STRONG_LIM_ZH.search(src_text)):
                 polarity_checks_total += 1
                 if tgt_pol.get("limitation"):
                     polarity_checks_passed += 1
@@ -751,9 +872,9 @@ def audit_translations(
                     )
 
         # 5. Length Ratio & Truncation / Summarization Guard
-        if utype in ("abstract", "paragraph", "caption") and len(src_text) >= 180 and not is_verbatim_type:
+        if utype in ("abstract", "paragraph", "caption") and len(src_text) >= 180 and not is_verbatim_type and not already_in_target_lang:
             ratio = len(tgt_text) / max(1, len(src_text))
-            if src_lang == "en" and tgt_lang == "zh":
+            if u_src_lang == "en" and tgt_lang == "zh":
                 if ratio < 0.17:
                     _add_issue(
                         issues,
@@ -784,7 +905,7 @@ def audit_translations(
                         target_excerpt=tgt_text,
                         suggestion="Check for unintended repetition or ungrounded commentary.",
                     )
-            elif src_lang == "zh" and tgt_lang == "en":
+            elif u_src_lang == "zh" and tgt_lang == "en":
                 if ratio < 1.1:
                     _add_issue(
                         issues,
@@ -854,6 +975,8 @@ def audit_translations(
             "page": unit_by_id.get(uid, {}).get("page"),
             "batch_id": trans_map.get(uid, {}).get("_batch_id"),
             "defect_count": len(defs),
+            "source_excerpt": (unit_by_id.get(uid, {}).get("source_text") or "")[:280],
+            "current_target_excerpt": str((trans_map.get(uid) or {}).get("target_text") or "")[:280],
             "defects": defs,
         }
         for uid, defs in sorted(repair_map.items())
@@ -917,9 +1040,18 @@ def render_audit_markdown(report: Dict[str, Any]) -> str:
         "",
     ]
     if report["repair_queue"]:
-        lines.extend(["## Priority Repair Queue (CRITICAL / ERROR)", ""])
+        lines.extend([
+            "## Priority Repair Queue — Pass-2 Targeted Reflection (CRITICAL / ERROR)",
+            "",
+            "Perform focused reflection repair ONLY on the units below (verify terminology lock, polarity/hedging, numeric/formula exactness, and coreference; then re-run `audit`).",
+            "",
+        ])
         for item in report["repair_queue"]:
             lines.append(f"### `{item['unit_id']}` (Page {item['page']}, Batch `{item['batch_id']}`)")
+            if item.get("source_excerpt"):
+                lines.append(f"- **Source**: {item['source_excerpt']}")
+            if item.get("current_target_excerpt"):
+                lines.append(f"- **Current Target**: {item['current_target_excerpt']}")
             for d in item["defects"]:
                 lines.append(f"- **[{d['severity']}] `{d['code']}`**: {d['message']}")
                 if d.get("suggestion"):
@@ -957,9 +1089,10 @@ def main() -> int:
 
     units_doc = read_json(args.units)
     glossary_doc = read_json(args.glossary) if (args.glossary and args.glossary.is_file()) else None
-    trans_map, duplicates = load_translations(args.translations_dir, args.translations_file)
+    parse_errors: List[Dict[str, Any]] = []
+    trans_map, duplicates = load_translations(args.translations_dir, args.translations_file, parse_errors=parse_errors)
 
-    report = audit_translations(units_doc, glossary_doc, trans_map, duplicates)
+    report = audit_translations(units_doc, glossary_doc, trans_map, duplicates, parse_errors=parse_errors)
     write_json(args.out_json, report)
     if args.out_md:
         write_text(args.out_md, render_audit_markdown(report))

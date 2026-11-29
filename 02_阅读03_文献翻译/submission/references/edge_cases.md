@@ -58,5 +58,5 @@ This guide specifies deterministic handling for noisy, incomplete, or non-standa
 
 - **Partial Range Requests**: When `case.json` or `task.md` asks to translate only a specific section, page range, or paragraph range, pass `--pages`, `--sections`, or `--unit-range` to `prepare` / `segment_source.py`. Out-of-scope units remain indexed in `units.json` (`in_scope: false`) for document context without wasting tokens.
 - **Huge Papers (64 Requests / 900s / 16384 Tokens Budget)**:
-  - `plan_chunks.py` automatically checks `total_chars` against `--max-batches 24` and widens batch sizes (`effective_max_chars` up to 10500) so the entire translation fits comfortably within budget while reserving requests for glossary locking, auditing, and surgical repair.
-  - Write EVERY completed batch immediately to `/app/work/translations/batch_XX.json` and periodically run `export` if time/budget gets tight so `/app/output/result.json` always holds an honest, complete-so-far deliverable.
+  - Short/medium inputs (`<= 30` units & `<= 9000` chars) automatically use Quick Single-Batch mode (`batch_01.json`); long papers automatically widen batch sizes against `--max-batches 18` (`effective_max_chars` up to 11000) so the full workflow finishes comfortably within budget while reserving requests for audit and Pass-2 reflection repair.
+  - Write EVERY completed batch immediately to `/app/work/translations/batch_XX.json` and periodically run `export --allow-partial` if time/budget gets tight so `/app/output/result.json` always holds an honest, compact deliverable.

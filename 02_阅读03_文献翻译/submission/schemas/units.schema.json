@@ -68,6 +68,7 @@
           },
           "sentence_count": { "type": "integer", "minimum": 0 },
           "protected_tokens": { "type": "object" },
+          "protected_spans": { "type": "array", "items": { "type": "object" } },
           "polarity_cues": { "type": "object" },
           "quality_flags": { "type": "array", "items": { "type": "string" } },
           "in_scope": { "type": "boolean" },

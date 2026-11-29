@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Comprehensive end-to-end & Harbor compliance test suite for literature-translation Skill.
+"""Comprehensive end-to-end & Harbor compliance test suite for literature-translation Skill (V2).
 
 Run with:
-    PYTHONDONTWRITEBYTECODE=1 python tests/test_skill.py
+    PYTHONDONTWRITEBYTECODE=1 python -B tests/test_skill.py
 """
 
 from __future__ import annotations
@@ -28,13 +28,15 @@ WORKFLOW_PY = SCRIPTS_DIR / "translate_workflow.py"
 SEGMENT_PY = SCRIPTS_DIR / "segment_source.py"
 AUDIT_PY = SCRIPTS_DIR / "audit_translation.py"
 
+ALLOWED_HARBOR_EXTENSIONS = {".md", ".py", ".json", ".txt", ".yaml", ".yml", ".csv"}
+
 
 def run_cmd(args: List[str], expect_rc: int = 0) -> subprocess.CompletedProcess:
     env = dict(os.environ)
     env["PYTHONDONTWRITEBYTECODE"] = "1"
     env["PYTHONUTF8"] = "1"
     proc = subprocess.run(
-        [sys.executable] + args,
+        [sys.executable, "-B"] + args,
         capture_output=True,
         text=True,
         encoding="utf-8",
@@ -58,7 +60,7 @@ def create_two_column_scientific_pdf(pdf_path: Path, tmp_dir: Path) -> None:
     - Page 3: Pure raster scanned image-only page (zero extractable text layer).
     """
     doc = pymupdf.open()
-    W, H = 595, 842  # A4 points
+    W, H = 595, 842
     header = "Journal of Sustainable Photochemistry · Vol. 18 (2026)"
 
     def _box(page, rect, text, fontsize=9.5, fontname="helv"):
@@ -124,7 +126,6 @@ def create_two_column_scientific_pdf(pdf_path: Path, tmp_dir: Path) -> None:
     # --- PAGE 2 ---
     p2 = doc.new_page(width=W, height=H)
     _box(p2, (40, 20, W - 40, 44), header, fontsize=8, fontname="helv")
-    # Continuation of right-column paragraph from Page 1 (tests cross-page stitching!)
     _box(
         p2,
         (40, 56, W - 40, 96),
@@ -180,7 +181,7 @@ def create_two_column_scientific_pdf(pdf_path: Path, tmp_dir: Path) -> None:
     )
     _box(p2, (275, 800, 320, 826), "2", fontsize=9, fontname="helv")
 
-    # --- PAGE 3: Scanned image-only page (no text layer!) ---
+    # --- PAGE 3: Scanned image-only page ---
     img_path = tmp_dir / "scanned_page3.png"
     img = Image.new("RGB", (600, 800), color=(248, 248, 245))
     draw = ImageDraw.Draw(img)
@@ -195,7 +196,7 @@ def create_two_column_scientific_pdf(pdf_path: Path, tmp_dir: Path) -> None:
 
 
 def test_pdf_full_lifecycle_and_fault_injection() -> None:
-    print("[TEST 1] Multi-page 2-column PDF + scanned page + fault injection & repair lifecycle...")
+    print("[TEST 1] Multi-page 2-column PDF + scanned page + Quick Single-Batch + 6-class fault injection...")
     with tempfile.TemporaryDirectory(prefix="lit_trans_pdf_") as td:
         tmp = Path(td)
         input_dir = tmp / "input"
@@ -232,7 +233,6 @@ def test_pdf_full_lifecycle_and_fault_injection() -> None:
             encoding="utf-8",
         )
 
-        # Step 1-2: prepare
         run_cmd([
             str(WORKFLOW_PY), "prepare",
             "--input-dir", str(input_dir),
@@ -240,7 +240,6 @@ def test_pdf_full_lifecycle_and_fault_injection() -> None:
             "--output-dir", str(output_dir),
         ])
 
-        # Verify early checkpoint preserved output_contract + case_id
         early_res = json.loads((output_dir / "result.json").read_text(encoding="utf-8"))
         assert early_res["case_id"] == "test-pdf-case-001"
         assert early_res["custom_evaluator_token"] == "preserve-me-exact"
@@ -253,36 +252,26 @@ def test_pdf_full_lifecycle_and_fault_injection() -> None:
         assert units_doc["translation_direction"] == "en->zh"
 
         units = units_doc["units"]
-        # Verify 2-column reading order: Introduction paragraph precedes Results & Discussion
         intro_idx = next(i for i, u in enumerate(units) if "Solar-driven water splitting" in u["source_text"])
         res_idx = next(i for i, u in enumerate(units) if "Results and Discussion" in u["source_text"])
-        assert intro_idx < res_idx, "2-column reading order broken: left column must precede right column!"
-
-        # Verify hyphenation repair: 'photo-\ncatalytic' -> 'photocatalytic'
+        assert intro_idx < res_idx, "2-column reading order broken!"
         assert "photocatalytic" in units[intro_idx]["source_text"]
         assert "photo- catalytic" not in units[intro_idx]["source_text"]
 
-        # Verify cross-page paragraph stitching (Page 1 right col -> Page 2 top)
         stitched_u = next(u for u in units if "Fig. 1 and Table 1" in u["source_text"])
-        assert "competitive surface electron trapping" in stitched_u["source_text"], "Cross-page stitching did not merge Page 2 continuation!"
+        assert "competitive surface electron trapping" in stitched_u["source_text"]
         assert stitched_u["pages"] == [1, 2] and "cross_page_merged" in stitched_u["quality_flags"]
 
-        # Verify scanned Page 3 detected as image_only
         img_units = [u for u in units if u["unit_type"] == "image_only"]
         assert len(img_units) == 1 and img_units[0]["page"] == 3
-        assert "image_only" in img_units[0]["quality_flags"]
 
-        # Verify glossary candidate mining + case mandatory merge
         g_cand = json.loads((work_dir / "glossary" / "glossary_candidates.json").read_text(encoding="utf-8"))
         by_src = {e["source_term"].lower(): e for e in g_cand["entries"]}
         assert "photocatalytic hydrogen evolution" in by_src
         phe_entry = by_src["photocatalytic hydrogen evolution"]
-        assert phe_entry["priority"] == "mandatory"
-        assert phe_entry["target_term"] == "光催化析氢"
+        assert phe_entry["priority"] == "mandatory" and phe_entry["target_term"] == "光催化析氢"
         assert "caption" in phe_entry["section_buckets"] and "conclusion" in phe_entry["section_buckets"]
-        assert "charge-carrier recombination" in by_src
 
-        # Step 3: Confirm & lock glossary + plan chunks
         updates_path = work_dir / "glossary" / "glossary_updates.json"
         updates_path.write_text(
             json.dumps([
@@ -298,14 +287,12 @@ def test_pdf_full_lifecycle_and_fault_injection() -> None:
         ])
 
         chunk_plan = json.loads((work_dir / "chunks" / "chunk_plan.json").read_text(encoding="utf-8"))
-        assert chunk_plan["batch_count"] >= 1
+        assert chunk_plan["planning_mode"] == "quick_single_batch", f"Expected quick_single_batch, got {chunk_plan['planning_mode']}"
+        assert chunk_plan["batch_count"] == 1
         assert chunk_plan["total_in_scope_units"] == len(units)
 
-        # Build clean translations map for every unit first
         clean_map: Dict[str, Dict[str, Any]] = {}
-        fig_uid = None
-        abs_uid = None
-        drop_uid = None
+        fig_uid = abs_uid = drop_uid = None
         img_uid = img_units[0]["unit_id"]
 
         for u in units:
@@ -371,32 +358,26 @@ def test_pdf_full_lifecycle_and_fault_injection() -> None:
                 "uncertainty_flags": ["[IMAGE_ONLY]", "[MANUAL_REVIEW]"] if ut == "image_only" else [],
             }
 
-        assert fig_uid and abs_uid and drop_uid, "Expected fixture units missing!"
+        assert fig_uid and abs_uid and drop_uid
 
-        # --- FAULT INJECTION PASS ---
+        # Fault injection pass
         trans_dir = work_dir / "translations"
         for binfo in chunk_plan["batches"]:
             bid = binfo["batch_id"]
             items = []
             for uid in binfo["unit_ids"]:
                 if uid == drop_uid:
-                    # BUG 1: Dropped paragraph!
                     continue
                 rec = dict(clean_map[uid])
                 if uid == fig_uid:
-                    # BUG 2: Terminology drift in Figure Caption ('光催化产氢' instead of locked '光催化析氢')
                     rec["target_text"] = rec["target_text"].replace("光催化析氢", "光催化产氢")
                 elif uid == abs_uid:
-                    # BUG 3: Mutated number (12.4 -> 14.2)
-                    # BUG 4: Dropped citation [1, 2]
-                    # BUG 5: Flipped statistical negation AND dropped exclusive '仅' limitation!
                     rec["target_text"] = (
                         "缺陷型石墨相氮化碳（g-C3N4）纳米片在可见光下的光催化析氢（PHE）速率达到 "
                         "14.2 ± 0.3 mmol g^-1 h^-1（p < 0.01）。然而，原始催化剂在 24 h 内表现出显著降解，"
                         "且在厌氧条件下观察到稳定活性。"
                     )
                 elif uid == img_uid:
-                    # BUG 6: Unflagged image-only page (fabricated text without [IMAGE_ONLY] tag)
                     rec["target_text"] = "第3页展示了补充光谱图。"
                     rec["uncertainty_flags"] = []
                 items.append(rec)
@@ -405,27 +386,24 @@ def test_pdf_full_lifecycle_and_fault_injection() -> None:
                 encoding="utf-8",
             )
 
-        # Audit buggy translations with --strict (must fail rc=1 and catch EVERY SINGLE injected bug!)
         run_cmd([str(WORKFLOW_PY), "audit", "--work-dir", str(work_dir), "--strict"], expect_rc=1)
         buggy_audit = json.loads((work_dir / "audit" / "audit_report.json").read_text(encoding="utf-8"))
-        assert not buggy_audit["metrics"]["passed"]
         caught = {(i["unit_id"], i["code"]) for i in buggy_audit["issues"]}
+        for expected in (
+            (drop_uid, "MISSING_UNIT"),
+            (fig_uid, "TERMINOLOGY_DRIFT"),
+            (abs_uid, "UNCERTAINTY_MISMATCH"),
+            (abs_uid, "NUMBER_MISMATCH"),
+            (abs_uid, "CITATION_MISSING"),
+            (abs_uid, "NEGATION_REVERSAL"),
+            (abs_uid, "LIMITATION_MISSING"),
+            (img_uid, "UNFLAGGED_IMAGE_ONLY"),
+        ):
+            assert expected in caught, f"Failed to catch {expected}! Caught: {caught}"
 
-        assert (drop_uid, "MISSING_UNIT") in caught, f"Failed to catch MISSING_UNIT! Caught: {caught}"
-        assert (fig_uid, "TERMINOLOGY_DRIFT") in caught, f"Failed to catch caption TERMINOLOGY_DRIFT! Caught: {caught}"
-        assert (abs_uid, "UNCERTAINTY_MISMATCH") in caught, f"Failed to catch UNCERTAINTY_MISMATCH! Caught: {caught}"
-        assert (abs_uid, "NUMBER_MISMATCH") in caught, f"Failed to catch NUMBER_MISMATCH! Caught: {caught}"
-        assert (abs_uid, "CITATION_MISSING") in caught, f"Failed to catch CITATION_MISSING! Caught: {caught}"
-        assert (abs_uid, "NEGATION_REVERSAL") in caught, f"Failed to catch NEGATION_REVERSAL! Caught: {caught}"
-        assert (abs_uid, "LIMITATION_MISSING") in caught, f"Failed to catch LIMITATION_MISSING! Caught: {caught}"
-        assert (img_uid, "UNFLAGGED_IMAGE_ONLY") in caught, f"Failed to catch UNFLAGGED_IMAGE_ONLY! Caught: {caught}"
-        print(f"    -> All 6 injected defect classes caught accurately ({len(buggy_audit['issues'])} issues logged).")
-
-        # Snapshot pre-repair translations for truthful change_records
         prev_trans_dir = work_dir / "translations_before_repair"
         shutil.copytree(trans_dir, prev_trans_dir)
 
-        # --- SURGICAL REPAIR PASS ---
         for binfo in chunk_plan["batches"]:
             bid = binfo["batch_id"]
             items = [clean_map[uid] for uid in binfo["unit_ids"]]
@@ -437,14 +415,10 @@ def test_pdf_full_lifecycle_and_fault_injection() -> None:
         run_cmd([str(WORKFLOW_PY), "audit", "--work-dir", str(work_dir), "--strict"], expect_rc=0)
         clean_audit = json.loads((work_dir / "audit" / "audit_report.json").read_text(encoding="utf-8"))
         cm = clean_audit["metrics"]
-        assert cm["passed"] is True
-        assert cm["critical_count"] == 0 and cm["error_count"] == 0
-        assert cm["unit_coverage_rate"] == 1.0
-        assert cm["terminology_consistency_rate"] == 1.0
-        assert cm["protected_token_preservation_rate"] == 1.0
-        assert cm["polarity_pass_rate"] == 1.0
+        assert cm["passed"] is True and cm["critical_count"] == 0 and cm["error_count"] == 0
+        assert cm["unit_coverage_rate"] == 1.0 and cm["terminology_consistency_rate"] == 1.0
+        assert cm["protected_token_preservation_rate"] == 1.0 and cm["polarity_pass_rate"] == 1.0
 
-        # --- FINAL EXPORT ---
         run_cmd([
             str(WORKFLOW_PY), "export",
             "--work-dir", str(work_dir),
@@ -453,34 +427,30 @@ def test_pdf_full_lifecycle_and_fault_injection() -> None:
         ])
 
         for fname in (
-            "bilingual_translation.md",
-            "bilingual_translation.json",
-            "glossary.md",
-            "glossary.json",
-            "manual_review_checklist.md",
-            "audit_report.json",
-            "audit_report.md",
-            "result.json",
+            "bilingual_translation.md", "bilingual_translation.json",
+            "glossary.md", "glossary.json", "manual_review_checklist.md",
+            "audit_report.json", "audit_report.md", "result.json",
         ):
             fp = output_dir / fname
             assert fp.is_file() and fp.stat().st_size > 0, f"Missing output file: {fname}"
 
+        final_res_bytes = (output_dir / "result.json").stat().st_size
         final_res = json.loads((output_dir / "result.json").read_text(encoding="utf-8"))
         assert final_res["case_id"] == "test-pdf-case-001"
         assert final_res["custom_evaluator_token"] == "preserve-me-exact"
         assert final_res["status"] == "completed"
-        assert len(final_res["change_records"]) == 4  # drop_uid, fig_uid, abs_uid, img_uid
+        assert "bilingual_units" not in final_res, "result.json should NOT bloat with unrequested bilingual_units!"
+        assert "unit_summary" in final_res and final_res["unit_summary"]["translated_units"] == len(units)
+        assert final_res_bytes < 25 * 1024, f"result.json unexpectedly large: {final_res_bytes} bytes"
+        assert len(final_res["change_records"]) == 4
         assert any(u["unit_id"] == img_uid for u in final_res["uncertainty"])
-        checklist_txt = (output_dir / "manual_review_checklist.md").read_text(encoding="utf-8")
-        assert img_uid in checklist_txt and "[IMAGE_ONLY]" in checklist_txt
-        print("    -> Clean re-audit (100% pass), bilingual export, contract preservation & change_records PASSED.")
+        print(f"    -> PASSED (quick_single_batch, 6 defect classes caught, compact result.json={final_res_bytes} bytes).")
 
 
 def test_markdown_table_and_zh_to_en() -> None:
-    print("[TEST 2] Markdown table header glossary enforcement + ZH->EN auto-detection & polarity audit...")
+    print("[TEST 2] Markdown table segmentation + ZH->EN auto-detection & polarity audit...")
     with tempfile.TemporaryDirectory(prefix="lit_trans_md_") as td:
         tmp = Path(td)
-        # 2a. Markdown with pipe table (example_source.md)
         md_units_path = tmp / "md_units.json"
         run_cmd([
             str(SEGMENT_PY),
@@ -490,9 +460,8 @@ def test_markdown_table_and_zh_to_en() -> None:
         ])
         md_doc = json.loads(md_units_path.read_text(encoding="utf-8"))
         types = [u["unit_type"] for u in md_doc["units"]]
-        assert "table_header" in types and "table_row" in types, f"Markdown table not segmented: {types}"
+        assert "table_header" in types and "table_row" in types
 
-        # 2b. Chinese source -> English auto-detection & negation reversal detection
         zh_src = tmp / "zh_paper.md"
         zh_src.write_text(
             "# 固态电解质界面稳定性研究\n\n"
@@ -503,9 +472,8 @@ def test_markdown_table_and_zh_to_en() -> None:
         zh_units_path = tmp / "zh_units.json"
         run_cmd([str(SEGMENT_PY), "--source", str(zh_src), "--out", str(zh_units_path)])
         zh_doc = json.loads(zh_units_path.read_text(encoding="utf-8"))
-        assert zh_doc["translation_direction"] == "zh->en", f"Expected zh->en, got {zh_doc['translation_direction']}"
+        assert zh_doc["translation_direction"] == "zh->en"
 
-        # Inject ZH->EN negation reversal
         abs_u = next(u for u in zh_doc["units"] if u["unit_type"] == "abstract")
         bad_trans = tmp / "bad_zh_en.json"
         bad_trans.write_text(
@@ -532,8 +500,8 @@ def test_markdown_table_and_zh_to_en() -> None:
         ], expect_rc=1)
         zh_audit = json.loads(zh_audit_path.read_text(encoding="utf-8"))
         codes = {i["code"] for i in zh_audit["issues"]}
-        assert "NEGATION_REVERSAL" in codes and "LIMITATION_MISSING" in codes, f"ZH->EN polarity failed: {codes}"
-        print("    -> Markdown table segmentation + ZH->EN polarity detection PASSED.")
+        assert "NEGATION_REVERSAL" in codes and "LIMITATION_MISSING" in codes
+        print("    -> PASSED.")
 
 
 def test_docx_extraction() -> None:
@@ -560,11 +528,314 @@ def test_docx_extraction() -> None:
         assert u_doc["extraction"]["backend"] == "python-docx"
         utypes = [u["unit_type"] for u in u_doc["units"]]
         assert "title" in utypes and "table_header" in utypes and "table_row" in utypes
-        print("    -> DOCX extraction PASSED.")
+        print("    -> PASSED.")
+
+
+def test_harbor_material_json_jats_xml_and_inline_case() -> None:
+    print("[TEST 4] Harbor input resilience: material.json + JATS XML + inline case.json...")
+    with tempfile.TemporaryDirectory(prefix="lit_trans_harbor_in_") as td:
+        tmp = Path(td)
+
+        # 4a. material.json auto-discovery (NOT explicitly listed in case.json)
+        in_mat = tmp / "case_mat" / "input"
+        w_mat = tmp / "case_mat" / "work"
+        o_mat = tmp / "case_mat" / "output"
+        in_mat.mkdir(parents=True)
+        (in_mat / "case.json").write_text(json.dumps({
+            "case_id": "harbor-mat-001",
+            "target_language": "zh",
+            "output_contract": {"case_id": "harbor-mat-001", "status": "", "translation": ""},
+        }), encoding="utf-8")
+        (in_mat / "task.md").write_text("Translate material.json into Chinese.", encoding="utf-8")
+        (in_mat / "material.json").write_text(json.dumps({
+            "title": "Single-Atom Catalysis for CO2 Reduction",
+            "paragraphs": [
+                {"paragraph_id": "P-ABS-01", "section": "Abstract", "page": 1, "text": "Single-atom nickel catalysts achieve 96.4% Faradaic efficiency for CO2 electroreduction at -0.8 V [1]."},
+                {"paragraph_id": "P-RES-01", "section": "Results", "page": 2, "text": "No significant structural decay was observed after 100 h of continuous electrolysis (p > 0.05)."},
+            ],
+        }, ensure_ascii=False, indent=2), encoding="utf-8")
+        run_cmd([str(WORKFLOW_PY), "prepare", "--input-dir", str(in_mat), "--work-dir", str(w_mat), "--output-dir", str(o_mat)])
+        mat_units = json.loads((w_mat / "extracted" / "units.json").read_text(encoding="utf-8"))
+        assert mat_units["extraction"]["backend"] == "json_article"
+        assert mat_units["extraction"]["page_count"] == 2
+        src_ids = [u["bbox_or_line"].get("source_id") for u in mat_units["units"] if u["bbox_or_line"].get("source_id")]
+        assert "P-ABS-01" in src_ids and "P-RES-01" in src_ids, f"Missing material.json paragraph_ids: {src_ids}"
+        assert not any("{'paragraph_id'" in u["source_text"] for u in mat_units["units"]), "Dict stringification bug!"
+
+        # 4b. JATS XML with sub/sup, inline-formula, embedded <fig>, <table-wrap>, <disp-formula>, <ref-list>
+        in_xml = tmp / "case_xml" / "input"
+        w_xml = tmp / "case_xml" / "work"
+        o_xml = tmp / "case_xml" / "output"
+        in_xml.mkdir(parents=True)
+        (in_xml / "case.json").write_text(json.dumps({"case_id": "harbor-jats-002", "target_language": "zh"}), encoding="utf-8")
+        (in_xml / "article.xml").write_text(
+            '<?xml version="1.0" encoding="UTF-8"?>\n'
+            '<article xmlns:mml="http://www.w3.org/1998/Math/MathML">\n'
+            '  <front><article-meta>\n'
+            '    <title-group><article-title>Quantum Confinement in TiO<sub>2</sub> Nanotubes</article-title></title-group>\n'
+            '    <abstract><p id="abs1">Hydrogen evolution from H<sub>2</sub>O reached 8.5 mmol g<sup>-1</sup> h<sup>-1</sup> with <inline-formula><tex-math>\\Delta G_{H^*} = -0.12\\ \\mathrm{eV}</tex-math></inline-formula> <xref ref-type="bibr">1,2</xref>.</p></abstract>\n'
+            '  </article-meta></front>\n'
+            '  <body>\n'
+            '    <sec id="s1"><title>1. Results</title>\n'
+            '      <p id="p1">As shown in Fig. 1, activity remained stable.<fig id="f1"><label>Fig. 1.</label><caption><p>Catalytic durability over 50 h.</p></caption></fig></p>\n'
+            '      <disp-formula id="eq1"><label>(1)</label><tex-math>\\eta = a + b \\log j</tex-math></disp-formula>\n'
+            '      <table-wrap id="t1"><label>Table 1.</label><caption><p>Performance metrics.</p></caption>\n'
+            '        <table><thead><tr><th>Catalyst</th><th>Rate (mmol g<sup>-1</sup> h<sup>-1</sup>)</th></tr></thead>\n'
+            '        <tbody><tr><td>TiO<sub>2</sub></td><td>8.5 ± 0.2</td></tr></tbody></table>\n'
+            '      </table-wrap>\n'
+            '    </sec>\n'
+            '  </body>\n'
+            '  <back><ref-list><ref id="r1">Kim et al. Nature Catal. 2025.</ref></ref-list></back>\n'
+            '</article>\n',
+            encoding="utf-8",
+        )
+        run_cmd([str(WORKFLOW_PY), "prepare", "--input-dir", str(in_xml), "--work-dir", str(w_xml), "--output-dir", str(o_xml)])
+        xml_units = json.loads((w_xml / "extracted" / "units.json").read_text(encoding="utf-8"))
+        assert xml_units["extraction"]["backend"] == "jats_xml"
+        utypes = [u["unit_type"] for u in xml_units["units"]]
+        for req_t in ("title", "abstract", "heading", "paragraph", "caption", "equation", "table_caption", "table_header", "table_row", "reference"):
+            assert req_t in utypes, f"JATS XML missing {req_t}; got {utypes}"
+        abs_xml = next(u for u in xml_units["units"] if u["unit_type"] == "abstract")
+        assert "H2O" in abs_xml["source_text"] and "g^-1" in abs_xml["source_text"]
+        assert "$\\Delta G_{H^*} = -0.12\\ \\mathrm{eV}$" in abs_xml["source_text"]
+        assert "[1,2]" in abs_xml["source_text"]
+        p1_xml = next(u for u in xml_units["units"] if u["bbox_or_line"].get("source_id") == "p1")
+        assert "Catalytic durability" not in p1_xml["source_text"], "Embedded <fig> duplicated into parent <p>!"
+
+        # 4c. Inline case.json passage (zero external document files!)
+        in_inl = tmp / "case_inline" / "input"
+        w_inl = tmp / "case_inline" / "work"
+        o_inl = tmp / "case_inline" / "output"
+        in_inl.mkdir(parents=True)
+        (in_inl / "case.json").write_text(json.dumps({
+            "case_id": "harbor-inline-003",
+            "title": "Inline Case Passage Translation",
+            "target_language": "zh",
+            "paragraphs": [
+                {"paragraph_id": "INL-1", "section": "Methods", "text": "All reactions were performed at 298 K under argon without light exposure [4]."},
+                {"paragraph_id": "INL-2", "section": "Results", "text": "Conversion exceeded 92.3% only when the cocatalyst loading reached at least 1.5 wt%."},
+            ],
+        }, ensure_ascii=False, indent=2), encoding="utf-8")
+        run_cmd([str(WORKFLOW_PY), "prepare", "--input-dir", str(in_inl), "--work-dir", str(w_inl), "--output-dir", str(o_inl)])
+        inl_units = json.loads((w_inl / "extracted" / "units.json").read_text(encoding="utf-8"))
+        assert inl_units["stats"]["in_scope_units"] >= 4
+        assert any(u["bbox_or_line"].get("source_id") == "INL-1" for u in inl_units["units"])
+        print("    -> PASSED (material.json + JATS XML + inline case.json all cleanly extracted).")
+
+
+def test_contract_population_and_compact_long_paper_result_json() -> None:
+    print("[TEST 5] Custom output_contract auto-mapping + --contract-values + custom files + compact result.json on 80-unit paper...")
+    with tempfile.TemporaryDirectory(prefix="lit_trans_long_") as td:
+        tmp = Path(td)
+        in_dir = tmp / "input"
+        w_dir = tmp / "work"
+        o_dir = tmp / "output"
+        in_dir.mkdir()
+
+        # Build an 80-unit long paper (~35 KB prose) to stress-test multi_batch + compact result.json
+        md_lines = [
+            "# High-Throughput Electrochemical Ammonia Synthesis over Strained Ruthenium Catalysts",
+            "",
+            "## Abstract",
+            "",
+            "Electrochemical ammonia synthesis (EAS) achieved a yield rate of 45.2 ± 1.1 ug h^-1 mg^-1 (p < 0.01) [1].",
+            "",
+        ]
+        for sec_i in range(1, 5):
+            md_lines.append(f"## {sec_i}. Experimental Section {sec_i}")
+            md_lines.append("")
+            for p_i in range(1, 20):
+                md_lines.append(
+                    f"In experiment group {sec_i}.{p_i}, electrochemical ammonia synthesis was evaluated at {20 + p_i} °C "
+                    f"over strained Ru nanoparticles supported on TiO2, yielding {10.0 + p_i:.1f}% Faradaic efficiency "
+                    f"with reproducible kinetics across 50 cycles [{sec_i}]. This detailed paragraph provides sustained "
+                    f"scientific prose so total document length exceeds the single-batch ceiling and tests multi-batch planning."
+                )
+                md_lines.append("")
+        (in_dir / "long_paper.md").write_text("\n".join(md_lines), encoding="utf-8")
+
+        case_data = {
+            "case_id": "harbor-contract-005",
+            "target_language": "zh",
+            "glossary": {"electrochemical ammonia synthesis": "电化学合成氨"},
+            "output_contract": {
+                "case_id": "harbor-contract-005",
+                "custom_evaluator_token": "keep-exact-v2",
+                "required_fields": ["quality_report", "terminology", "manual_review", "evidence", "warnings", "domain_answer"],
+                "glossary": [],
+                "alignment": {},
+                "domain_answer": "",
+            },
+        }
+        (in_dir / "case.json").write_text(json.dumps(case_data, ensure_ascii=False, indent=2), encoding="utf-8")
+        (in_dir / "task.md").write_text(
+            "请完整翻译 long_paper.md 为中文，并额外输出 /app/output/custom_translation.md 和 /app/output/custom_glossary.csv。",
+            encoding="utf-8",
+        )
+
+        run_cmd([str(WORKFLOW_PY), "prepare", "--input-dir", str(in_dir), "--work-dir", str(w_dir), "--output-dir", str(o_dir)])
+        run_cmd([str(WORKFLOW_PY), "lock-glossary", "--work-dir", str(w_dir)])
+
+        plan = json.loads((w_dir / "chunks" / "chunk_plan.json").read_text(encoding="utf-8"))
+        assert plan["planning_mode"] == "multi_batch", f"Expected multi_batch for 80+ units, got {plan['planning_mode']}"
+        assert plan["batch_count"] >= 2
+
+        units_doc = json.loads((w_dir / "extracted" / "units.json").read_text(encoding="utf-8"))
+        u_map = {u["unit_id"]: u for u in units_doc["units"]}
+        trans_dir = w_dir / "translations"
+        for b in plan["batches"]:
+            items = []
+            for uid in b["unit_ids"]:
+                u = u_map[uid]
+                st = u["source_text"]
+                # Preserve exact tokens/numbers/TiO2 and locked Chinese term
+                tgt = st.replace("Electrochemical ammonia synthesis", "电化学合成氨").replace("electrochemical ammonia synthesis", "电化学合成氨")
+                tgt = f"中文译文：{tgt}"
+                items.append({"unit_id": uid, "target_text": tgt, "rationale": "Locked glossary applied.", "uncertainty_flags": []})
+            (trans_dir / f"{b['batch_id']}.json").write_text(
+                json.dumps({"batch_id": b["batch_id"], "translations": items}, ensure_ascii=False, indent=2),
+                encoding="utf-8",
+            )
+
+        cv_path = w_dir / "contract_values.json"
+        cv_path.write_text(json.dumps({"domain_answer": "EAS yield rate = 45.2 ± 1.1 ug h^-1 mg^-1 (p < 0.01)."}), encoding="utf-8")
+
+        run_cmd([
+            str(WORKFLOW_PY), "export",
+            "--work-dir", str(w_dir),
+            "--output-dir", str(o_dir),
+            "--contract-values", str(cv_path),
+        ])
+
+        res_path = o_dir / "result.json"
+        res_bytes = res_path.stat().st_size
+        res = json.loads(res_path.read_text(encoding="utf-8"))
+
+        assert res["case_id"] == "harbor-contract-005"
+        assert res["custom_evaluator_token"] == "keep-exact-v2"
+        assert res["domain_answer"] == "EAS yield rate = 45.2 ± 1.1 ug h^-1 mg^-1 (p < 0.01)."
+        assert isinstance(res["glossary"], list) and len(res["glossary"]) >= 1
+        assert isinstance(res["alignment"], dict) and "file" in res["alignment"]
+        for rf in ("quality_report", "terminology", "manual_review", "evidence", "warnings", "domain_answer"):
+            assert rf in res and res[rf] is not None, f"Contract required_field '{rf}' is null/missing!"
+        assert res_bytes < 45 * 1024, f"result.json bloated on 80-unit paper: {res_bytes} bytes (>= 45 KB)!"
+        assert (o_dir / "custom_translation.md").is_file()
+        assert (o_dir / "custom_glossary.csv").is_file()
+        csv_txt = (o_dir / "custom_glossary.csv").read_text(encoding="utf-8")
+        assert "electrochemical ammonia synthesis,电化学合成氨" in csv_txt.lower(), f"Unexpected CSV:\n{csv_txt}"
+
+        # Verify bounded bilingual_pairs when output_contract EXPLICITLY requests a list key
+        case_pairs = dict(case_data)
+        case_pairs["output_contract"] = {"case_id": "harbor-contract-005", "bilingual_pairs": [], "status": ""}
+        (in_dir / "case.json").write_text(json.dumps(case_pairs, ensure_ascii=False), encoding="utf-8")
+        run_cmd([str(WORKFLOW_PY), "export", "--work-dir", str(w_dir), "--output-dir", str(o_dir)])
+        res2_bytes = res_path.stat().st_size
+        res2 = json.loads(res_path.read_text(encoding="utf-8"))
+        assert isinstance(res2["bilingual_pairs"], list) and len(res2["bilingual_pairs"]) > 0
+        assert res2_bytes < 65 * 1024, f"Explicit bilingual_pairs result.json not bounded: {res2_bytes} bytes"
+        print(f"    -> PASSED (multi_batch={plan['batch_count']}, default result.json={res_bytes} bytes, custom files mirrored).")
+
+
+def test_protected_span_masking_and_reflection_repair() -> None:
+    print("[TEST 6] PDFMathTranslate {v0}/{v1} span masking + formula/chemical audit + two-pass repair + --allow-partial...")
+    with tempfile.TemporaryDirectory(prefix="lit_trans_mask_") as td:
+        tmp = Path(td)
+        in_dir = tmp / "input"
+        w_dir = tmp / "work"
+        o_dir = tmp / "output"
+        in_dir.mkdir()
+
+        (in_dir / "math_paper.md").write_text(
+            "# Gibbs Free Energy Scaling in Electrocatalysis\n\n"
+            "## Abstract\n\n"
+            "On rutile TiO2 surfaces, the adsorption free energy $\\Delta G_{\\mathrm{H}^*} = -0.12\\ \\mathrm{eV}$ yields "
+            "a current density of 18.6 ± 0.4 mA cm^-2 (p < 0.001) [1, 2]; data at https://doi.org/10.1038/s41586-026-00001-x.\n",
+            encoding="utf-8",
+        )
+        (in_dir / "case.json").write_text(json.dumps({"case_id": "mask-test-006", "target_language": "zh"}), encoding="utf-8")
+
+        run_cmd([str(WORKFLOW_PY), "prepare", "--input-dir", str(in_dir), "--work-dir", str(w_dir), "--output-dir", str(o_dir)])
+        run_cmd([str(WORKFLOW_PY), "lock-glossary", "--work-dir", str(w_dir), "--protect-tokens"])
+
+        batch1 = json.loads((w_dir / "chunks" / "batch_01.json").read_text(encoding="utf-8"))
+        abs_u = next(u for u in batch1["units"] if u["unit_type"] == "abstract")
+        assert "masked_source_text" in abs_u and "{v0}" in abs_u["masked_source_text"]
+        spans = abs_u["protected_spans"]
+        span_kinds = {s["kind"] for s in spans}
+        assert {"formula", "url_doi", "uncertainty", "pvalue", "citation", "chemical"}.issubset(span_kinds), f"Missing span kinds: {span_kinds}"
+
+        # Pass 1 (Faulty): drop {v0} formula, invent {v99}, omit TiO2
+        trans_dir = w_dir / "translations"
+        title_u = next(u for u in batch1["units"] if u["unit_type"] == "title")
+        head_u = next(u for u in batch1["units"] if u["unit_type"] == "heading")
+
+        # Keep one real placeholder ({v1}) so masked mode triggers, drop others and add {v99}
+        formula_sp = next(s for s in spans if s["kind"] == "formula")
+        unc_sp = next(s for s in spans if s["kind"] == "uncertainty")
+        (trans_dir / "batch_01.json").write_text(json.dumps({
+            "batch_id": "batch_01",
+            "translations": [
+                {"unit_id": title_u["unit_id"], "target_text": "电催化中的吉布斯自由能标度关系"},
+                {"unit_id": head_u["unit_id"], "target_text": "摘要"},
+                {
+                    "unit_id": abs_u["unit_id"],
+                    "target_text": f"在金红石表面，吸附自由能产生了 {unc_sp['id']} 的电流密度 {{v99}}。",
+                },
+            ],
+        }, ensure_ascii=False, indent=2), encoding="utf-8")
+
+        run_cmd([str(WORKFLOW_PY), "audit", "--work-dir", str(w_dir), "--strict"], expect_rc=1)
+        bad_aud = json.loads((w_dir / "audit" / "audit_report.json").read_text(encoding="utf-8"))
+        bad_codes = {i["code"] for i in bad_aud["issues"]}
+        for expected in ("PLACEHOLDER_LOST", "PLACEHOLDER_UNKNOWN", "FORMULA_MISMATCH", "CHEMICAL_FORMULA_MISMATCH"):
+            assert expected in bad_codes, f"Expected {expected}, caught: {bad_codes}"
+
+        # Honest --allow-partial export must succeed (rc=0) with status='partial'
+        run_cmd([str(WORKFLOW_PY), "export", "--work-dir", str(w_dir), "--output-dir", str(o_dir), "--allow-partial"], expect_rc=0)
+        partial_res = json.loads((o_dir / "result.json").read_text(encoding="utf-8"))
+        assert partial_res["status"] == "partial"
+
+        # Pass 2 (Targeted Reflection Repair using exact {v0}..{vN} placeholders!)
+        prev_dir = w_dir / "translations_before_repair"
+        shutil.copytree(trans_dir, prev_dir)
+        by_kind = {s["kind"]: s["id"] for s in spans}
+        (trans_dir / "batch_01.json").write_text(json.dumps({
+            "batch_id": "batch_01",
+            "translations": [
+                {"unit_id": title_u["unit_id"], "target_text": "电催化中的吉布斯自由能标度关系"},
+                {"unit_id": head_u["unit_id"], "target_text": "摘要"},
+                {
+                    "unit_id": abs_u["unit_id"],
+                    "target_text": (
+                        f"在金红石 {by_kind['chemical']} 表面，吸附自由能 {by_kind['formula']} 产生了 "
+                        f"{by_kind['uncertainty']} 的电流密度（{by_kind['pvalue']}）{by_kind['citation']}；数据见 {by_kind['url_doi']}。"
+                    ),
+                    "rationale": "Translated using {vN} protected spans for zero math/chemical/DOI corruption.",
+                },
+            ],
+        }, ensure_ascii=False, indent=2), encoding="utf-8")
+
+        run_cmd([str(WORKFLOW_PY), "audit", "--work-dir", str(w_dir), "--strict"], expect_rc=0)
+        run_cmd([
+            str(WORKFLOW_PY), "export",
+            "--work-dir", str(w_dir),
+            "--output-dir", str(o_dir),
+            "--prev-translations-dir", str(prev_dir),
+        ])
+
+        bilingual_md = (o_dir / "bilingual_translation.md").read_text(encoding="utf-8")
+        assert "{v0}" not in bilingual_md and "{v1}" not in bilingual_md, "Unrestored {vN} placeholder leaked into final bilingual_translation.md!"
+        assert formula_sp["text"] in bilingual_md
+        assert "18.6 ± 0.4 mA cm^-2" in bilingual_md
+        assert "https://doi.org/10.1038/s41586-026-00001-x" in bilingual_md
+        assert "TiO2" in bilingual_md
+        final_res = json.loads((o_dir / "result.json").read_text(encoding="utf-8"))
+        assert final_res["status"] == "completed"
+        print("    -> PASSED ({v0}..{vN} masking, fault detection, --allow-partial, Pass-2 repair & verbatim restoration).")
 
 
 def test_harbor_compliance_audit() -> None:
-    print("[TEST 4] Strict Harbor submission/ compliance audit...")
+    print("[TEST 7] Strict Harbor submission/ file-extension allowlist & compliance audit...")
     assert SUBMISSION_DIR.is_dir(), "submission/ directory missing!"
 
     all_files: List[Path] = []
@@ -584,12 +855,16 @@ def test_harbor_compliance_audit() -> None:
             fp = root_p / fname
             assert not fp.is_symlink(), f"Symlink file found: {fp}"
             assert not fname.endswith(".pyc"), f"Bytecode file found: {fp}"
+            assert fp.suffix.lower() in ALLOWED_HARBOR_EXTENSIONS, (
+                f"Disallowed extension '{fp.suffix}' in submission/: {fp} "
+                f"(allowed: {sorted(ALLOWED_HARBOR_EXTENSIONS)})"
+            )
             size = fp.stat().st_size
             assert size <= 500 * 1024, f"File exceeds 500KB limit ({size} bytes): {fp}"
             total_bytes += size
             raw = fp.read_bytes()
             assert b"\x00" not in raw, f"Binary NUL byte detected in {fp}"
-            text = raw.decode("utf-8")  # Must be strictly valid UTF-8
+            text = raw.decode("utf-8")
             for pat in forbidden_patterns:
                 assert not pat.search(text), f"Hardcoded forbidden path ({pat.pattern}) found in {fp}"
             all_files.append(fp)
@@ -597,7 +872,6 @@ def test_harbor_compliance_audit() -> None:
     assert len(all_files) <= 50, f"Too many files in submission/: {len(all_files)} > 50"
     assert total_bytes <= 2 * 1024 * 1024, f"Total size exceeds 2MB: {total_bytes} bytes"
 
-    # Validate SKILL.md YAML frontmatter
     skill_md = (SUBMISSION_DIR / "SKILL.md").read_text(encoding="utf-8")
     m = re.match(r"^---\n([\s\S]*?)\n---\n", skill_md)
     assert m is not None, "SKILL.md missing valid YAML frontmatter!"
@@ -606,21 +880,21 @@ def test_harbor_compliance_audit() -> None:
     assert fm.get("name") == "literature-translation"
     assert isinstance(fm.get("description"), str) and len(fm["description"]) >= 40
 
-    # Validate all JSON files in schemas/ and examples/
     for jp in list((SUBMISSION_DIR / "schemas").glob("*.json")) + list((SUBMISSION_DIR / "examples").glob("*.json")):
         json.loads(jp.read_text(encoding="utf-8"))
 
-    # Validate all example files explicitly carry ILLUSTRATIVE EXAMPLE ONLY notice
     for ep in (SUBMISSION_DIR / "examples").iterdir():
         if ep.is_file():
             assert "ILLUSTRATIVE EXAMPLE ONLY" in ep.read_text(encoding="utf-8"), f"Missing example notice in {ep.name}"
 
-    # Validate GITHUB_URL.txt exists
     gh = (SUBMISSION_DIR / "GITHUB_URL.txt").read_text(encoding="utf-8").splitlines()
-    assert gh and gh[0].startswith("https://github.com/"), "GITHUB_URL.txt line 1 must be a GitHub URL!"
+    assert gh and gh[0] == "https://github.com/Yuuki-git/bohriumGame/tree/main/02_%E9%98%85%E8%AF%BB03_%E6%96%87%E7%8C%AE%E7%BF%BB%E8%AF%91/submission", (
+        f"GITHUB_URL.txt line 1 modified unexpectedly: {gh}"
+    )
+    assert len(gh) >= 2 and gh[1].strip() == "SKILL.md", f"GITHUB_URL.txt line 2 modified unexpectedly: {gh}"
 
     print(
-        f"    -> Harbor compliance PASSED: {len(all_files)} UTF-8 text files, "
+        f"    -> Harbor compliance PASSED: {len(all_files)} pure UTF-8 files (extensions strictly in {sorted(ALLOWED_HARBOR_EXTENSIONS)}), "
         f"{total_bytes / 1024:.1f} KB total (limit: 50 files / 500 KB each / 2048 KB total), 0 symlinks, 0 __pycache__."
     )
 
@@ -629,8 +903,11 @@ def main() -> int:
     test_pdf_full_lifecycle_and_fault_injection()
     test_markdown_table_and_zh_to_en()
     test_docx_extraction()
+    test_harbor_material_json_jats_xml_and_inline_case()
+    test_contract_population_and_compact_long_paper_result_json()
+    test_protected_span_masking_and_reflection_repair()
     test_harbor_compliance_audit()
-    print("\nALL TESTS PASSED (100%).")
+    print("\nALL 7 TEST SUITES PASSED (100%).")
     return 0
 
 

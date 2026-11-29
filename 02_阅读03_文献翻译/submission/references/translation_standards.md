@@ -37,12 +37,22 @@ These rules govern every translation batch produced under the `literature-transl
 5. **Coreference & Nested Clauses**:
    - Consult `context_before` in `batch_XX.json` to resolve pronouns (`this catalyst`, `these results`, `the former`, `its`) across chunk boundaries accurately.
    - Break deeply nested English relative clauses or passive chains into clear, natural Chinese academic syntax without losing modifiers, conditions, or agent/patient roles.
-6. **Protected Tokens (Zero Tolerance for Mutation)**:
+6. **Protected Tokens & `{v0}`/`{v1}` Placeholders (Zero Tolerance for Mutation)**:
    - Numbers, decimals, scientific notation (`1.5 × 10^-4`), uncertainties (`12.4 ± 0.3`), percentages (`95.2%`), and `p`-values (`p < 0.01`, `R^2 = 0.994`) MUST match source digits identically.
-   - Scientific units (`mmol g^-1 h^-1`, `nm`, `°C`, `MPa`, `eV`) MUST remain accurate and unaltered in magnitude.
-   - Citation markers (`[1]`, `[1, 2]`, `[3-5]`, `(Smith et al., 2020)`) MUST keep exact numbering/years and stay attached to the exact claim they support.
+   - Inline LaTeX formulas (`$...$`, `\(...\)`), chemical formulas (`g-C3N4`, `TiO2`, `H2O`), scientific units (`mmol g^-1 h^-1`, `nm`, `°C`, `MPa`, `eV`), DOIs/URLs, and citation markers (`[1]`, `[1, 2]`, `[3-5]`, `(Smith et al., 2020)`) MUST remain verbatim and stay attached to the exact claim they support.
+   - On formula-dense passages, you may preserve the `{v0}`/`{v1}` placeholders shown in `masked_source_text` / `protected_spans`; `audit_translation.py` and `export_bilingual.py` deterministically verify and restore every `{vN}` placeholder to its byte-exact original span.
 
-## 4. Verifiability & Honest Uncertainty Tagging (可核验)
+## 4. Two-Pass Reflection Repair Protocol (Targeted, Token-Efficient)
+
+- **Pass 1 (Glossary-Locked Draft)**: Translate every unit faithfully following Sections 1–3 and save each batch immediately.
+- **Pass 2 (Scripted Audit + Targeted Reflection)**: Run `translate_workflow.py audit`. Only revisit units flagged in `repair_queue` (plus spot-checking Title, Abstract, Conclusions, and `WARNING` polarity/collapse items). For each flagged unit, verify five dimensions before editing:
+  1. Exact locked terminology match;
+  2. Negation, scope limitation, contrast, and epistemic hedging accuracy;
+  3. Coreference alignment with preceding context;
+  4. Formal, objective academic register (no colloquialisms or ungrounded additions);
+  5. Exact preservation of numbers, units, formulas, citations, and figure/table IDs.
+
+## 5. Verifiability & Honest Uncertainty Tagging (可核验)
 
 1. **Rationale Field**: For every substantive unit, populate `rationale` concisely (e.g., noting locked terms enforced, coreference resolved from previous unit, or syntactic restructuring applied).
 2. **Standardized Uncertainty Tags**: Whenever source text is missing, blurry, ambiguous, or unverified, explicitly include the appropriate tag in BOTH `target_text` and `uncertainty_flags` — NEVER silently guess or fabricate content:

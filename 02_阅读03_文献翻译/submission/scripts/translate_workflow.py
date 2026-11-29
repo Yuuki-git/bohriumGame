@@ -6,7 +6,7 @@ Subcommands:
   lock-glossary  Apply confirmed glossary updates, lock terms, and plan translation chunks
   plan           (Re-)generate semantic translation chunks and scaffolds
   audit          Run deterministic 6-pillar quality audit on translated batches
-  export         Export bilingual Markdown/JSON, glossary, checklist, and Harbor result.json
+  export         Export bilingual Markdown/JSON, glossary, checklist, and compact Harbor result.json
   status         Summarize current work-dir progress and remaining units
 """
 
@@ -49,7 +49,7 @@ def cmd_prepare(args: argparse.Namespace) -> int:
     manifest_path = work / "manifest.json"
     manifest = read_json(manifest_path)
     if not manifest.get("sources"):
-        print(json.dumps({"status": "blocked", "reason": "No source file discovered during bootstrap."}), file=sys.stderr)
+        print(json.dumps({"status": "blocked", "reason": "No source file or inline passage discovered during bootstrap."}), file=sys.stderr)
         return 2
 
     units_path = work / "extracted" / "units.json"
@@ -74,7 +74,20 @@ def cmd_prepare(args: argparse.Namespace) -> int:
         "--out-json", str(g_json),
         "--out-md", str(g_md),
     ]
-    return _run_py("build_glossary.py", g_args)
+    rc = _run_py("build_glossary.py", g_args)
+    if rc != 0:
+        return rc
+
+    if args.auto_plan:
+        p_args = [
+            "--units", str(units_path),
+            "--glossary", str(g_json),
+            "--out-dir", str(work / "chunks"),
+        ]
+        if args.protect_tokens:
+            p_args.append("--protect-tokens")
+        return _run_py("plan_chunks.py", p_args)
+    return 0
 
 
 def cmd_lock_glossary(args: argparse.Namespace) -> int:
@@ -111,7 +124,11 @@ def cmd_lock_glossary(args: argparse.Namespace) -> int:
         "--max-chars", str(args.max_chars),
         "--max-units", str(args.max_units),
         "--max-batches", str(args.max_batches),
+        "--single-batch-max-units", str(args.single_batch_max_units),
+        "--single-batch-max-chars", str(args.single_batch_max_chars),
     ]
+    if args.protect_tokens:
+        p_args.append("--protect-tokens")
     return _run_py("plan_chunks.py", p_args)
 
 
@@ -127,9 +144,13 @@ def cmd_plan(args: argparse.Namespace) -> int:
         "--max-chars", str(args.max_chars),
         "--max-units", str(args.max_units),
         "--max-batches", str(args.max_batches),
+        "--single-batch-max-units", str(args.single_batch_max_units),
+        "--single-batch-max-chars", str(args.single_batch_max_chars),
     ]
     if g_path.is_file():
         p_args += ["--glossary", str(g_path)]
+    if args.protect_tokens:
+        p_args.append("--protect-tokens")
     return _run_py("plan_chunks.py", p_args)
 
 
@@ -140,7 +161,6 @@ def cmd_audit(args: argparse.Namespace) -> int:
     out_json = work / "audit" / "audit_report.json"
     out_md = work / "audit" / "audit_report.md"
 
-    # Preserve baseline audit for truthful change_records if a prior report exists and no baseline saved yet
     baseline = work / "audit" / "audit_report_baseline.json"
     if out_json.is_file() and not baseline.is_file():
         baseline.write_text(out_json.read_text(encoding="utf-8"), encoding="utf-8")
@@ -185,6 +205,14 @@ def cmd_export(args: argparse.Namespace) -> int:
         e_args += ["--prev-translations-dir", str(args.prev_translations_dir)]
     if args.change_records:
         e_args += ["--change-records", str(args.change_records)]
+    if args.contract_values:
+        e_args += ["--contract-values", str(args.contract_values)]
+    if args.export_docx:
+        e_args += ["--export-docx", str(args.export_docx)]
+    if args.allow_partial:
+        e_args.append("--allow-partial")
+    if args.strict:
+        e_args.append("--strict")
     return _run_py("export_bilingual.py", e_args)
 
 
@@ -201,6 +229,7 @@ def cmd_status(args: argparse.Namespace) -> int:
     }
     if (work / "chunks" / "chunk_plan.json").is_file():
         plan = read_json(work / "chunks" / "chunk_plan.json")
+        summary["planning_mode"] = plan.get("planning_mode", "multi_batch")
         summary["planned_batches"] = plan.get("batch_count", 0)
         summary["in_scope_units"] = plan.get("total_in_scope_units", 0)
     if (work / "audit" / "audit_report.json").is_file():
@@ -225,22 +254,30 @@ def main() -> int:
     p_prep.add_argument("--pages", default=None)
     p_prep.add_argument("--sections", default=None)
     p_prep.add_argument("--unit-range", default=None)
+    p_prep.add_argument("--auto-plan", action="store_true")
+    p_prep.add_argument("--protect-tokens", action="store_true")
     p_prep.set_defaults(func=cmd_prepare)
 
     p_lock = sub.add_parser("lock-glossary", help="Lock confirmed glossary and plan translation batches")
     p_lock.add_argument("--work-dir", type=Path, default=Path("/app/work"))
     p_lock.add_argument("--update-from", type=Path, default=None)
     p_lock.add_argument("--skip-plan", action="store_true")
-    p_lock.add_argument("--max-chars", type=int, default=4200)
-    p_lock.add_argument("--max-units", type=int, default=14)
-    p_lock.add_argument("--max-batches", type=int, default=24)
+    p_lock.add_argument("--max-chars", type=int, default=5200)
+    p_lock.add_argument("--max-units", type=int, default=18)
+    p_lock.add_argument("--max-batches", type=int, default=18)
+    p_lock.add_argument("--single-batch-max-units", type=int, default=30)
+    p_lock.add_argument("--single-batch-max-chars", type=int, default=9000)
+    p_lock.add_argument("--protect-tokens", action="store_true")
     p_lock.set_defaults(func=cmd_lock_glossary)
 
     p_plan = sub.add_parser("plan", help="Plan translation chunks and scaffolds")
     p_plan.add_argument("--work-dir", type=Path, default=Path("/app/work"))
-    p_plan.add_argument("--max-chars", type=int, default=4200)
-    p_plan.add_argument("--max-units", type=int, default=14)
-    p_plan.add_argument("--max-batches", type=int, default=24)
+    p_plan.add_argument("--max-chars", type=int, default=5200)
+    p_plan.add_argument("--max-units", type=int, default=18)
+    p_plan.add_argument("--max-batches", type=int, default=18)
+    p_plan.add_argument("--single-batch-max-units", type=int, default=30)
+    p_plan.add_argument("--single-batch-max-chars", type=int, default=9000)
+    p_plan.add_argument("--protect-tokens", action="store_true")
     p_plan.set_defaults(func=cmd_plan)
 
     p_aud = sub.add_parser("audit", help="Run deterministic translation quality audit")
@@ -249,13 +286,17 @@ def main() -> int:
     p_aud.add_argument("--strict", action="store_true")
     p_aud.set_defaults(func=cmd_audit)
 
-    p_exp = sub.add_parser("export", help="Export bilingual alignment, glossary, checklist, and result.json")
+    p_exp = sub.add_parser("export", help="Export bilingual alignment, glossary, checklist, and compact result.json")
     p_exp.add_argument("--work-dir", type=Path, default=Path("/app/work"))
     p_exp.add_argument("--output-dir", type=Path, default=Path("/app/output"))
     p_exp.add_argument("--translations-dir", type=Path, default=None)
     p_exp.add_argument("--prev-audit", type=Path, default=None)
     p_exp.add_argument("--prev-translations-dir", type=Path, default=None)
     p_exp.add_argument("--change-records", type=Path, default=None)
+    p_exp.add_argument("--contract-values", type=Path, default=None)
+    p_exp.add_argument("--export-docx", type=Path, default=None)
+    p_exp.add_argument("--allow-partial", action="store_true")
+    p_exp.add_argument("--strict", action="store_true")
     p_exp.set_defaults(func=cmd_export)
 
     p_st = sub.add_parser("status", help="Inspect current workflow state")

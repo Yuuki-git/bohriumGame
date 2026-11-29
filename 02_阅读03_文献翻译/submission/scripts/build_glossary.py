@@ -330,8 +330,14 @@ def load_external_glossary_file(path: Path) -> List[Dict[str, Any]]:
         if reader.fieldnames:
             for row in reader:
                 norm_row = {str(k).strip().lower(): (v or "").strip() for k, v in row.items() if k}
-                src = norm_row.get("source_term") or norm_row.get("source") or norm_row.get("term") or norm_row.get("en") or ""
-                tgt = norm_row.get("target_term") or norm_row.get("target") or norm_row.get("translation") or norm_row.get("zh") or ""
+                src = (
+                    norm_row.get("source_term") or norm_row.get("source") or norm_row.get("term")
+                    or norm_row.get("en") or norm_row.get("原文") or norm_row.get("术语") or ""
+                )
+                tgt = (
+                    norm_row.get("target_term") or norm_row.get("target") or norm_row.get("translation")
+                    or norm_row.get("zh") or norm_row.get("译文") or norm_row.get("目标术语") or ""
+                )
                 aliases_raw = norm_row.get("aliases", "")
                 aliases = [a.strip() for a in re.split(r"[;,|]", aliases_raw) if a.strip()]
                 if src:

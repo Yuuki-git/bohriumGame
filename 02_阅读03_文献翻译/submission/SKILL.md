@@ -1,45 +1,40 @@
 ---
 name: literature-translation
-description: Verifiable scientific literature translation (EN<->ZH and task-specified target languages) with layout-aware PDF/Markdown/DOCX/HTML/TXT segmentation, locked cross-section terminology enforcement, budget-aware semantic chunking with coreference carryover, deterministic 6-pillar quality auditing (bijection, glossary drift, numbers/units/p-values/citations/equations, negation/limitation polarity, truncation, and uncertainty), and paragraph-aligned bilingual export conforming strictly to the Harbor runtime output contract.
+description: Verifiable scientific literature translation (EN<->ZH and task-specified languages) with layout-aware PDF/JATS-XML/material.json/inline-case/DOCX/Markdown segmentation, locked cross-section terminology enforcement, Quick Single-Batch & multi-batch chunking, PDFMathTranslate-style {v0}/{v1} protected-span verification/restoration, two-pass reflection QA (6-pillar deterministic audit + targeted repair), and compact Harbor contract-first bilingual export.
 ---
 
 # Literature Translation Skill (`literature-translation`)
 
-Use this Skill whenever the task requires translating a scientific paper, technical report, or specified section/paragraph range into a **verifiable, terminology-locked, paragraph-aligned bilingual deliverable**—not a summary or loose paraphrase.
+Use this Skill whenever a task requires translating a scientific paper, structured material, or specified section/paragraph range into a **verifiable, terminology-locked, paragraph-aligned bilingual deliverable**—never a summary or loose paraphrase.
 
-**Installed Skill Root (Harbor runtime)**: `/skills/weekly-skill`  
-**Runtime Input**: `/input/case.json`, `/input/task.md`, and source files under `/input/`  
-**Working Directory**: `/app/work`  
-**Final Deliverables**: `/app/output` (including contract-compliant `/app/output/result.json`)
-
----
-
-## Core Guarantees (4 Pillars)
-
-1. **Terminology Stability (术语稳)**: Mine domain terms and acronym-definition pairs across the entire source, merge any case-supplied glossary with mandatory priority, lock finalized target terms *before* translating body prose, and programmatically audit zero drift across Title, Abstract, Body, Captions, Table Headers, and Conclusions.
-2. **Paragraph Completeness & Alignment (段落全)**: Extract PDFs with column-aware reading order, running header/footer stripping, hyphenation repair, and cross-page paragraph stitching into deterministic immutable `unit_id`s (`U0001_TITLE01`, `U0002_ABS01`, `U0003_P01`, `U0004_FIG01`, `U0005_TABHDR01`, `U0006_EQ01`, `U0007_IMG01`, ...), verifying strict 1-to-1 source-to-target bijection.
-3. **Semantic, Numeric, Polarity & Markup Fidelity (关系准)**: Protect and deterministically audit numbers, `±` uncertainties, percentages, `p`-values, scientific units, equation numbers, figure/table IDs, citation markers (`[1, 2]`, `(Author, 2020)`), DOIs/URLs, and negation/limitation/contrast polarity cues (`did not exhibit significant`, `only`, `without`, `however`, etc.).
-4. **Full Verifiability & Honest Uncertainty (可核验)**: Anchor every translated unit to exact `unit_id`, `page`, `section_path`, `bbox`/`line_span`, applied glossary terms, and translation rationale. Explicitly tag unreadable, image-only, low-confidence OCR, or ambiguous spans (`[IMAGE_ONLY]`, `[OCR_LOW_CONFIDENCE]`, `[MANUAL_REVIEW]`, `[AMBIGUOUS_TERM]`, `[UNVERIFIED]`, `[TRUNCATED_SOURCE]`) and output a human verification checklist—never fabricate unreadable content.
+- **Installed Skill Root**: `/skills/weekly-skill`
+- **Inputs**: `/input/case.json`, `/input/task.md`, and source files under `/input/` (`.pdf`, `material.json`, JATS `.xml`/`.nxml`, `.docx`, `.md`, `.html`, `.tex`, `.txt`, or inline passages inside `case.json`)
+- **Work Dir**: `/app/work` | **Final Deliverables**: `/app/output` (incl. compact `/app/output/result.json`)
 
 ---
 
-## Execution Budget & Checkpointing Discipline
+## Four Core Guarantees
 
-You operate under a strict budget of **64 model requests / 900 seconds / 16384 tokens per response (including reasoning)**.
-- **Read actual input files first** (`/input/case.json`, `/input/task.md`, and actual source documents); never guess content from labels.
-- **Checkpoint early**: Stage 1 immediately writes an honest initial `status: "partial"` `/app/output/result.json` preserving all original `output_contract` fields and `case_id`.
-- **Save every batch immediately** to `/app/work/translations/batch_XX.json` as soon as you translate it.
-- **Reserve at least 8–10 requests** at the end for deterministic auditing, surgical defect repair, and final export.
+1. **Terminology Stability (术语稳)**: Mine domain terms & acronym definitions across all sections, merge any case/task glossary with mandatory priority, lock finalized target terms *before* translating prose, and programmatically audit 0% drift across Title, Abstract, Body, Captions, Table Headers, and Conclusions.
+2. **Paragraph Completeness & Alignment (段落全)**: Extract 2-column PDFs (reading order, header/footer stripping, hyphenation repair, cross-page stitching), JATS XML, and `material.json` into immutable `unit_id`s (`U0001_TITLE01`, `U0002_ABS01`, `U0003_P01`, `U0004_FIG01`, `U0005_TABHDR01`, `U0006_EQ01`, `U0007_IMG01`), enforcing strict 1-to-1 bijection.
+3. **Semantic, Numeric, Formula & Polarity Fidelity (关系准)**: Protect and audit inline LaTeX formulas (`$...$`), chemical formulas (`g-C3N4`, `H2O`), numbers, `±` uncertainties, percentages, `p`-values, scientific units, citations (`[1, 2]`, `(Author, 2020)`), figure/table/equation IDs, DOIs, and negation/limitation/contrast/hedging cues.
+4. **Verifiability & Honest Uncertainty (可核验)**: Anchor every translated unit to `unit_id`, `page`, `section_path`, `source_id`/`bbox`/`line_span`, applied glossary terms, and concise `rationale`. Explicitly tag unreadable or ambiguous spans (`[IMAGE_ONLY]`, `[OCR_LOW_CONFIDENCE]`, `[MANUAL_REVIEW]`, `[AMBIGUOUS_TERM]`, `[UNVERIFIED]`, `[TRUNCATED_SOURCE]`)—never fabricate content.
 
 ---
 
-## Mandatory 6-Stage Workflow
+## Pacing & Execution Ergonomics (Target: 6–12 Turns)
 
-Always inspect `/input/case.json` and `/input/task.md` first to confirm translation direction, scope constraints (full paper vs specific pages/sections/paragraphs), case-provided glossary terms, and exact `output_contract` fields.
+Hard container budget: **64 requests / 900s / 16384 tokens per response (incl. reasoning)**.
+- **Read `/input/case.json` and `/input/task.md` first** to capture target language, scope constraints, mandatory glossary terms, custom requested output filenames, and exact `output_contract` fields.
+- **Quick Single-Batch Path (`<= 30` units & `<= 9000` chars)**: `lock-glossary` automatically creates ONE single batch (`batch_01.json`)—translate the entire document in 1 turn instead of fragmenting turns.
+- **Multi-Batch Path (`> 30` units or `> 9000` chars)**: Translate batch-by-batch, saving `/app/work/translations/batch_XX.json` immediately after each batch; run an intermediate `export --allow-partial` halfway through if > 8 batches.
+- **Reserve 4–6 requests at the end** for deterministic audit, targeted reflection repair, and final export.
 
-### Stage 1 & 2: Bootstrap, Layout-Aware Segmentation & Candidate Glossary Mining
+---
 
-Run the unified `prepare` command (runs `case_bootstrap.py` -> `segment_source.py` -> `build_glossary.py`):
+## 5-Step Execution Workflow
+
+### Step 1: Prepare (Bootstrap + Segment + Candidate Glossary)
 
 ```bash
 python3 /skills/weekly-skill/scripts/translate_workflow.py prepare \
@@ -48,26 +43,23 @@ python3 /skills/weekly-skill/scripts/translate_workflow.py prepare \
   --output-dir /app/output
 ```
 
-Optional flags when required by `/input/task.md` or `/input/case.json`:
-- `--target-lang zh` or `--target-lang en` (auto-detected if omitted)
-- `--pages "1-4"` / `--sections "Abstract,Introduction,Methods"` / `--unit-range "1-20"` for explicit partial-range requests
-- `--ocr` if scanned/image-only PDF pages are detected and `tesseract` is available (`ocr_available: true` in manifest)
-- `--source /input/paper.pdf` / `--glossary /input/terms.csv` if files are nested or non-standard
+Optional flags (only when specified by `case.json` / `task.md`):
+- `--target-lang zh|en` (auto-detected if omitted)
+- `--pages "1-4"` / `--sections "Abstract,Methods"` / `--unit-range "1-20"` for partial-range tasks
+- `--ocr` if scanned/image-only PDF pages are reported and `ocr_available: true`
+- `--source <path>` / `--glossary <path>` if files are non-standard
 
-Inspect:
-- `/app/work/manifest.json` (discovered sources, backends, scope, `output_contract_keys`, warnings)
-- `/app/work/extracted/units.json` (verify `stats`, check for `image_only` / `cross_page_merged` / `truncated_or_garbled` flags)
-- `/app/work/glossary/glossary_draft.md` and `/app/work/glossary/glossary_candidates.json`
+This writes an early honest `status: "partial"` `/app/output/result.json` preserving all `output_contract` keys + `case_id`, segments the source into `/app/work/extracted/units.json`, and mines `/app/work/glossary/glossary_candidates.json`.
 
-### Stage 3: Confirm & Lock Terminology Glossary + Plan Chunks
+### Step 2: Confirm & Lock Glossary + Plan Batches
 
-Before translating body prose:
-1. Review `/app/work/glossary/glossary_candidates.json` (especially `mandatory` case terms and `high` priority cross-section terms spanning Title, Abstract, Captions, Table Headers, and Conclusions).
-2. Write your confirmed target translations to `/app/work/glossary/glossary_updates.json` (schema: `[{"source_term": "...", "aliases": ["..."], "target_term": "...", "do_not_translate": false, "notes": "..."}]`).
-   - **Never override `mandatory` case-provided target terms.**
-   - Include any critical domain terms from Title/Abstract/Captions/Conclusions missed by automated n-gram mining.
-   - Mark pure chemical formulas/symbols (`g-C3N4`, `TiO2`) with `"do_not_translate": true`.
-3. Lock the glossary and generate bounded translation chunks + unit scaffolds in one step:
+1. Inspect `/app/work/glossary/glossary_draft.md` (focus on `mandatory` case terms and `high`-priority cross-section terms).
+2. Write confirmed target terms to `/app/work/glossary/glossary_updates.json`:
+   ```json
+   [{"source_term": "charge-carrier recombination", "aliases": ["CCR"], "target_term": "载流子复合", "do_not_translate": false}]
+   ```
+   - Never override `mandatory` case-supplied targets. Mark verbatim chemical symbols (`g-C3N4`, `TiO2`) `"do_not_translate": true`.
+3. Lock terminology and generate batch inputs + scaffolds (add `--protect-tokens` on math/formula-heavy papers to emit `{v0}`/`{v1}` masked text):
 
 ```bash
 python3 /skills/weekly-skill/scripts/translate_workflow.py lock-glossary \
@@ -75,41 +67,39 @@ python3 /skills/weekly-skill/scripts/translate_workflow.py lock-glossary \
   --update-from /app/work/glossary/glossary_updates.json
 ```
 
-Inspect `/app/work/chunks/chunk_plan.json` (confirm `batch_count` fits comfortably within your remaining request budget).
+Check `/app/work/chunks/chunk_plan.json` (`planning_mode`: `quick_single_batch` or `multi_batch`).
 
-### Stage 4 & 5: Batch-by-Batch Faithful Translation (Checkpointed)
+### Step 3: Pass 1 — Glossary-Locked Faithful Translation
 
-For each batch `batch_01` .. `batch_NN` listed in `/app/work/chunks/chunk_plan.json`:
-1. Read `/app/work/chunks/batch_XX.json` (contains `context_before`, `active_glossary`, and `units` with `protected_tokens`, `polarity_cues`, `required_glossary`, and `translation_hints`) and `/app/work/chunks/batch_XX_scaffold.json`.
-2. Follow `references/translation_standards.md` strictly:
-   - Translate **every single `unit_id`** in exact order—zero omissions, zero merges, zero summaries.
-   - Use the **exact locked `target_term`** from `active_glossary` / `required_glossary` in every matching unit (Title, Abstract, Body, Captions, Table Headers, Conclusions).
-   - Keep **every number, `±` uncertainty, percentage, `p`-value, scientific unit, citation `[1, 2]`/`(Author, 2020)`, figure/table/equation number, and URL/DOI** exact.
-   - Preserve **every negation, limitation/exclusive qualifier, contrast, causal link, and epistemic hedge** faithfully.
-   - Resolve pronouns and elliptical references using `context_before`.
-   - For `image_only` units, NEVER invent text—keep `[IMAGE_ONLY]` and `[MANUAL_REVIEW]`.
-   - Populate concise `rationale` and exact `uncertainty_flags` for every unit.
-3. Write the completed batch JSON immediately to `/app/work/translations/batch_XX.json` matching `schemas/translation_batch.schema.json`.
-4. For large documents (> 8 batches), run an intermediate `export` halfway through so `/app/output/result.json` holds real incremental progress even if time runs low.
+For each `batch_XX` in `/app/work/chunks/chunk_plan.json`:
+1. Read `/app/work/chunks/batch_XX.json` (`context_before`, `active_glossary`, and `units` with `required_glossary`, `protected_spans`, `polarity_cues`, `translation_hints`) and `/app/work/chunks/batch_XX_scaffold.json`.
+2. Follow `references/translation_standards.md`:
+   - Translate **every `unit_id`** in exact order—zero omissions, merges, or summaries. (Note: `image_only`, pure verbatim `equation`, and verbatim `reference` entries are prefilled in the scaffold—keep them accurate.)
+   - Use exact locked `target_term` across every section bucket.
+   - **Protected-Span Preservation**: Keep every inline formula (`$...$`), chemical formula, number, `±` uncertainty, `p`-value, unit, citation (`[1, 2]`), and DOI exact—OR keep the `{v0}`/`{v1}` placeholders from `masked_source_text` (automatically verified and restored to byte-exact originals during audit & export!).
+   - Preserve every negation, scope limitation (`only`/`unless`/`at least`), contrast, causality, and epistemic hedge; resolve pronouns using `context_before`.
+   - Record concise `rationale` and `uncertainty_flags` per unit.
+3. Save immediately to `/app/work/translations/batch_XX.json` (`{"batch_id": "batch_XX", "translations": [...]}`).
 
-### Stage 6: Deterministic 6-Pillar Audit & Surgical Repair Loop
+### Step 4: Pass 2 — Deterministic 6-Pillar Audit + Targeted Reflection Repair
 
-Run the deterministic auditor after all batches are saved:
+Run the deterministic auditor:
 
 ```bash
 python3 /skills/weekly-skill/scripts/translate_workflow.py audit \
   --work-dir /app/work
 ```
 
-Inspect `/app/work/audit/audit_report.md` and `/app/work/audit/audit_report.json`:
-- If `critical_count > 0` or `error_count > 0`:
-  1. Snapshot the pre-repair translations folder (e.g., copy `/app/work/translations` to `/app/work/translations_before_repair`) so `export` can record exact truthful `change_records`.
-  2. Read `repair_queue` in `audit_report.json`—repair **only** the affected `unit_id`s inside their respective `/app/work/translations/batch_XX.json` files (e.g., fix `TERMINOLOGY_DRIFT`, `MISSING_UNIT`, `NUMBER_MISMATCH`, `PVALUE_MISMATCH`, `CITATION_MISSING`, `REF_MARKER_MISMATCH`, `UNIT_MISMATCH`, `NEGATION_REVERSAL`, `NEGATION_MISSING`, `LIMITATION_MISSING`, `POSSIBLE_TRUNCATION_OR_SUMMARY`, `UNFLAGGED_IMAGE_ONLY`).
-  3. Re-run `audit` until `critical_count == 0` and `error_count == 0` (at most 2–3 repair passes). Review `WARNING` items and resolve genuine defects while leaving false-positive warnings documented honestly.
+Inspect `/app/work/audit/audit_report.md` (and `.json`):
+1. **If `critical_count > 0` or `error_count > 0`**:
+   - Snapshot `/app/work/translations` to `/app/work/translations_before_repair` first (for truthful `change_records`).
+   - Perform **Targeted Reflection Repair ONLY on flagged units in `repair_queue`** (do NOT waste turns re-translating clean batches!): check (a) locked terminology, (b) negation/limitation/hedging fidelity, (c) coreference, (d) academic register, and (e) numeric/unit/formula/citation exactness.
+   - Edit only the flagged units inside `/app/work/translations/batch_XX.json` and re-run `audit` until `critical_count == 0` and `error_count == 0` (max 2 repair passes).
+2. Spot-check Title, Abstract, Conclusions, and any `WARNING` items for subtle semantic/register polish.
 
-### Final Export & Harbor Contract Packaging
+### Step 5: Compact Contract-First Export
 
-Run the final export (passing `--prev-translations-dir /app/work/translations_before_repair` if repairs were performed):
+If `/input/case.json`'s `output_contract` or `task.md` asks for domain-specific summary/QA fields beyond standard translation deliverables, save them as a JSON object to `/app/work/contract_values.json` and pass `--contract-values`:
 
 ```bash
 python3 /skills/weekly-skill/scripts/translate_workflow.py export \
@@ -118,28 +108,17 @@ python3 /skills/weekly-skill/scripts/translate_workflow.py export \
   --prev-translations-dir /app/work/translations_before_repair
 ```
 
-Verify that `/app/output/` contains all required deliverables and that `/app/output/result.json`:
-- Is valid UTF-8 JSON;
-- Preserves **ALL original `output_contract` fields** from `/input/case.json` and exact `case_id`;
-- Reports honest `status` (`completed` / `partial` / `blocked`), `status_reason`, `sources`, `uncertainty`, `change_records`, and `audit_metrics`.
-- Also verify whether `/input/task.md` requested any specific extra output filename or custom JSON fields inside `output_contract` and populate them truthfully before finishing.
+(Add `--contract-values /app/work/contract_values.json` if created; omit `--prev-translations-dir` if Pass 1 passed cleanly with 0 repairs; add `--export-docx /app/output/translation.docx` ONLY if `.docx` output is explicitly requested.)
+
+Verify `/app/output/result.json`:
+- Valid compact UTF-8 JSON (typically `< 60 KB`; full aligned text lives in `/app/output/bilingual_translation.md` & `bilingual_translation.json`—never bloat `result.json`);
+- Preserves **ALL original `output_contract` fields** + exact `case_id`, with semantic aliases populated and no stale `null` placeholders when real data exists;
+- Reports honest `status` (`completed` / `partial` / `blocked`), `sources`, `uncertainty`, `change_records`, and `audit_metrics`.
 
 ---
 
-## Exception Handling Quick Reference
+## Edge Cases & Bundled Resources
 
-Consult `/skills/weekly-skill/references/edge_cases.md` for detailed rules:
-- **Scanned / Image-Only PDF**: Keep `[IMAGE_ONLY]` unit (or try `--ocr` if `tesseract` is available and flag `[OCR_LOW_CONFIDENCE]` if noisy); never guess text.
-- **Image-Only Formulas / Tables**: Note `[IMAGE_ONLY]` / `[UNVERIFIED]` where referenced in prose; never fabricate missing equations or table cells.
-- **Mixed-Language Source**: Unify into the requested target language while keeping canonical acronyms/symbols and noting already-target-language passages in `rationale`.
-- **Unparseable References / Truncated EOF**: Preserve readable text verbatim, append `[TRUNCATED_SOURCE]` / `[UNVERIFIED]`, and log in `uncertainty`.
-- **No Extractable Text or Missing File**: Write honest `status: "blocked"` to `/app/output/result.json` with exact cause—never fabricate outputs.
-
----
-
-## Bundled Resources
-
-- Scripts: `/skills/weekly-skill/scripts/` (`translate_workflow.py`, `case_bootstrap.py`, `segment_source.py`, `build_glossary.py`, `plan_chunks.py`, `audit_translation.py`, `export_bilingual.py`, `common.py`)
-- Schemas: `/skills/weekly-skill/schemas/` (`units`, `glossary`, `translation_batch`, `audit_report`, `result_contract`)
-- References: `/skills/weekly-skill/references/` (`translation_standards.md`, `edge_cases.md`, `methodology.md`)
-- Illustrative Examples: `/skills/weekly-skill/examples/` (marked `[ILLUSTRATIVE EXAMPLE ONLY — NOT A FORMAL CASE OUTPUT]`)
+- **Edge Cases**: See `/skills/weekly-skill/references/edge_cases.md` (scanned PDF `[IMAGE_ONLY]`/`--ocr`, image-only formulas/tables `[UNVERIFIED]`, mixed-language passages, truncated EOF `[TRUNCATED_SOURCE]`, missing/unparseable sources `status: "blocked"`).
+- **Scripts**: `/skills/weekly-skill/scripts/` (`translate_workflow.py`, `case_bootstrap.py`, `segment_source.py`, `build_glossary.py`, `plan_chunks.py`, `audit_translation.py`, `export_bilingual.py`, `common.py`)
+- **References & Schemas**: `/skills/weekly-skill/references/` (`translation_standards.md`, `edge_cases.md`, `methodology.md`), `/skills/weekly-skill/schemas/`, `/skills/weekly-skill/examples/` (`[ILLUSTRATIVE EXAMPLE ONLY]`).

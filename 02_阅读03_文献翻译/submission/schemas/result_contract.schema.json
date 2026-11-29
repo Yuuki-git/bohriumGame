@@ -26,7 +26,7 @@
     },
     "audit_metrics": { "type": "object" },
     "glossary_summary": { "type": "object" },
-    "bilingual_units": { "type": "array", "items": { "type": "object" } },
+    "unit_summary": { "type": "object" },
     "sources": { "type": "array", "items": { "type": "object" } },
     "uncertainty": { "type": "array", "items": { "type": "object" } },
     "change_records": { "type": "array", "items": { "type": "object" } },
