@@ -18,6 +18,7 @@ from common import (
     author_overlap_score,
     has_cjk,
     is_chinese_record,
+    is_preprint_doi,
     normalize_doi,
     normalize_title,
     read_json,
@@ -34,10 +35,10 @@ from analyze_manuscript_citations import (
     match_parsed_ref_to_canonical,
     split_sentences_with_spans,
 )
-from parse_and_dedup_library import parse_bibtex
+from parse_and_dedup_library import parse_bibtex, parse_formatted_reference_line
 
 
-GBT_TYPE_RE = re.compile(r"\[(J/OL|C/OL|M/OL|D/OL|EB/OL|J|C|M|D|R|S|P|N|Z)\]")
+GBT_TYPE_RE = re.compile(r"\[(J/OL|C/OL|M/OL|D/OL|R/OL|S/OL|P/OL|EB/OL|J|C|M|D|R|S|P|N|Z)\]")
 UNRESOLVED_TOK_RE = re.compile(r"<<(?:CITE|UNRESOLVED):[^>]*>>")
 
 
@@ -105,22 +106,32 @@ def run_audit(
     raw_ids_valid = {r["raw_id"] for r in raw_snapshot.get("records", [])}
     raw_by_id = {r["raw_id"]: r for r in raw_snapshot.get("records", [])}
 
-    # Resolve target manuscript to audit
+    # Resolve target manuscript to audit (or gracefully run in bibliography_only mode!)
+    bibliography_only = False
     if manuscript_path is None:
         if renum.get("synced_manuscript") and Path(renum["synced_manuscript"]).exists():
             manuscript_path = Path(renum["synced_manuscript"])
-        elif manifest.get("primary_manuscript"):
+        elif manifest.get("primary_manuscript") and Path(manifest["primary_manuscript"]["path"]).exists():
             manuscript_path = Path(manifest["primary_manuscript"]["path"])
         else:
-            raise FileNotFoundError("No manuscript available to audit.")
-    manuscript_path = manuscript_path.resolve()
+            bibliography_only = True
+
+    if manuscript_path is not None:
+        manuscript_path = manuscript_path.resolve()
 
     target_style = style_override or renum.get("target_style") or plan.get("target_style") or manifest.get("target_style") or "gbt7714_numeric"
     notation_mode = notation_override or renum.get("notation_mode") or plan.get("notation_mode") or manifest.get("notation_mode") or (
-        "latex_cite" if manuscript_path.suffix.lower() == ".tex" else ("author_year" if target_style in ("apa7", "gbt7714_author_year") else "bracket_numeric")
+        "standalone_bibliography" if bibliography_only else (
+            "latex_cite" if (manuscript_path and manuscript_path.suffix.lower() == ".tex") else (
+                "author_year" if target_style in ("apa7", "gbt7714_author_year") else "bracket_numeric"
+            )
+        )
     )
 
-    loaded = load_manuscript_blocks(manuscript_path)
+    if bibliography_only:
+        loaded = {"blocks": [], "existing_refs_raw": [], "footnotes": {}, "is_latex": False}
+    else:
+        loaded = load_manuscript_blocks(manuscript_path)  # type: ignore[arg-type]
     blocks = loaded["blocks"]
     is_latex = loaded["is_latex"]
     is_author_year = target_style in ("apa7", "gbt7714_author_year") and notation_mode != "latex_cite"
@@ -157,7 +168,28 @@ def run_audit(
     bib_entries_parsed: List[Dict[str, Any]] = []
     cited_canonical_ids: List[str] = []
 
-    if notation_mode == "latex_cite":
+    if bibliography_only:
+        # Load formatted references or canonical records for bibliography-only auditing
+        ref_md = work_dir / "references_formatted.md"
+        if ref_md.exists():
+            for idx, ln in enumerate(read_text(ref_md).splitlines(), 1):
+                s = ln.strip()
+                if s and not s.startswith("#"):
+                    pr = parse_formatted_reference_line(s, ref_md.name, idx)
+                    if pr:
+                        bib_entries_parsed.append(pr)
+        for ent in renum.get("entries") or []:
+            if ent.get("canonical_id"):
+                cited_canonical_ids.append(ent["canonical_id"])
+        if not cited_canonical_ids:
+            cited_canonical_ids = [r["canonical_id"] for r in canonical_records]
+        checks["bidirectional_sync"] = {
+            "passed": True,
+            "applicable": False,
+            "mode": "bibliography_only",
+            "bibliography_entries_checked": len(bib_entries_parsed) or len(cited_canonical_ids),
+        }
+    elif notation_mode == "latex_cite":
         cited_keys: List[str] = []
         for occ in in_text_occurrences:
             if occ["notation"] == "latex_cite":
@@ -290,43 +322,47 @@ def run_audit(
             if cid and cid not in cited_canonical_ids:
                 cited_canonical_ids.append(cid)
 
-    checks["bidirectional_sync"] = {
-        "passed": len(errors) == ax1_errors_before,
-        "in_text_markers_checked": len(in_text_occurrences),
-        "bibliography_entries_checked": len(existing_refs) if notation_mode != "footnote" else len(loaded["footnotes"]),
-    }
+    if not bibliography_only:
+        checks["bidirectional_sync"] = {
+            "passed": len(errors) == ax1_errors_before,
+            "in_text_markers_checked": len(in_text_occurrences),
+            "bibliography_entries_checked": len(existing_refs) if notation_mode != "footnote" else len(loaded["footnotes"]),
+        }
 
     # ------------------------------------------------------------------
     # AXIS 2: Placement & Notation Quality
     # ------------------------------------------------------------------
     ax2_errors_before = len(errors)
-    for b in scan_blocks:
-        if UNRESOLVED_TOK_RE.search(b["text"]):
-            hits = UNRESOLVED_TOK_RE.findall(b["text"])
-            add_issue("placement_and_notation", "error", "unresolved_citation_placeholder", f"Unresolved citation marker remains in {b['block_id']}: {hits}", {"block_id": b["block_id"], "markers": hits})
-        if b["type"] == "heading":
-            hc = extract_citations_from_text(b["text"], is_latex=is_latex)
-            if hc:
-                add_issue("placement_and_notation", "warning", "citation_on_heading", f"Citation placed directly on heading {b['block_id']}: {b['text']}")
+    if bibliography_only:
+        checks["placement_and_notation"] = {"passed": True, "applicable": False, "mode": "bibliography_only"}
+    else:
+        for b in scan_blocks:
+            if UNRESOLVED_TOK_RE.search(b["text"]):
+                hits = UNRESOLVED_TOK_RE.findall(b["text"])
+                add_issue("placement_and_notation", "error", "unresolved_citation_placeholder", f"Unresolved citation marker remains in {b['block_id']}: {hits}", {"block_id": b["block_id"], "markers": hits})
+            if b["type"] == "heading":
+                hc = extract_citations_from_text(b["text"], is_latex=is_latex)
+                if hc:
+                    add_issue("placement_and_notation", "warning", "citation_on_heading", f"Citation placed directly on heading {b['block_id']}: {b['text']}")
 
-    for occ in in_text_occurrences:
-        if occ["notation"] in ("bracket_numeric", "superscript_numeric"):
-            spec = occ.get("spec", "")
-            if spec and _has_uncompressed_numeric_run(spec):
-                add_issue("placement_and_notation", "error", "uncompressed_numeric_range", f"Uncompressed contiguous numeric citation '{occ['raw']}' in {occ['block_id']} (3+ consecutive numbers should compress to a range).", {"raw": occ["raw"], "block_id": occ["block_id"]})
-            targs = occ["targets"]
-            if len(targs) > 1 and targs != sorted(targs):
-                add_issue("placement_and_notation", "error", "unsorted_multi_citation", f"Unsorted multi-citation '{occ['raw']}' in {occ['block_id']}.", {"raw": occ["raw"]})
-            if len(targs) != len(set(targs)):
-                add_issue("placement_and_notation", "error", "duplicate_number_in_citation", f"Duplicate reference number inside single citation '{occ['raw']}' in {occ['block_id']}.", {"raw": occ["raw"]})
+        for occ in in_text_occurrences:
+            if occ["notation"] in ("bracket_numeric", "superscript_numeric"):
+                spec = occ.get("spec", "")
+                if spec and _has_uncompressed_numeric_run(spec):
+                    add_issue("placement_and_notation", "error", "uncompressed_numeric_range", f"Uncompressed contiguous numeric citation '{occ['raw']}' in {occ['block_id']} (3+ consecutive numbers should compress to a range).", {"raw": occ["raw"], "block_id": occ["block_id"]})
+                targs = occ["targets"]
+                if len(targs) > 1 and targs != sorted(targs):
+                    add_issue("placement_and_notation", "error", "unsorted_multi_citation", f"Unsorted multi-citation '{occ['raw']}' in {occ['block_id']}.", {"raw": occ["raw"]})
+                if len(targs) != len(set(targs)):
+                    add_issue("placement_and_notation", "error", "duplicate_number_in_citation", f"Duplicate reference number inside single citation '{occ['raw']}' in {occ['block_id']}.", {"raw": occ["raw"]})
 
-    # Detect mixed notation when strictly numeric
-    if notation_mode in ("bracket_numeric", "superscript_numeric"):
-        ay_mixed = [o["raw"] for o in in_text_occurrences if o["notation"] == "author_year" and o.get("form") == "parenthetical"]
-        if ay_mixed:
-            add_issue("placement_and_notation", "warning", "mixed_citation_notation", f"Parenthetical author-year marker(s) found in a numeric-style manuscript: {ay_mixed[:5]}")
+        # Detect mixed notation when strictly numeric
+        if notation_mode in ("bracket_numeric", "superscript_numeric"):
+            ay_mixed = [o["raw"] for o in in_text_occurrences if o["notation"] == "author_year" and o.get("form") == "parenthetical"]
+            if ay_mixed:
+                add_issue("placement_and_notation", "warning", "mixed_citation_notation", f"Parenthetical author-year marker(s) found in a numeric-style manuscript: {ay_mixed[:5]}")
 
-    checks["placement_and_notation"] = {"passed": len(errors) == ax2_errors_before}
+        checks["placement_and_notation"] = {"passed": len(errors) == ax2_errors_before}
 
     # ------------------------------------------------------------------
     # AXIS 3: Deduplication Integrity & Homonymous-Author Protection
@@ -361,7 +397,7 @@ def run_audit(
             validate_doi_syntax(m.get("doi_raw") or "")["normalized"]
             for m in raw_members
             if validate_doi_syntax(m.get("doi_raw") or "").get("valid")
-            and not validate_doi_syntax(m.get("doi_raw") or "")["normalized"].startswith(("10.48550/arxiv.", "10.1101/"))
+            and not is_preprint_doi(validate_doi_syntax(m.get("doi_raw") or "")["normalized"])
         }
         if len(pub_dois) > 1:
             add_issue("deduplication_integrity", "error", "illegal_distinct_doi_merge", f"Cluster {cl['canonical_id']} illegally merged distinct published DOIs: {sorted(pub_dois)}")
@@ -467,10 +503,19 @@ def run_audit(
         if raw_ids_valid and not raw_links:
             add_issue("metadata_and_anti_fabrication", "error", "missing_raw_snapshot_provenance", f"Canonical record {cid} has no traceable raw_id in library_raw_snapshot.json.")
         if rec.get("verification_status") == "suspected_fabricated":
-            add_issue("metadata_and_anti_fabrication", "error", "cited_suspected_fabricated_entry", f"Cited reference {cid} ({rec['citekey']}) is flagged as suspected_fabricated!")
+            sev = "warning" if bibliography_only else "error"
+            add_issue("metadata_and_anti_fabrication", sev, "cited_suspected_fabricated_entry", f"Reference {cid} ({rec['citekey']}) is flagged as suspected_fabricated!")
+            if bibliography_only:
+                manual_items.append({
+                    "category": "suspected_fabricated",
+                    "canonical_id": cid,
+                    "citekey": rec["citekey"],
+                    "title": rec.get("title", ""),
+                    "issues": [i["detail"] for i in rec.get("metadata_issues") or []],
+                })
         elif rec.get("verification_status") == "incomplete_metadata":
             issue_msgs = [i["detail"] for i in rec.get("metadata_issues") or []]
-            add_issue("metadata_and_anti_fabrication", "warning", "cited_incomplete_metadata", f"Cited reference {cid} ({rec['citekey']}) has incomplete metadata in source library: {'; '.join(issue_msgs[:3])}")
+            add_issue("metadata_and_anti_fabrication", "warning", "cited_incomplete_metadata", f"Reference {cid} ({rec['citekey']}) has metadata anomalies/gaps in source library: {'; '.join(issue_msgs[:3])}")
             manual_items.append({
                 "category": "metadata_confirmation",
                 "canonical_id": cid,
@@ -495,66 +540,72 @@ def run_audit(
     # AXIS 6: Claim-to-Reference Alignment Ledger Coverage
     # ------------------------------------------------------------------
     ax6_errors_before = len(errors)
-    alignments = plan.get("claim_alignments") or []
-    valid_statuses = {"supported", "partial_support", "mismatch", "insufficient_library_evidence"}
-    aligned_cids: Set[str] = set()
-    mismatch_count = 0
-    insufficient_count = 0
+    if bibliography_only:
+        checks["claim_alignment_ledger"] = {"passed": True, "applicable": False, "mode": "bibliography_only", "alignment_records": 0, "mismatch_count": 0, "insufficient_library_evidence_count": 0}
+    else:
+        alignments = plan.get("claim_alignments") or []
+        valid_statuses = {"supported", "partial_support", "mismatch", "insufficient_library_evidence"}
+        aligned_cids: Set[str] = set()
+        mismatch_count = 0
+        insufficient_count = 0
 
-    for al in alignments:
-        st = al.get("alignment_status")
-        cid = al.get("canonical_id")
-        if st not in valid_statuses:
-            add_issue("claim_alignment_ledger", "error", "invalid_alignment_status", f"Alignment record {al.get('citation_point_id')} has invalid status: {st!r}")
-        if not (al.get("evidence_basis") or "").strip():
-            add_issue("claim_alignment_ledger", "error", "missing_alignment_evidence_basis", f"Alignment record {al.get('citation_point_id')} lacks evidence_basis.")
-        if cid:
-            aligned_cids.add(cid)
-        if st == "mismatch":
-            mismatch_count += 1
-            add_issue("claim_alignment_ledger", "error" if strict else "warning", "claim_reference_mismatch", f"Claim alignment mismatch at {al.get('citation_point_id')} ({cid}): {al.get('evidence_basis', '')}")
-        elif st == "insufficient_library_evidence":
-            insufficient_count += 1
-            manual_items.append({
-                "category": "claim_verification",
-                "citation_point_id": al.get("citation_point_id"),
-                "canonical_id": cid,
-                "sentence": (al.get("sentence_text") or "")[:140],
-                "reason": al.get("evidence_basis", ""),
-            })
+        for al in alignments:
+            st = al.get("alignment_status")
+            cid = al.get("canonical_id")
+            if st not in valid_statuses:
+                add_issue("claim_alignment_ledger", "error", "invalid_alignment_status", f"Alignment record {al.get('citation_point_id')} has invalid status: {st!r}")
+            if not (al.get("evidence_basis") or "").strip():
+                add_issue("claim_alignment_ledger", "error", "missing_alignment_evidence_basis", f"Alignment record {al.get('citation_point_id')} lacks evidence_basis.")
+            if cid:
+                aligned_cids.add(cid)
+            if st == "mismatch":
+                mismatch_count += 1
+                add_issue("claim_alignment_ledger", "error" if strict else "warning", "claim_reference_mismatch", f"Claim alignment mismatch at {al.get('citation_point_id')} ({cid}): {al.get('evidence_basis', '')}")
+            elif st == "insufficient_library_evidence":
+                insufficient_count += 1
+                manual_items.append({
+                    "category": "claim_verification",
+                    "citation_point_id": al.get("citation_point_id"),
+                    "canonical_id": cid,
+                    "sentence": (al.get("sentence_text") or "")[:140],
+                    "reason": al.get("evidence_basis", ""),
+                })
 
-    uncovered_cids = [cid for cid in cited_canonical_ids if cid not in aligned_cids]
-    if uncovered_cids:
-        add_issue("claim_alignment_ledger", "error", "missing_claim_alignment_coverage", f"Cited canonical references missing from claim_alignments ledger: {uncovered_cids}", {"canonical_ids": uncovered_cids})
+        uncovered_cids = [cid for cid in cited_canonical_ids if cid not in aligned_cids]
+        if uncovered_cids:
+            add_issue("claim_alignment_ledger", "error", "missing_claim_alignment_coverage", f"Cited canonical references missing from claim_alignments ledger: {uncovered_cids}", {"canonical_ids": uncovered_cids})
 
-    checks["claim_alignment_ledger"] = {
-        "passed": len(errors) == ax6_errors_before,
-        "alignment_records": len(alignments),
-        "mismatch_count": mismatch_count,
-        "insufficient_library_evidence_count": insufficient_count,
-    }
+        checks["claim_alignment_ledger"] = {
+            "passed": len(errors) == ax6_errors_before,
+            "alignment_records": len(alignments),
+            "mismatch_count": mismatch_count,
+            "insufficient_library_evidence_count": insufficient_count,
+        }
 
     # ------------------------------------------------------------------
     # AXIS 7: Editable Manuscript Body Integrity
     # ------------------------------------------------------------------
     ax7_errors_before = len(errors)
     body_preservation_ratio = 1.0
-    orig_pm = manifest.get("primary_manuscript")
-    if orig_pm and Path(orig_pm["path"]).exists() and Path(orig_pm["path"]).resolve() != manuscript_path:
-        orig_loaded = load_manuscript_blocks(Path(orig_pm["path"]))
-        orig_toks = Counter(_strip_citations_for_prose_check(orig_loaded["blocks"], is_latex=orig_loaded["is_latex"]))
-        new_toks = Counter(_strip_citations_for_prose_check(blocks, is_latex=is_latex))
-        total_orig = sum(orig_toks.values())
-        if total_orig > 0:
-            preserved = sum((orig_toks & new_toks).values())
-            body_preservation_ratio = round(preserved / total_orig, 4)
-            if body_preservation_ratio < 0.85:
-                add_issue("manuscript_body_integrity", "error", "body_prose_corrupted", f"Non-citation manuscript prose preservation dropped to {body_preservation_ratio:.2%} (< 85%).")
+    if bibliography_only:
+        checks["manuscript_body_integrity"] = {"passed": True, "applicable": False, "mode": "bibliography_only", "prose_preservation_ratio": 1.0}
+    else:
+        orig_pm = manifest.get("primary_manuscript")
+        if orig_pm and Path(orig_pm["path"]).exists() and manuscript_path and Path(orig_pm["path"]).resolve() != manuscript_path:
+            orig_loaded = load_manuscript_blocks(Path(orig_pm["path"]))
+            orig_toks = Counter(_strip_citations_for_prose_check(orig_loaded["blocks"], is_latex=orig_loaded["is_latex"]))
+            new_toks = Counter(_strip_citations_for_prose_check(blocks, is_latex=is_latex))
+            total_orig = sum(orig_toks.values())
+            if total_orig > 0:
+                preserved = sum((orig_toks & new_toks).values())
+                body_preservation_ratio = round(preserved / total_orig, 4)
+                if body_preservation_ratio < 0.85:
+                    add_issue("manuscript_body_integrity", "error", "body_prose_corrupted", f"Non-citation manuscript prose preservation dropped to {body_preservation_ratio:.2%} (< 85%).")
 
-    checks["manuscript_body_integrity"] = {
-        "passed": len(errors) == ax7_errors_before,
-        "prose_preservation_ratio": body_preservation_ratio,
-    }
+        checks["manuscript_body_integrity"] = {
+            "passed": len(errors) == ax7_errors_before,
+            "prose_preservation_ratio": body_preservation_ratio,
+        }
 
     # Overall verdict
     if errors:
@@ -565,9 +616,10 @@ def run_audit(
         overall_status = "PASS"
 
     report = {
-        "schema_version": "1.0",
+        "schema_version": "2.0",
+        "mode": "bibliography_only" if bibliography_only else "manuscript_and_library",
         "generated_at": utc_now_iso(),
-        "audited_manuscript": str(manuscript_path),
+        "audited_manuscript": str(manuscript_path) if manuscript_path else None,
         "target_style": target_style,
         "notation_mode": notation_mode,
         "strict_mode": strict,

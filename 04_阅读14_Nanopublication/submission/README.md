@@ -24,23 +24,23 @@ A deeply engineered, pure-Python, zero-RDF-dependency Harbor Skill for construct
 ## Architecture Overview
 
 ```text
-/input (case.json, task.md, PDF/XML/MD/TXT/HTML/DOCX/JSON/CSV)
+/input (case.json, task.md, corpus-manifest.json, material.json, PDF/XML/MD/TXT/HTML/DOCX/JSON/CSV)
    │
    ▼  Stage 1: nanopub_workflow.py prepare  (Turn-1 single command)
    ├── case_bootstrap.py       ──▶ /app/work/manifest.json + early partial /app/output/result.json
    ├── extract_source.py       ──▶ /app/work/source_index.json + /app/work/sections/*.txt + source_overview.md
-   └── init_nanopub_scaffold.py──▶ /app/work/candidate_claims.json + /app/work/nanopubs_draft.json
+   └── init_nanopub_scaffold.py──▶ /app/work/claim_workbench.md + candidate_claims.json + nanopubs_draft.json
    │
    ▼  Stages 2–3: Agent Atomic Decomposition & Minimal Evidence Binding
-   │   (Guided by SKILL.md + references/predicate_vocabulary.json + references/methodology.md)
+   │   (Guided by SKILL.md + claim_workbench.md + references/predicate_vocabulary.json)
    │
-   ▼  Stage 4: nanopub_workflow.py dedupe & audit --strict
-   └── audit_nanopubs.py       ──▶ 7-Dimension Deterministic Gate + /app/work/audit_report.json
+   ▼  Stage 4: nanopub_workflow.py normalize-draft && dedupe && audit --strict
+   └── audit_nanopubs.py       ──▶ Smart Quote-Snap (>=0.92) + Predicate Alias Map + 7-Dimension Gate
    │
-   ▼  Stage 5: nanopub_workflow.py export
+   ▼  Stage 5: nanopub_workflow.py export [--contract-values ...]
    └── export_nanopubs.py      ──▶ /app/output/{nanopubs.trig, nanopubs.jsonld, nanopubs.jsonl,
                                                 nanopubs_table.csv, nanopubs_report.md,
-                                                audit_report.json, result.json}
+                                                audit_report.json, result.json + requested mirrors}
 ```
 
 ---
@@ -49,14 +49,14 @@ A deeply engineered, pure-Python, zero-RDF-dependency Harbor Skill for construct
 
 | Path | Role |
 | :--- | :--- |
-| `SKILL.md` | Agent entry point (YAML frontmatter + 5-stage DeepSeek Harness playbook) |
-| `scripts/nanopub_workflow.py` | Unified CLI (`prepare`, `bootstrap`, `extract`, `scaffold`, `dedupe`, `audit`, `export`) |
-| `scripts/common.py` | Path resolution, atomic UTF-8 I/O, scientific sentence splitter, Trusty SHA-256 URI, `preserve_output_contract()` |
-| `scripts/case_bootstrap.py` | Input discovery & early honest `partial` `result.json` checkpoint |
-| `scripts/extract_source.py` | Layout-aware multi-backend extractor (PyMuPDF 2-column + header/footer strip + OCR probe -> pdfplumber -> pdftotext -> pypdf; JATS XML; HTML; MD; TXT; JSON; DOCX; CSV/TSV) |
-| `scripts/init_nanopub_scaffold.py` | Ranked claim-candidate finder & verified provenance scaffold |
-| `scripts/audit_nanopubs.py` | Deterministic 7-dimension auditor & exact-duplicate merger |
-| `scripts/export_nanopubs.py` | Pure-Python RDF TriG (4 named graphs) + JSON-LD + JSONL + CSV + Markdown + `result.json` exporter |
+| `SKILL.md` | Agent entry point (YAML frontmatter + 6–10 turn DeepSeek operational playbook) |
+| `scripts/nanopub_workflow.py` | Unified CLI (`prepare`, `bootstrap`, `extract`, `scaffold`, `normalize-draft`/`snap-quotes`, `dedupe`, `audit`, `export`) |
+| `scripts/common.py` | Path resolution, atomic UTF-8 I/O, CJK-fair word count, hyphen-entity-safe numeric parser, Trusty SHA-256 URI, type-aware `preserve_output_contract()` |
+| `scripts/case_bootstrap.py` | Polymorphic Harbor discovery (`corpus-manifest.json`, `material.json`, inline `case.json` passages, PDF/XML/MD/DOCX/CSV) & early partial checkpoint |
+| `scripts/extract_source.py` | Layout-aware multi-backend extractor (PyMuPDF 2-column + header/footer strip + OCR probe -> pdfplumber -> pdftotext -> pypdf; JATS XML with formulas/sub/sup/tables/floats; Harbor `material.json`; HTML; MD; TXT; DOCX; CSV/TSV) |
+| `scripts/init_nanopub_scaffold.py` | Token-budgeted `claim_workbench.md`, ranked `candidate_claims.json`, & verified provenance scaffold |
+| `scripts/audit_nanopubs.py` | Smart quote-snapper (`>=0.92`), predicate alias normalizer, deterministic 7-dimension auditor & exact-duplicate merger |
+| `scripts/export_nanopubs.py` | Pure-Python W3C RDF TriG 1.1 (4 named graphs + CiTO/PAV/PROV/NPX) + JSON-LD 1.1 + JSONL + CSV + Markdown + contract-complete `result.json` + custom filename mirroring |
 | `references/predicate_vocabulary.json` | 28 controlled scientific predicates with causality tiers, inverses, symmetry, and aliases |
 | `references/field_dictionary.md` | Canonical field definitions & `not_reported` vs `null` rules |
 | `references/methodology.md` | Detailed 4-pillar decomposition, grounding, provenance, and deduplication rules |
@@ -74,13 +74,14 @@ PYTHONDONTWRITEBYTECODE=1 python3 -B scripts/nanopub_workflow.py prepare \
   --input-dir /input --work-dir /app/work --output-dir /app/output
 
 # 2. Populate atomic assertions in /app/work/nanopubs_draft.json
-#    using /app/work/source_overview.md, /app/work/candidate_claims.json, and /app/work/sections/*.txt
+#    using /app/work/claim_workbench.md, /app/work/source_overview.md, and /app/work/sections/*.txt
 
-# 3. Deduplicate & run strict 7-dimension deterministic audit
+# 3. Normalize quotes/predicates, deduplicate & run strict 7-dimension deterministic audit
+PYTHONDONTWRITEBYTECODE=1 python3 -B scripts/nanopub_workflow.py normalize-draft --work-dir /app/work
 PYTHONDONTWRITEBYTECODE=1 python3 -B scripts/nanopub_workflow.py dedupe --work-dir /app/work
 PYTHONDONTWRITEBYTECODE=1 python3 -B scripts/nanopub_workflow.py audit --work-dir /app/work --strict
 
-# 4. Export verified TriG, JSON-LD, JSONL, CSV, Markdown, and Harbor result.json
+# 4. Export verified W3C TriG 1.1, JSON-LD 1.1, JSONL, CSV, Markdown, and Harbor result.json
 PYTHONDONTWRITEBYTECODE=1 python3 -B scripts/nanopub_workflow.py export \
   --work-dir /app/work --output-dir /app/output
 ```

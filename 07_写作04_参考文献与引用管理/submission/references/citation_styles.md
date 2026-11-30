@@ -7,9 +7,9 @@ This reference specifies exact deterministic formatting rules implemented in `sc
 ### Document Type Indicators (文献类型标识)
 | Canonical Type | Code | Typical Source |
 | --- | --- | --- |
-| `journal_article` | `[J]` | Periodical / journal paper |
-| `conference_paper` | `[C]` | Conference proceedings (`//` before proceedings title) |
-| `book` / `book_chapter` | `[M]` | Monograph / edited book chapter |
+| `journal_article` | `[J]` / `[J/OL]` | Periodical / journal paper (`[J/OL]` for online-only) |
+| `conference_paper` | `[C]//` | Conference proceedings (`//` before proceedings title) |
+| `book` / `book_chapter` | `[M]` / `[M]//` | Monograph (`[M]`) or analytic book chapter (`[M]//`) |
 | `thesis` | `[D]` | Master's / Doctoral dissertation |
 | `report` | `[R]` | Technical or research report |
 | `standard` | `[S]` | Technical standard |
@@ -21,7 +21,7 @@ This reference specifies exact deterministic formatting rules implemented in `sc
 ### Author & Punctuation Rules
 - **Author limit**: List up to 3 authors. If more than 3 authors exist:
   - Chinese records: append `, 等` (e.g., `张伟, 李明, 王芳, 等.`).
-  - English records: append `, et al` (e.g., `SMITH J, LEE K, CHEN M, et al.`).
+  - English records: append `, et al.` (e.g., `SMITH J A, LEE K, CHEN M, et al.` / author-year `SMITH J A, LEE K, CHEN M, et al., 2022.`).
   - Never use `等` on English records or `et al` on Chinese records.
 - **Name format**:
   - Chinese authors: full name with no comma or space (`张伟`).

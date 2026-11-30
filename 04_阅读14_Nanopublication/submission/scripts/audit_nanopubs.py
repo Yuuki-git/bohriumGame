@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Stage 4: Deterministic 7-Dimension Nanopublication Auditor.
+"""Stage 4: Deterministic 7-Dimension Nanopublication Auditor, Quote-Snapper & Deduplicator (V2).
 
 Checks:
 1. Atomicity & Over-Broad Claim Detection (ATOM_*)
@@ -8,7 +8,13 @@ Checks:
 4. Direct vs Indirect Evidence Discipline & Confidence Rationale (TYPE_*)
 5. Provenance Completeness & Anti-Fabrication Verification (PROV_*)
 6. Exact & Near-Duplicate Assertion Detection (DUP_*)
-7. Pure-Python RDF TriG & JSON-LD Serialization Pre-Flight Validation (SERIAL_*)
+7. Pure-Python RDF TriG & JSON-LD 1.1 Serialization Pre-Flight Validation (SERIAL_*)
+
+Also provides deterministic `normalize_draft()` (CLI: `normalize-draft` / `snap-quotes`):
+- Snaps trivial punctuation/whitespace/hyphenation drift in `evidence_span` to the exact verbatim
+  substring ONLY inside the cited `paragraph_id` when normalized overlap >= 0.92 and numbers match.
+- Maps predicate aliases/synonyms from `predicate_vocabulary.json` deterministically to canonical IDs.
+- Syncs missing locators/anchors and assigns deterministic SHA-256 Trusty-style `nanopub_id` URIs.
 """
 
 from __future__ import annotations
@@ -16,7 +22,8 @@ from __future__ import annotations
 import argparse
 import re
 import sys
-from collections import defaultdict
+from collections import Counter, defaultdict
+from difflib import SequenceMatcher
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
 
@@ -29,11 +36,14 @@ if str(SCRIPT_DIR) not in sys.path:
 from common import (  # noqa: E402
     NOT_REPORTED,
     SCHEMA_VERSION,
+    compute_nanopub_id,
     compute_semantic_fingerprint,
+    effective_word_count,
     extract_numeric_tokens,
     jaccard_similarity,
     load_predicate_vocabulary,
     normalize_for_match,
+    normalize_identifier_core,
     normalize_whitespace,
     read_json,
     split_sentences,
@@ -53,7 +63,9 @@ INTERV_EVIDENCE_RE = re.compile(
     r"\b(?:randomized|knockout|knockdown|CRISPR|ablation|interventional|controlled\s+trial|placebo-controlled|"
     r"mutagenesis|directly\s+inhibit(?:s|ed)|directly\s+activat(?:s|ed)|catalyz(?:es|ed)|"
     r"caus(?:es|ed)\s+by|induc(?:es|ed)\s+by|prevent(?:s|ed)\s+by|treatment\s+with|treated\s+with|"
-    r"administered|supplementation\s+with|annealing|passivation|doping|in\s+vitro\s+assay)\b",
+    r"administered|supplementation\s+with|annealing|passivation|doping|in\s+vitro\s+assay|in\s+vivo|"
+    r"overexpression|silencing|siRNA|shRNA|pharmacological|blockade|deletion|perturbation|"
+    r"Mendelian\s+randomization|fine-tuning|pruning|quantization)\b",
     re.IGNORECASE,
 )
 NULL_EVIDENCE_RE = re.compile(
@@ -72,7 +84,9 @@ PRIOR_WORK_ATTR_RE = re.compile(
     re.IGNORECASE,
 )
 PRESENT_STUDY_RE = re.compile(
-    r"\b(?:we\s+(?:found|observed|measured|demonstrated|showed|achieved)|our\s+(?:results|experiments|study|method|model)|here\s+we)\b",
+    r"\b(?:we\s+(?:found|observed|measured|demonstrated|showed|achieved)|"
+    r"our\s+(?:results|experiments|study|method|model|cohort|analysis)|"
+    r"here\s+we|in\s+this\s+study|the\s+present\s+study)\b",
     re.IGNORECASE,
 )
 STRONG_HYPOTHESIS_RE = re.compile(
@@ -86,6 +100,106 @@ SOFT_HEDGE_RE = re.compile(
 )
 COMPOUND_JOINER_RE = re.compile(r"\b(?:whereas|however|furthermore|moreover|in\s+addition)\b", re.IGNORECASE)
 FIG_TAB_MENTION_RE = re.compile(r"\b(?:Fig(?:ure)?\.?\s*[S]?\d+|Table\s*[S]?\d+)\b", re.IGNORECASE)
+FIG_CAPTURE_RE = re.compile(
+    r"\b((?:Extended\s+Data\s+|Supplementary\s+)?Fig(?:ure)?\.?\s*[S]?\d+[a-zA-Z]?)",
+    re.IGNORECASE,
+)
+TAB_CAPTURE_RE = re.compile(
+    r"\b((?:Extended\s+Data\s+|Supplementary\s+)?Tab(?:le)?\.?\s*[S]?\d+[a-zA-Z]?)",
+    re.IGNORECASE,
+)
+EQ_CAPTURE_RE = re.compile(r"\b(Eq(?:uation)?\.?\s*\(?\d+\)?)", re.IGNORECASE)
+
+_ROMAN_TO_INT = {
+    "i": 1,
+    "ii": 2,
+    "iii": 3,
+    "iv": 4,
+    "v": 5,
+    "vi": 6,
+    "vii": 7,
+    "viii": 8,
+    "ix": 9,
+    "x": 10,
+}
+_QUALIFIED_ROMAN_RE = re.compile(
+    r"\b(?:stage|phase|type|grade|class|tier)\s+(i{1,3}|iv|vi{0,3}|ix|x)\b",
+    re.IGNORECASE,
+)
+
+# Extra common verb-inflection synonyms pointing to canonical predicate vocabulary IDs
+_EXTRA_PREDICATE_SYNONYMS: Dict[str, str] = {
+    "increased": "increases",
+    "increasing": "increases",
+    "elevated": "increases",
+    "improved": "increases",
+    "enhanced": "increases",
+    "boosted": "increases",
+    "decreased": "decreases",
+    "decreasing": "decreases",
+    "reduced": "decreases",
+    "reducing": "decreases",
+    "lowered": "decreases",
+    "diminished": "decreases",
+    "mitigated": "decreases",
+    "caused": "causes",
+    "led_to": "causes",
+    "resulted_in": "causes",
+    "induced": "induces",
+    "prevented": "prevents",
+    "activated": "activates",
+    "inhibited": "inhibits",
+    "suppressed": "inhibits",
+    "blocked": "inhibits",
+    "catalyzed": "catalyzes",
+    "treated": "treats",
+    "no_significant_effect_on": "has_no_significant_effect_on",
+    "had_no_significant_effect_on": "has_no_significant_effect_on",
+    "did_not_affect": "has_no_significant_effect_on",
+    "no_significant_difference": "has_no_significant_effect_on",
+    "correlated_with": "correlates_with",
+    "correlates": "correlates_with",
+    "positively_correlated_with": "correlates_with",
+    "negatively_correlated_with": "correlates_with",
+    "associated": "associated_with",
+    "predicted": "predicts",
+    "outperformed": "outperforms",
+    "surpassed": "outperforms",
+    "exceeded": "outperforms",
+    "underperformed": "underperforms",
+    "comparable": "comparable_to",
+    "matched": "comparable_to",
+    "differed_from": "differs_from",
+    "measured_at": "measured_as",
+    "achieved": "measured_as",
+    "reached": "measured_as",
+    "exhibited": "exhibits_property",
+    "demonstrated": "exhibits_property",
+    "showed": "exhibits_property",
+    "bound_to": "binds_to",
+    "interacted_with": "binds_to",
+    "regulated": "regulates",
+    "modulated": "regulates",
+    "required": "requires_condition",
+    "depended_on": "requires_condition",
+    "contained": "composed_of",
+    "consisted_of": "composed_of",
+    "enabled": "enables",
+    "supported": "supports",
+    "confirmed": "supports",
+    "contradicted": "contradicts",
+    "refuted": "contradicts",
+    "conflicted_with": "contradicts",
+    "applicable": "applicable_to",
+    "generalized_to": "applicable_to",
+}
+
+
+def _strip_parentheticals(text: str) -> str:
+    """Remove balanced parenthetical/bracketed side-notes (e.g. stats '(n = 24; p < 0.001)') before clause checks."""
+    out = re.sub(r"\([^()]{1,180}\)", " ", text)
+    out = re.sub(r"\[[^\[\]]{1,120}\]", " ", out)
+    return normalize_whitespace(out)
 
 
 def _has_mid_sentence_contrast(text: str) -> bool:
@@ -104,7 +218,6 @@ def _num_equivalent(target: str, pool: Set[str], evidence_text: str) -> bool:
     if t_clean in pool:
         return True
     t_no_pct = t_clean.rstrip("%")
-    # Check float equivalence (e.g. 42.0 == 42, -18 == 18 when signed delta verbalized)
     try:
         t_val = float(t_no_pct)
     except ValueError:
@@ -120,7 +233,15 @@ def _num_equivalent(target: str, pool: Set[str], evidence_text: str) -> bool:
             return True
         if t_val < 0 and abs(abs(t_val) - c_val) <= 1e-6:
             return True
-        # Handle fraction vs percent representation (e.g. 0.42 vs 42%) only if explicitly close? No, keep strict!
+        if c_val < 0 and abs(t_val - abs(c_val)) <= 1e-6:
+            return True
+
+    # Support qualified Roman numerals in evidence text (e.g. "Stage II" <-> "Stage 2", "Phase III" <-> "Phase 3")
+    if t_val.is_integer() and 1 <= int(t_val) <= 10:
+        for rm in _QUALIFIED_ROMAN_RE.finditer(evidence_text):
+            if _ROMAN_TO_INT.get(rm.group(1).lower()) == int(t_val):
+                return True
+
     return False
 
 
@@ -156,6 +277,378 @@ def _verify_span_in_paragraph(evidence_span: str, para_text: str) -> Tuple[bool,
     return False, "not_found"
 
 
+def _token_multiset_f1(tokens_a: List[str], tokens_b: List[str]) -> float:
+    if not tokens_a and not tokens_b:
+        return 1.0
+    if not tokens_a or not tokens_b:
+        return 0.0
+    ca, cb = Counter(tokens_a), Counter(tokens_b)
+    inter = sum((ca & cb).values())
+    return (2.0 * inter) / (len(tokens_a) + len(tokens_b))
+
+
+def _extract_exact_verbatim_for_normalized(ev_span: str, para_text: str) -> Optional[str]:
+    """If normalize_for_match(ev_span) occurs in normalize_for_match(para_text), return exact raw slice."""
+    target_norm = normalize_for_match(ev_span)
+    if not target_norm:
+        return None
+
+    # Build char-level alignment from raw para_text -> normalized comparison string
+    raw_len = len(para_text)
+    # Step 1: map each character of para_text to its single-step unicode-normalized lower form
+    mapped_chars: List[Tuple[str, int, int]] = []
+    unicode_map = {
+        "\u2018": "'",
+        "\u2019": "'",
+        "\u201c": '"',
+        "\u201d": '"',
+        "\u2013": "-",
+        "\u2014": "-",
+        "\u2212": "-",
+        "\u00a0": " ",
+        "\u2009": " ",
+        "\u202f": " ",
+        "\ufb01": "fi",
+        "\ufb02": "fl",
+    }
+    for idx, ch in enumerate(para_text):
+        rep = unicode_map.get(ch, ch).lower()
+        if rep in "\r\n\t\f\v":
+            rep = " "
+        for rch in rep:
+            mapped_chars.append((rch, idx, idx + 1))
+
+    # Step 2: collapse spaces and spaces around punctuation just like normalize_for_match
+    punct_set = set(",;:.!?()[]%=/<>+-")
+    norm_chars: List[str] = []
+    norm_spans: List[Tuple[int, int]] = []
+    n_m = len(mapped_chars)
+    i = 0
+    while i < n_m:
+        ch, rs, re_idx = mapped_chars[i]
+        if ch == " ":
+            # Skip leading space, consecutive spaces, spaces before or after punct_set
+            prev_ch = norm_chars[-1] if norm_chars else ""
+            j = i + 1
+            while j < n_m and mapped_chars[j][0] == " ":
+                j += 1
+            next_ch = mapped_chars[j][0] if j < n_m else ""
+            if prev_ch and next_ch and prev_ch not in punct_set and next_ch not in punct_set:
+                norm_chars.append(" ")
+                norm_spans.append((rs, mapped_chars[j - 1][2]))
+            i = j
+            continue
+        norm_chars.append(ch)
+        norm_spans.append((rs, re_idx))
+        i += 1
+
+    norm_para = "".join(norm_chars)
+    pos = norm_para.find(target_norm)
+    if pos == -1:
+        return None
+    end_pos = pos + len(target_norm) - 1
+    if end_pos >= len(norm_spans):
+        return None
+    raw_start = norm_spans[pos][0]
+    raw_end = norm_spans[end_pos][1]
+    # Expand cleanly if trailing closing punctuation got clipped only? No, keep exact span
+    candidate = para_text[raw_start:raw_end].strip()
+    if candidate and candidate in para_text:
+        return candidate
+    return None
+
+
+def _find_best_verbatim_snap(
+    ev_span: str,
+    para_rec: Dict[str, Any],
+    threshold: float = 0.92,
+) -> Optional[Tuple[str, float]]:
+    """Snap a slightly drifted quote to the exact verbatim substring ONLY inside `para_rec`.
+
+    Never fabricates text and never hides numeric discrepancies (numeric tokens must remain equivalent).
+    """
+    para_text = str(para_rec.get("text") or "")
+    if not ev_span or not para_text:
+        return None
+    if ev_span in para_text:
+        return None  # Already exact verbatim!
+
+    # 1. Exact normalized match (handles dashes, smart quotes, double spaces, punctuation spacing)
+    exact_norm_slice = _extract_exact_verbatim_for_normalized(ev_span, para_text)
+    if exact_norm_slice and exact_norm_slice != ev_span:
+        return exact_norm_slice, 1.0
+
+    # 2. High-overlap verbatim window match inside this exact paragraph only
+    target_norm = normalize_for_match(ev_span)
+    target_toks = tokenize_words(ev_span)
+    target_nums = extract_numeric_tokens(ev_span)
+    if len(target_toks) < 4:
+        return None
+
+    candidates: List[str] = [para_text]
+    sents = [str(s.get("text") or "") for s in (para_rec.get("sentences") or []) if s.get("text")]
+
+    # Add 1-, 2-, and 3-sentence verbatim contiguous slices from para_text
+    sent_positions: List[Tuple[int, int]] = []
+    search_cursor = 0
+    for st in sents:
+        idx = para_text.find(st, search_cursor)
+        if idx != -1:
+            sent_positions.append((idx, idx + len(st)))
+            search_cursor = idx + len(st)
+            candidates.append(st)
+    for k in (2, 3):
+        for s_i in range(len(sent_positions) - k + 1):
+            c_slice = para_text[sent_positions[s_i][0] : sent_positions[s_i + k - 1][1]]
+            if c_slice:
+                candidates.append(c_slice)
+
+    # Also add word-boundary sliding spans of comparable token count for sub-sentence quotes
+    word_matches = list(re.finditer(r"\S+", para_text))
+    approx_len = len(ev_span.split())
+    if word_matches and len(word_matches) <= 220 and approx_len >= 4:
+        for win in range(max(3, approx_len - 2), min(len(word_matches), approx_len + 3) + 1):
+            for w_i in range(len(word_matches) - win + 1):
+                c_slice = para_text[word_matches[w_i].start() : word_matches[w_i + win - 1].end()]
+                candidates.append(c_slice)
+
+    best_cand: Optional[str] = None
+    best_score = 0.0
+    seen_cands: Set[str] = set()
+    for cand in candidates:
+        c = cand.strip()
+        if not c or c in seen_cands or c not in para_text:
+            continue
+        seen_cands.add(c)
+        c_norm = normalize_for_match(c)
+        # Fast length pruning
+        if abs(len(c_norm) - len(target_norm)) > max(12, int(len(target_norm) * 0.16)):
+            continue
+        c_toks = tokenize_words(c)
+        tok_f1 = _token_multiset_f1(target_toks, c_toks)
+        if tok_f1 < threshold:
+            continue
+        seq_ratio = SequenceMatcher(None, target_norm, c_norm).ratio()
+        score = min(seq_ratio, tok_f1)
+        if score >= threshold and score > best_score:
+            # Strict anti-corruption guard: never silently overwrite a mismatched number!
+            c_nums = extract_numeric_tokens(c)
+            if target_nums:
+                c_num_set = set(c_nums)
+                if not all(_num_equivalent(tn, c_num_set, c) for tn in target_nums):
+                    continue
+            best_score = score
+            best_cand = c
+
+    if best_cand and best_cand != ev_span:
+        return best_cand, round(best_score, 4)
+    return None
+
+
+def _resolve_predicate_alias(raw_pred: str, vocab: Dict[str, Any]) -> Optional[str]:
+    """Deterministically resolve a known predicate alias/inflection to its canonical ID."""
+    preds_by_id: Dict[str, Dict[str, Any]] = vocab["_by_id"]
+    alias_to_id: Dict[str, str] = vocab["_alias_to_id"]
+    cleaned = normalize_whitespace(str(raw_pred or "")).strip()
+    if not cleaned or cleaned in preds_by_id:
+        return None
+
+    low = cleaned.lower()
+    # Strip common auxiliary prefixes like "is associated with" -> "associated with"
+    stripped = re.sub(r"^(?:is|are|was|were|be|been|has|have|had)\s+", "", low).strip()
+    variants = [
+        low,
+        low.replace("-", "_").replace(" ", "_"),
+        low.replace("_", " "),
+        stripped,
+        stripped.replace("-", "_").replace(" ", "_"),
+        stripped.replace("_", " "),
+    ]
+    for v in variants:
+        if v in alias_to_id:
+            return alias_to_id[v]
+        if v in _EXTRA_PREDICATE_SYNONYMS:
+            return _EXTRA_PREDICATE_SYNONYMS[v]
+    return None
+
+
+def _build_source_lookup(
+    source_index: Dict[str, Any],
+) -> Tuple[Dict[str, Dict[str, Any]], Dict[Tuple[str, str], Dict[str, Any]], Dict[str, Dict[str, Any]], Dict[str, str]]:
+    """Build multi-doc safe lookup maps: docs_by_id, paras_by_doc_and_id, paras_by_id, doc_full_text_lower."""
+    docs_by_id: Dict[str, Dict[str, Any]] = {}
+    paras_by_doc_and_id: Dict[Tuple[str, str], Dict[str, Any]] = {}
+    paras_by_id: Dict[str, Dict[str, Any]] = {}
+    doc_full_text_lower: Dict[str, str] = {}
+
+    for doc in source_index.get("documents", []):
+        did = str(doc["doc_id"])
+        docs_by_id[did] = doc
+        sid = doc.get("source_id")
+        if isinstance(sid, str) and sid.strip() and sid.strip() not in docs_by_id:
+            docs_by_id[sid.strip()] = doc
+        all_texts = [p["text"] for p in doc.get("paragraphs", [])]
+        doc_full_text_lower[did] = normalize_whitespace("\n".join(all_texts)).lower()
+        if isinstance(sid, str) and sid.strip():
+            doc_full_text_lower[sid.strip()] = doc_full_text_lower[did]
+        for p in doc.get("paragraphs", []):
+            pid = str(p["paragraph_id"])
+            paras_by_doc_and_id[(did, pid)] = p
+            if isinstance(sid, str) and sid.strip():
+                paras_by_doc_and_id[(sid.strip(), pid)] = p
+            src_pid = p.get("source_paragraph_id")
+            if isinstance(src_pid, str) and src_pid.strip():
+                paras_by_doc_and_id[(did, src_pid.strip())] = p
+            paras_by_id.setdefault(pid, p)
+    return docs_by_id, paras_by_doc_and_id, paras_by_id, doc_full_text_lower
+
+
+def normalize_draft(
+    draft: Dict[str, Any],
+    source_index: Dict[str, Any],
+    snap_threshold: float = 0.92,
+) -> Tuple[Dict[str, Any], Dict[str, int]]:
+    """Deterministically snap near-exact quotes, map predicate aliases, sync locators, and assign Trusty URIs."""
+    vocab = load_predicate_vocabulary()
+    docs_by_id, paras_by_doc_and_id, paras_by_id, _ = _build_source_lookup(source_index)
+    registry = dict(draft.get("provenance_registry") or {})
+    for d in source_index.get("documents", []):
+        registry.setdefault(d["doc_id"], d.get("provenance") or {})
+
+    out_draft = dict(draft)
+    out_draft["provenance_registry"] = registry
+    change_records = list(draft.get("change_records") or [])
+    normalized_items: List[Dict[str, Any]] = []
+
+    stats = {
+        "quotes_snapped": 0,
+        "predicates_normalized": 0,
+        "anchors_synced": 0,
+        "ids_assigned": 0,
+    }
+
+    for idx, raw_np in enumerate(draft.get("nanopublications") or [], start=1):
+        np_obj = dict(raw_np)
+        assertion = dict(np_obj.get("assertion") or {})
+        evidence = dict(np_obj.get("evidence") or {})
+        prov = dict(np_obj.get("provenance") or {})
+
+        if not np_obj.get("assertion_id"):
+            np_obj["assertion_id"] = f"A{idx:03d}"
+        aid = str(np_obj["assertion_id"])
+
+        # 1. Canonical predicate alias mapping
+        raw_pred = str(assertion.get("predicate") or "").strip()
+        canonical_pred = _resolve_predicate_alias(raw_pred, vocab)
+        if canonical_pred and canonical_pred != raw_pred:
+            assertion["predicate"] = canonical_pred
+            stats["predicates_normalized"] += 1
+            change_records.append(
+                {
+                    "timestamp": utc_now_iso(),
+                    "action": "normalize_predicate",
+                    "target": aid,
+                    "reason": f"Mapped predicate alias '{raw_pred}' to canonical vocabulary ID '{canonical_pred}'.",
+                    "details": f"{raw_pred} -> {canonical_pred}",
+                }
+            )
+
+        # Resolve document & paragraph safely
+        doc_id = str(evidence.get("doc_id") or prov.get("doc_id") or "")
+        if doc_id in docs_by_id:
+            canonical_doc_id = docs_by_id[doc_id]["doc_id"]
+            if doc_id != canonical_doc_id:
+                doc_id = canonical_doc_id
+                evidence["doc_id"] = canonical_doc_id
+                if prov:
+                    prov["doc_id"] = canonical_doc_id
+
+        para_id = str(evidence.get("paragraph_id") or "")
+        para_rec = paras_by_doc_and_id.get((doc_id, para_id)) if doc_id else None
+        if para_rec is None and not doc_id:
+            para_rec = paras_by_id.get(para_id)
+
+        # 2. Smart Quote-Snap ONLY inside exact cited paragraph when overlap >= 0.92
+        ev_span = str(evidence.get("evidence_span") or "")
+        if para_rec is not None and ev_span:
+            snap_res = _find_best_verbatim_snap(ev_span, para_rec, threshold=snap_threshold)
+            if snap_res is not None:
+                snapped_text, score = snap_res
+                evidence["evidence_span"] = snapped_text
+                ev_span = snapped_text
+                stats["quotes_snapped"] += 1
+                change_records.append(
+                    {
+                        "timestamp": utc_now_iso(),
+                        "action": "snap_quote",
+                        "target": aid,
+                        "reason": f"Snapped minor punctuation/whitespace drift in evidence_span to exact verbatim substring in '{para_id}'.",
+                        "details": f"overlap={score:.4f}",
+                    }
+                )
+
+        # 3. Sync missing structural locators & figure/table/equation anchors from source_index
+        if para_rec is not None:
+            if not evidence.get("section_id") and para_rec.get("section_id"):
+                evidence["section_id"] = para_rec["section_id"]
+                stats["anchors_synced"] += 1
+            if not evidence.get("section_title") and para_rec.get("section_title"):
+                evidence["section_title"] = para_rec["section_title"]
+            if "page" not in evidence:
+                evidence["page"] = para_rec.get("page")
+                stats["anchors_synced"] += 1
+            if not evidence.get("sentence_ids") and ev_span:
+                ev_norm = normalize_for_match(ev_span)
+                matched_sids = [
+                    s["sentence_id"]
+                    for s in (para_rec.get("sentences") or [])
+                    if s.get("text") and (normalize_for_match(s["text"]) in ev_norm or ev_norm in normalize_for_match(s["text"]))
+                ]
+                if matched_sids:
+                    evidence["sentence_ids"] = matched_sids
+
+            # Auto-populate missing figure_id / table_id / equation_id when explicitly cited in evidence_span
+            if ev_span:
+                if not evidence.get("figure_id"):
+                    fm = FIG_CAPTURE_RE.search(ev_span)
+                    if fm:
+                        evidence["figure_id"] = fm.group(1).strip()
+                        stats["anchors_synced"] += 1
+                if not evidence.get("table_id"):
+                    tm = TAB_CAPTURE_RE.search(ev_span)
+                    if tm:
+                        evidence["table_id"] = tm.group(1).strip()
+                        stats["anchors_synced"] += 1
+                if not evidence.get("equation_id"):
+                    em = EQ_CAPTURE_RE.search(ev_span)
+                    if em:
+                        evidence["equation_id"] = em.group(1).strip()
+                        stats["anchors_synced"] += 1
+
+        # 4. Backfill missing provenance fields strictly from verified provenance_registry
+        if doc_id and doc_id in registry:
+            reg_prov = dict(registry[doc_id])
+            for pk, pv in prov.items():
+                if pv not in (None, "", []):
+                    reg_prov[pk] = pv
+            prov = reg_prov
+
+        # 5. Deterministic SHA-256 Trusty-style URI assignment
+        np_id, content_hash = compute_nanopub_id(assertion, evidence, prov)
+        if np_obj.get("nanopub_id") != np_id or np_obj.get("content_sha256") != content_hash:
+            stats["ids_assigned"] += 1
+        np_obj["nanopub_id"] = np_id
+        np_obj["content_sha256"] = content_hash
+        np_obj["assertion"] = assertion
+        np_obj["evidence"] = evidence
+        np_obj["provenance"] = prov
+        normalized_items.append(np_obj)
+
+    out_draft["nanopublications"] = normalized_items
+    out_draft["change_records"] = change_records
+    return out_draft, stats
+
+
 def audit_collection(
     draft: Dict[str, Any],
     source_index: Dict[str, Any],
@@ -170,18 +663,7 @@ def audit_collection(
     allowed_ev_types = set(vocab.get("evidence_type_values", []))
     allowed_confidences = set(vocab.get("confidence_values", []))
 
-    # Build source lookup indices
-    docs_by_id: Dict[str, Dict[str, Any]] = {}
-    paras_by_id: Dict[str, Dict[str, Any]] = {}
-    doc_full_text_lower: Dict[str, str] = {}
-    for doc in source_index.get("documents", []):
-        did = doc["doc_id"]
-        docs_by_id[did] = doc
-        all_texts = [p["text"] for p in doc.get("paragraphs", [])]
-        doc_full_text_lower[did] = normalize_whitespace("\n".join(all_texts)).lower()
-        for p in doc.get("paragraphs", []):
-            paras_by_id[p["paragraph_id"]] = p
-
+    docs_by_id, paras_by_doc_and_id, paras_by_id, doc_full_text_lower = _build_source_lookup(source_index)
     case_json_text = normalize_whitespace(str(case_data or {})).lower()
 
     nanopubs: List[Dict[str, Any]] = list(draft.get("nanopublications") or [])
@@ -226,7 +708,6 @@ def audit_collection(
     grounded_pass = 0
     prov_pass = 0
 
-    # Track duplicates
     exact_fp_groups: Dict[str, List[str]] = defaultdict(list)
     near_candidates: List[Tuple[str, str, str, str, str, List[str]]] = []
 
@@ -275,6 +756,7 @@ def audit_collection(
 
         a_sents = split_sentences(a_text)
         a_words = tokenize_words(a_text)
+        a_eff_words = effective_word_count(a_text)
         if len(a_sents) >= 2:
             item_atomic_ok = False
             add_finding(
@@ -286,30 +768,32 @@ def audit_collection(
                 "Decompose into separate single-sentence Nanopublications, one per falsifiable proposition.",
             )
 
-        if len(a_words) > 55 or len(a_text) > 380:
+        # Calibrated V2 thresholds: allow detailed single-clause conditional claims (up to 65 eff. words; warn > 45)
+        if a_eff_words > 65 or len(a_text) > 480:
             item_atomic_ok = False
             add_finding(
                 "atomicity",
                 "ATOM_TOO_LONG",
                 "ERROR",
                 aid,
-                f"assertion_text is overly broad ({len(a_words)} words, {len(a_text)} chars).",
-                "Compress or split into focused atomic assertions (target 8–40 words).",
+                f"assertion_text is overly broad ({a_eff_words} effective words, {len(a_text)} chars).",
+                "Compress or split into focused single-clause atomic assertions (target 8-45 words; move long caveats to conditions_and_scope).",
             )
-        elif len(a_words) > 42:
+        elif a_eff_words > 45:
             add_finding(
                 "atomicity",
                 "ATOM_LENGTH_WARNING",
                 "WARNING",
                 aid,
-                f"assertion_text is lengthy ({len(a_words)} words); review whether it bundles two claims.",
-                "Consider splitting secondary outcomes or moving long caveats into conditions_and_scope.",
+                f"assertion_text is lengthy ({a_eff_words} effective words); review whether it bundles two claims.",
+                "Consider splitting secondary outcomes or moving secondary details into conditions_and_scope.",
             )
 
-        # Semicolon compound check
-        if ";" in a_text:
-            semi_parts = [p.strip() for p in a_text.split(";") if p.strip()]
-            if len(semi_parts) >= 2 and all(len(tokenize_words(p)) >= 4 for p in semi_parts[:2]):
+        # Semicolon & multi-clause compound check (ignoring statistical parentheticals like '(n = 24; p < 0.001)')
+        a_no_parens = _strip_parentheticals(a_text)
+        if ";" in a_no_parens:
+            semi_parts = [p.strip() for p in a_no_parens.split(";") if p.strip()]
+            if len(semi_parts) >= 2 and all(effective_word_count(p) >= 4 for p in semi_parts[:2]):
                 item_atomic_ok = False
                 add_finding(
                     "atomicity",
@@ -319,16 +803,21 @@ def audit_collection(
                     "assertion_text chains multiple semicolon-separated finite clauses.",
                     "Split semicolon-joined outcomes into independent atomic Nanopublications.",
                 )
-        elif COMPOUND_JOINER_RE.search(a_text) and len(a_words) >= 18:
-            item_atomic_ok = False
-            add_finding(
-                "atomicity",
-                "ATOM_COMPOUND_CLAUSE",
-                "ERROR",
-                aid,
-                "assertion_text appears to bundle contrasting or additive claims using a multi-clause joiner (whereas/however/furthermore).",
-                "Split contrasting or additive claims into separate atomic assertions with explicit conditions_and_scope.",
-            )
+        else:
+            jm = COMPOUND_JOINER_RE.search(a_no_parens)
+            if jm and a_eff_words >= 20:
+                left_w = effective_word_count(a_no_parens[: jm.start()])
+                right_w = effective_word_count(a_no_parens[jm.end() :])
+                if left_w >= 5 and right_w >= 5:
+                    item_atomic_ok = False
+                    add_finding(
+                        "atomicity",
+                        "ATOM_COMPOUND_CLAUSE",
+                        "ERROR",
+                        aid,
+                        "assertion_text appears to bundle contrasting or additive claims using a multi-clause joiner (whereas/however/furthermore).",
+                        "Split contrasting or additive claims into separate atomic assertions with explicit conditions_and_scope.",
+                    )
 
         # ==============================================================
         # DIMENSION 2: Controlled Predicate Vocabulary & Directionality
@@ -336,8 +825,8 @@ def audit_collection(
         pred_entry = preds_by_id.get(pred)
         if pred and pred_entry is None:
             item_vocab_ok = False
-            suggestion = alias_to_id.get(pred.lower()) or alias_to_id.get(pred.lower().replace(" ", "_"))
-            hint = f" Suggested canonical predicate: '{suggestion}'." if suggestion else ""
+            suggestion = _resolve_predicate_alias(pred, vocab) or alias_to_id.get(pred.lower())
+            hint = f" Suggested canonical predicate: '{suggestion}' (run `normalize-draft` to auto-map)." if suggestion else ""
             add_finding(
                 "predicate_direction",
                 "PRED_UNKNOWN_VOCABULARY",
@@ -382,7 +871,6 @@ def audit_collection(
                     "Downgrade predicate to 'associated_with', 'correlates_with', or 'predicts' to match evidence strength.",
                 )
 
-        # Polarity conflict check
         if pred == "has_no_significant_effect_on" and polarity == "positive":
             item_vocab_ok = False
             add_finding(
@@ -426,11 +914,11 @@ def audit_collection(
                 "ERROR",
                 aid,
                 f"Cited doc_id '{doc_id}' does not exist in source_index.json.",
-                f"Use a valid doc_id from source_index.json: {sorted(docs_by_id.keys())}.",
+                f"Use a valid doc_id from source_index.json: {sorted({d['doc_id'] for d in source_index.get('documents', [])})}.",
             )
 
-        para_rec = paras_by_id.get(para_id)
-        if para_rec is None or (doc_id and para_rec.get("doc_id") != doc_id):
+        para_rec = paras_by_doc_and_id.get((doc_id, para_id))
+        if para_rec is None:
             item_grounded_ok = False
             add_finding(
                 "evidence_grounding",
@@ -438,10 +926,9 @@ def audit_collection(
                 "ERROR",
                 aid,
                 f"Cited paragraph_id '{para_id}' does not exist under doc_id '{doc_id}' in source_index.json.",
-                "Verify paragraph_id against /app/work/source_index.json or /app/work/sections/*.txt.",
+                "Verify paragraph_id against /app/work/claim_workbench.md, /app/work/source_index.json, or /app/work/sections/*.txt.",
             )
         else:
-            # Verify page consistency
             indexed_page = para_rec.get("page")
             if indexed_page is not None and ev_page != indexed_page:
                 item_grounded_ok = False
@@ -474,7 +961,7 @@ def audit_collection(
                     f"Set evidence.section_id to '{para_rec['section_id']}'.",
                 )
 
-            # Paragraph dump check (belongs to Dimension 1 atomicity)
+            # Paragraph dump check (Dimension 1 atomicity)
             para_sents = para_rec.get("sentences") or []
             para_words = tokenize_words(para_rec["text"])
             if len(para_sents) >= 2 and len(para_words) >= 30 and a_words:
@@ -494,7 +981,6 @@ def audit_collection(
             span_ok, _ = _verify_span_in_paragraph(ev_span, para_rec["text"])
             if not span_ok:
                 item_grounded_ok = False
-                # Helpful lookup: check if span exists in another paragraph of the same doc
                 found_elsewhere = None
                 if doc_id in docs_by_id and ev_span:
                     for other_p in docs_by_id[doc_id].get("paragraphs", []):
@@ -509,29 +995,29 @@ def audit_collection(
                     "ERROR",
                     aid,
                     f"evidence_span is not verbatim grounded inside cited paragraph '{para_id}'.{extra}",
-                    "Copy the exact minimal verbatim quote directly from source_index.json without paraphrasing.",
+                    "Copy the exact minimal verbatim quote from claim_workbench.md/source_index.json (or run `normalize-draft` for minor punctuation drift).",
                 )
 
-            # Minimal sufficient evidence span size check
+            # Minimal sufficient evidence span size check (language-fair)
             ev_sents = split_sentences(ev_span)
-            ev_words = tokenize_words(ev_span)
-            if len(ev_sents) > 3 or len(ev_words) > 150:
+            ev_eff_words = effective_word_count(ev_span)
+            if len(ev_sents) > 3 or ev_eff_words > 150:
                 item_grounded_ok = False
                 add_finding(
                     "evidence_grounding",
                     "EVID_SPAN_TOO_BROAD",
                     "ERROR",
                     aid,
-                    f"evidence_span is overly broad ({len(ev_sents)} sentences, {len(ev_words)} words).",
-                    "Trim evidence_span to the minimal 1–2 verbatim sentences directly justifying this assertion.",
+                    f"evidence_span is overly broad ({len(ev_sents)} sentences, {ev_eff_words} effective words).",
+                    "Trim evidence_span to the minimal 1-2 verbatim sentences directly justifying this assertion.",
                 )
-            elif len(ev_sents) >= 3 and len(ev_words) > 90:
+            elif len(ev_sents) >= 3 and ev_eff_words > 90:
                 add_finding(
                     "evidence_grounding",
                     "EVID_SPAN_MINIMALITY_WARNING",
                     "WARNING",
                     aid,
-                    f"evidence_span contains {len(ev_sents)} sentences ({len(ev_words)} words); check if a tighter 1–2 sentence span suffices.",
+                    f"evidence_span contains {len(ev_sents)} sentences ({ev_eff_words} effective words); check if a tighter 1-2 sentence span suffices.",
                     "Remove flanking sentences not required to entail the assertion.",
                 )
 
@@ -557,7 +1043,6 @@ def audit_collection(
                     "Reconcile numbers with the verbatim source quote or expand evidence_span to the sentence reporting those exact numbers.",
                 )
 
-            # Check figure/table anchor hygiene
             if FIG_TAB_MENTION_RE.search(ev_span) and not evidence.get("figure_id") and not evidence.get("table_id"):
                 add_finding(
                     "evidence_grounding",
@@ -565,7 +1050,7 @@ def audit_collection(
                     "WARNING",
                     aid,
                     "evidence_span references a Figure or Table, but both figure_id and table_id are empty.",
-                    "Populate evidence.figure_id or evidence.table_id for complete traceability.",
+                    "Populate evidence.figure_id or evidence.table_id (or run `normalize-draft`).",
                 )
 
         # ==============================================================
@@ -653,27 +1138,34 @@ def audit_collection(
             )
 
         if prov.get("doc_id") and doc_id and prov.get("doc_id") != doc_id:
-            item_prov_ok = False
-            add_finding(
-                "provenance",
-                "PROV_DOC_MISMATCH",
-                "ERROR",
-                aid,
-                f"provenance.doc_id ('{prov.get('doc_id')}') != evidence.doc_id ('{doc_id}').",
-                "Ensure provenance record matches the cited evidence document.",
+            # Allow doc_id alias match via source_id on the same document
+            same_doc = (
+                doc_id in docs_by_id
+                and str(prov.get("doc_id")) in docs_by_id
+                and docs_by_id[doc_id] is docs_by_id[str(prov.get("doc_id"))]
             )
+            if not same_doc:
+                item_prov_ok = False
+                add_finding(
+                    "provenance",
+                    "PROV_DOC_MISMATCH",
+                    "ERROR",
+                    aid,
+                    f"provenance.doc_id ('{prov.get('doc_id')}') != evidence.doc_id ('{doc_id}').",
+                    "Ensure provenance record matches the cited evidence document.",
+                )
 
-        # Anti-fabrication check on identifier & year against source_index + full text + case.json
+        # Anti-fabrication check on identifier & year against THIS document's metadata/text + case.json
         if doc_id in docs_by_id:
             idx_prov = docs_by_id[doc_id].get("provenance") or {}
             full_lower = doc_full_text_lower.get(doc_id, "")
 
             ident = str(prov.get("identifier") or "").strip()
             if ident and ident != NOT_REPORTED:
-                ident_core = re.sub(r"^(?:doi:|pmid:|arxiv:)\s*", "", ident, flags=re.IGNORECASE).lower()
-                idx_ident = str(idx_prov.get("identifier") or "").lower()
+                ident_core = normalize_identifier_core(ident)
+                idx_ident_core = normalize_identifier_core(str(idx_prov.get("identifier") or ""))
                 if (
-                    ident.lower() != idx_ident
+                    ident_core != idx_ident_core
                     and ident_core not in full_lower
                     and ident_core not in case_json_text
                 ):
@@ -711,7 +1203,7 @@ def audit_collection(
                     "ERROR",
                     aid,
                     f"Malformed nanopub_id '{np_obj['nanopub_id']}'.",
-                    "Let export_nanopubs.py compute canonical urn:nanopub:sha256:<hex16>.",
+                    "Run `normalize-draft` or let export_nanopubs.py compute canonical urn:nanopub:sha256:<hex16>.",
                 )
 
         # Register for Dimension 6 deduplication
@@ -754,7 +1246,7 @@ def audit_collection(
                 "ERROR",
                 ",".join(aids),
                 f"Exact duplicate assertions detected: {aids}.",
-                "Merge duplicates into the highest-specificity empirical record (e.g. Results over Abstract) and log in merge_history/change_records.",
+                "Merge duplicates into the highest-specificity empirical record (e.g. Results over Abstract) via `dedupe`.",
             )
 
     for i_c in range(len(near_candidates)):
@@ -783,7 +1275,7 @@ def audit_collection(
                     )
 
     # ==============================================================
-    # DIMENSION 7: TriG & JSON-LD Serialization Pre-Flight Validator
+    # DIMENSION 7: TriG & JSON-LD 1.1 Serialization Pre-Flight Validator
     # ==============================================================
     try:
         enriched_preview = export_nanopubs.enrich_nanopublications(
@@ -865,18 +1357,18 @@ def audit_collection(
 
 def deduplicate_draft(draft: Dict[str, Any], source_index: Dict[str, Any]) -> Tuple[Dict[str, Any], int]:
     """Deterministically merge exact duplicate Nanopublications, preferring empirical Results over Abstract."""
-    paras_by_id = {
-        p["paragraph_id"]: p
-        for doc in source_index.get("documents", [])
-        for p in doc.get("paragraphs", [])
-    }
+    _, paras_by_doc_and_id, paras_by_id, _ = _build_source_lookup(source_index)
 
     def priority_key(np_obj: Dict[str, Any]) -> Tuple[int, int, str]:
         e = np_obj.get("evidence") or {}
-        p = paras_by_id.get(str(e.get("paragraph_id") or ""), {})
+        doc_id = str(e.get("doc_id") or "")
+        pid = str(e.get("paragraph_id") or "")
+        p = paras_by_doc_and_id.get((doc_id, pid)) or paras_by_id.get(pid) or {}
         sec = str(p.get("section_title") or e.get("section_title") or "").lower()
-        sec_rank = 3 if any(k in sec for k in ("result", "experiment", "finding", "table")) else (
-            2 if "discussion" in sec else (1 if "abstract" in sec else 0)
+        sec_rank = (
+            3
+            if any(k in sec for k in ("result", "experiment", "finding", "table"))
+            else (2 if "discussion" in sec else (1 if "abstract" in sec else 0))
         )
         qv_count = len((np_obj.get("assertion") or {}).get("quantitative_values") or [])
         return (-sec_rank, -qv_count, str(np_obj.get("assertion_id") or ""))

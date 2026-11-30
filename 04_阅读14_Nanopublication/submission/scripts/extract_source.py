@@ -38,6 +38,7 @@ from common import (  # noqa: E402
     ensure_dir,
     extract_numeric_tokens,
     import_pymupdf,
+    normalize_license_str,
     normalize_whitespace,
     read_json,
     read_text,
@@ -110,9 +111,59 @@ def _is_reference_section(title: str) -> bool:
 
 def _clean_doi(raw: str) -> str:
     cleaned = raw.strip().rstrip(".,;)]}")
-    if not cleaned.lower().startswith("doi:"):
+    cleaned = re.sub(r"^https?://(?:dx\.)?doi\.org/", "", cleaned, flags=re.IGNORECASE)
+    if not cleaned.lower().startswith("doi:") and re.match(r"^10\.\d{4,9}/", cleaned):
         return f"doi:{cleaned}"
     return cleaned
+
+
+def _extract_authors_flexible(raw: Any) -> List[str]:
+    """Parse author lists from strings, lists of strings, or structured author dicts."""
+    if not raw or raw == NOT_REPORTED:
+        return []
+    out: List[str] = []
+    if isinstance(raw, str):
+        out.extend(a.strip() for a in re.split(r";|\band\b|、", raw) if a.strip())
+    elif isinstance(raw, list):
+        for item in raw:
+            if isinstance(item, str) and item.strip():
+                out.append(normalize_whitespace(item))
+            elif isinstance(item, dict):
+                full = (
+                    item.get("full_name")
+                    or item.get("name")
+                    or item.get("display_name")
+                    or item.get("literal")
+                )
+                if isinstance(full, str) and full.strip():
+                    out.append(normalize_whitespace(full))
+                    continue
+                given = str(item.get("given_names") or item.get("given") or item.get("first_name") or "").strip()
+                family = str(item.get("surname") or item.get("family") or item.get("last_name") or "").strip()
+                joined = f"{given} {family}".strip()
+                if joined:
+                    out.append(normalize_whitespace(joined))
+    return out
+
+
+def _extract_year_flexible(raw: Any) -> Optional[int]:
+    if isinstance(raw, int) and not isinstance(raw, bool) and 1600 <= raw <= 2100:
+        return raw
+    if isinstance(raw, dict):
+        return _extract_year_flexible(raw.get("year") or raw.get("date"))
+    if isinstance(raw, str):
+        m = re.search(r"\b((?:19|20)\d{2})\b", raw.strip())
+        if m:
+            y = int(m.group(1))
+            if 1600 <= y <= 2100:
+                return y
+    return None
+
+
+def _safe_int_page(val: Any) -> Optional[int]:
+    if isinstance(val, int) and not isinstance(val, bool) and val >= 1:
+        return val
+    return None
 
 
 def _detect_heading(text: str, is_markdown: bool = False) -> Optional[str]:
@@ -497,18 +548,75 @@ def _extract_pdf_fallbacks(path: Path) -> Tuple[List[Dict[str, Any]], Dict[str, 
 
 
 def _extract_jats_xml(path: Path) -> Tuple[List[Dict[str, Any]], Dict[str, Any], Dict[str, Any]]:
-    """Extract JATS/PubMed/generic XML preserving sections, captions, and article metadata."""
+    """Extract JATS/PubMed/generic XML preserving inline formulas, sub/sup, tables, floats, and exact IDs."""
     raw = read_text(path)
     root = ET.fromstring(raw)
 
     def local_tag(elem: ET.Element) -> str:
         return elem.tag.split("}")[-1].lower()
 
+    def _inline_parts(elem: ET.Element) -> List[str]:
+        """Render JATS inline markup cleanly without duplicating <alternatives> (MathML + TeX)."""
+        lt = local_tag(elem)
+        if lt == "alternatives":
+            # Prefer <tex-math> inside <alternatives>; else first non-graphic child
+            tex_child = next((c for c in elem if local_tag(c) == "tex-math"), None)
+            if tex_child is not None:
+                return [normalize_whitespace("".join(tex_child.itertext()))]
+            for c in elem:
+                if local_tag(c) not in ("graphic", "inline-graphic", "media"):
+                    return _inline_parts(c)
+            return []
+        if lt in ("inline-formula", "disp-formula"):
+            tex_nodes = [c for c in elem.iter() if local_tag(c) == "tex-math"]
+            if tex_nodes:
+                t = normalize_whitespace("".join(tex_nodes[0].itertext()))
+                if t:
+                    return [t]
+            alt = next((c for c in elem if local_tag(c) == "alternatives"), None)
+            if alt is not None:
+                return _inline_parts(alt)
+            return [normalize_whitespace("".join(elem.itertext()))]
+        if lt in ("graphic", "inline-graphic", "object-id"):
+            return []
+
+        parts: List[str] = []
+        if elem.text:
+            parts.append(elem.text)
+        for ch in elem:
+            clt = local_tag(ch)
+            if clt == "sub":
+                sub_t = normalize_whitespace("".join(ch.itertext()))
+                if sub_t:
+                    parts.append(sub_t)
+            elif clt == "sup":
+                sup_t = normalize_whitespace("".join(ch.itertext()))
+                if sup_t:
+                    # Preserve exponent caret when preceded by digits/operators (e.g. 10^-4)
+                    prev = "".join(parts)
+                    if prev and (prev[-1].isdigit() or prev[-1] in "×*x") and re.fullmatch(r"[-+]?\d+(?:\.\d+)?", sup_t):
+                        parts.append(f"^{sup_t}")
+                    else:
+                        parts.append(sup_t)
+            elif clt == "xref" and (ch.attrib.get("ref-type") or "").lower() == "bibr":
+                x_t = normalize_whitespace("".join(ch.itertext()))
+                if x_t:
+                    if not (x_t.startswith("[") or x_t.startswith("(")):
+                        parts.append(f"[{x_t}]")
+                    else:
+                        parts.append(x_t)
+            else:
+                parts.extend(_inline_parts(ch))
+            if ch.tail:
+                parts.append(ch.tail)
+        return parts
+
     def full_text(elem: ET.Element) -> str:
-        return normalize_whitespace("".join(elem.itertext()))
+        return normalize_whitespace("".join(_inline_parts(elem)))
 
     bib_meta: Dict[str, Any] = {}
     authors: List[str] = []
+    pub_year_candidates: List[Tuple[int, int]] = []
     for elem in root.iter():
         lt = local_tag(elem)
         if lt == "article-title" and "title" not in bib_meta:
@@ -521,43 +629,127 @@ def _extract_jats_xml(path: Path) -> Tuple[List[Dict[str, Any]], Dict[str, Any],
                 bib_meta["venue"] = v
         elif lt == "article-id":
             id_type = (elem.attrib.get("pub-id-type") or "").lower()
-            val = full_text(elem)
+            val = normalize_whitespace("".join(elem.itertext()))
             if val and id_type == "doi":
                 bib_meta["identifier"] = _clean_doi(val)
+            elif val and id_type in ("pmc", "pmcid") and "identifier" not in bib_meta:
+                bib_meta["identifier"] = val if val.upper().startswith("PMC") else f"PMC{val}"
             elif val and id_type == "pmid" and "identifier" not in bib_meta:
                 bib_meta["identifier"] = f"PMID:{val}"
-        elif lt == "pub-date" and "year" not in bib_meta:
+        elif lt == "pub-date":
+            ptype = (elem.attrib.get("pub-type") or elem.attrib.get("date-type") or "").lower()
+            prio = 1 if ptype in ("epub", "ppub", "pub", "collection") else 2
             for ch in elem:
                 if local_tag(ch) == "year":
-                    ytxt = full_text(ch)
+                    ytxt = normalize_whitespace("".join(ch.itertext()))
                     if ytxt.isdigit():
-                        bib_meta["year"] = int(ytxt)
+                        pub_year_candidates.append((prio, int(ytxt)))
                         break
         elif lt == "contrib" and elem.attrib.get("contrib-type", "author").lower() == "author":
             surname = ""
             given = ""
+            string_name = ""
+            collab = ""
             for ch in elem.iter():
                 clt = local_tag(ch)
                 if clt == "surname":
-                    surname = full_text(ch)
+                    surname = normalize_whitespace("".join(ch.itertext()))
                 elif clt == "given-names":
-                    given = full_text(ch)
-            name = f"{given} {surname}".strip() if (given or surname) else full_text(elem)
-            if name and len(name) < 100:
+                    given = normalize_whitespace("".join(ch.itertext()))
+                elif clt == "string-name":
+                    string_name = normalize_whitespace("".join(ch.itertext()))
+                elif clt == "collab":
+                    collab = normalize_whitespace("".join(ch.itertext()))
+            name = f"{given} {surname}".strip() if (given or surname) else (string_name or collab or full_text(elem))
+            if name and len(name) < 120:
                 authors.append(name)
+        elif lt == "article-version" and "version" not in bib_meta:
+            ver = full_text(elem)
+            if ver:
+                bib_meta["version"] = ver
         elif lt == "license" and "license" not in bib_meta:
-            lic = full_text(elem)
-            m = LICENSE_RE.search(lic)
-            if m:
-                bib_meta["license"] = m.group(1)
+            href = ""
+            for attr_k, attr_v in elem.attrib.items():
+                if attr_k.lower().endswith("href") and attr_v:
+                    href = attr_v
+                    break
+            if not href:
+                for sub in elem.iter():
+                    for attr_k, attr_v in sub.attrib.items():
+                        if attr_k.lower().endswith("href") and "creativecommons.org" in attr_v.lower():
+                            href = attr_v
+                            break
+                    if href:
+                        break
+            lic_text = full_text(elem)
+            if href and "creativecommons.org" in href.lower():
+                bib_meta["license"] = normalize_license_str(href)
+            else:
+                m = LICENSE_RE.search(lic_text)
+                if m:
+                    bib_meta["license"] = m.group(1)
+
+    if pub_year_candidates and "year" not in bib_meta:
+        pub_year_candidates.sort(key=lambda x: x[0])
+        bib_meta["year"] = pub_year_candidates[0][1]
 
     if authors:
         bib_meta["authors"] = authors
 
     segments: List[Dict[str, Any]] = []
 
-    def walk_section(node: ET.Element, current_section: str) -> None:
+    def emit_fig_or_table(ch: ET.Element, sec_title: str, sec_xml_id: Optional[str]) -> None:
+        lt = local_tag(ch)
+        obj_id = ch.attrib.get("id")
+        label = ""
+        caption = ""
+        table_rows: List[str] = []
+        for sub in ch:
+            slt = local_tag(sub)
+            if slt == "label":
+                label = full_text(sub)
+            elif slt == "caption":
+                caption = full_text(sub)
+            elif slt == "table":
+                for tr in sub.iter():
+                    if local_tag(tr) == "tr":
+                        cells = [full_text(c) for c in tr if local_tag(c) in ("th", "td")]
+                        row_str = " | ".join(c for c in cells if c)
+                        if row_str:
+                            table_rows.append(row_str)
+        combined = f"{label}: {caption}".strip(": ")
+        if combined:
+            seg_item: Dict[str, Any] = {
+                "page": None,
+                "section_hint": sec_title,
+                "text": combined,
+                "extraction_method": "jats_xml",
+                "is_caption": True,
+            }
+            if obj_id:
+                seg_item["explicit_paragraph_id"] = f"{obj_id}_caption" if table_rows else obj_id
+            if sec_xml_id:
+                seg_item["explicit_section_id"] = sec_xml_id
+            segments.append(seg_item)
+        if table_rows:
+            tbl_prefix = label or obj_id or ("Table" if lt == "table-wrap" else "Figure")
+            for ridx, rstr in enumerate(table_rows, start=1):
+                row_seg: Dict[str, Any] = {
+                    "page": None,
+                    "section_hint": sec_title,
+                    "text": f"[{tbl_prefix} Row {ridx}] {rstr}",
+                    "extraction_method": "jats_xml",
+                    "is_caption": False,
+                }
+                if obj_id:
+                    row_seg["explicit_paragraph_id"] = f"{obj_id}_row{ridx:02d}"
+                if sec_xml_id:
+                    row_seg["explicit_section_id"] = sec_xml_id
+                segments.append(row_seg)
+
+    def walk_section(node: ET.Element, current_section: str, current_sec_id: Optional[str] = None) -> None:
         sec_title = current_section
+        sec_xml_id = node.attrib.get("id") or current_sec_id
         for ch in node:
             lt = local_tag(ch)
             if lt == "title":
@@ -565,36 +757,41 @@ def _extract_jats_xml(path: Path) -> Tuple[List[Dict[str, Any]], Dict[str, Any],
                 if t:
                     sec_title = t
             elif lt == "abstract":
-                walk_section(ch, "Abstract")
+                walk_section(ch, "Abstract", ch.attrib.get("id"))
             elif lt == "sec":
-                walk_section(ch, sec_title)
+                walk_section(ch, sec_title, ch.attrib.get("id"))
             elif lt == "p":
+                # Emit any nested fig/table-wrap inside <p> separately, and extract clean paragraph text
                 txt = full_text(ch)
                 if txt:
-                    segments.append({"page": None, "section_hint": sec_title, "text": txt, "extraction_method": "jats_xml"})
+                    seg_item: Dict[str, Any] = {
+                        "page": None,
+                        "section_hint": sec_title,
+                        "text": txt,
+                        "extraction_method": "jats_xml",
+                    }
+                    if ch.attrib.get("id"):
+                        seg_item["explicit_paragraph_id"] = ch.attrib["id"].strip()
+                    if sec_xml_id:
+                        seg_item["explicit_section_id"] = sec_xml_id
+                    segments.append(seg_item)
             elif lt in ("fig", "table-wrap"):
-                label = ""
-                caption = ""
-                for sub in ch:
-                    slt = local_tag(sub)
-                    if slt == "label":
-                        label = full_text(sub)
-                    elif slt == "caption":
-                        caption = full_text(sub)
-                combined = f"{label}: {caption}".strip(": ")
-                if combined:
-                    segments.append(
-                        {"page": None, "section_hint": sec_title, "text": combined, "extraction_method": "jats_xml", "is_caption": True}
-                    )
+                emit_fig_or_table(ch, sec_title, sec_xml_id)
+            elif lt in ("boxed-text", "list", "list-item", "app", "app-group"):
+                walk_section(ch, sec_title, sec_xml_id)
 
     body_found = False
     for elem in root.iter():
         lt = local_tag(elem)
         if lt == "abstract":
-            walk_section(elem, "Abstract")
+            walk_section(elem, "Abstract", elem.attrib.get("id"))
         elif lt == "body":
             body_found = True
-            walk_section(elem, "Body")
+            walk_section(elem, "Body", elem.attrib.get("id"))
+        elif lt == "floats-group":
+            walk_section(elem, "Figures and Tables", elem.attrib.get("id"))
+        elif lt == "app-group":
+            walk_section(elem, "Appendix", elem.attrib.get("id"))
 
     if not body_found and not segments:
         # Generic XML fallback
@@ -602,7 +799,10 @@ def _extract_jats_xml(path: Path) -> Tuple[List[Dict[str, Any]], Dict[str, Any],
             if local_tag(elem) in ("p", "paragraph", "text", "claim", "sentence"):
                 txt = full_text(elem)
                 if txt:
-                    segments.append({"page": None, "section_hint": "Body", "text": txt, "extraction_method": "xml_generic"})
+                    seg_item = {"page": None, "section_hint": "Body", "text": txt, "extraction_method": "xml_generic"}
+                    if elem.attrib.get("id"):
+                        seg_item["explicit_paragraph_id"] = elem.attrib["id"].strip()
+                    segments.append(seg_item)
 
     return (
         segments,
@@ -879,77 +1079,215 @@ def _extract_docx(path: Path) -> Tuple[List[Dict[str, Any]], Dict[str, Any], Dic
 
 
 def _extract_json_doc(path: Path) -> Tuple[List[Dict[str, Any]], Dict[str, Any], Dict[str, Any]]:
-    data = read_json(path)
+    """Extract Harbor material.json / primary-material.json / inline case JSON preserving exact paragraph_id and page=None."""
+    raw_data = read_json(path)
     bib_meta: Dict[str, Any] = {}
     segments: List[Dict[str, Any]] = []
 
-    if isinstance(data, dict):
-        for k in ("title", "venue", "version", "license"):
-            if isinstance(data.get(k), str) and data[k].strip():
-                bib_meta[k] = data[k].strip()
-        if isinstance(data.get("authors"), list) and data["authors"]:
-            bib_meta["authors"] = [str(a).strip() for a in data["authors"] if str(a).strip()]
-        if isinstance(data.get("year"), int):
-            bib_meta["year"] = data["year"]
-        for id_k in ("identifier", "doi"):
-            if isinstance(data.get(id_k), str) and data[id_k].strip():
-                bib_meta["identifier"] = _clean_doi(data[id_k]) if id_k == "doi" else data[id_k].strip()
+    # Unwrap single-document wrappers like {"article": {...}} or {"material": {...}}
+    data = raw_data
+    if isinstance(raw_data, dict):
+        for wrap_key in ("article", "paper", "material", "document", "record"):
+            if isinstance(raw_data.get(wrap_key), dict) and not any(
+                k in raw_data for k in ("sections", "paragraphs", "blocks", "passages", "text", "source_text")
+            ):
+                merged = dict(raw_data)
+                merged.update(raw_data[wrap_key])
+                data = merged
                 break
 
-        if isinstance(data.get("abstract"), str) and data["abstract"].strip():
-            segments.append({"page": None, "section_hint": "Abstract", "text": normalize_whitespace(data["abstract"]), "extraction_method": "json"})
+    def _collect_meta_dict(m: Dict[str, Any]) -> None:
+        for k_src, k_dst in [
+            ("title", "title"),
+            ("article_title", "title"),
+            ("venue", "venue"),
+            ("journal", "venue"),
+            ("journal_title", "venue"),
+            ("version", "version"),
+            ("article_version", "version"),
+            ("license", "license"),
+            ("licence", "license"),
+            ("rights", "license"),
+        ]:
+            val = m.get(k_src)
+            if isinstance(val, str) and val.strip() and k_dst not in bib_meta:
+                bib_meta[k_dst] = normalize_license_str(val) if k_dst == "license" else normalize_whitespace(val)
 
-        if isinstance(data.get("sections"), list):
-            for sec in data["sections"]:
-                if not isinstance(sec, dict):
-                    continue
-                sec_name = str(sec.get("title") or sec.get("heading") or "Section")
-                if isinstance(sec.get("paragraphs"), list):
-                    for p in sec["paragraphs"]:
-                        ptxt = normalize_whitespace(p if isinstance(p, str) else str(p.get("text", "")))
-                        pg = p.get("page") if isinstance(p, dict) and isinstance(p.get("page"), int) else None
-                        if ptxt:
-                            segments.append({"page": pg, "section_hint": sec_name, "text": ptxt, "extraction_method": "json"})
-                elif isinstance(sec.get("text"), str):
-                    for para in re.split(r"\n\s*\n", sec["text"]):
-                        ptxt = normalize_whitespace(para)
-                        if ptxt:
-                            segments.append({"page": None, "section_hint": sec_name, "text": ptxt, "extraction_method": "json"})
-        elif isinstance(data.get("paragraphs"), list):
-            for p in data["paragraphs"]:
-                if isinstance(p, str) and p.strip():
-                    segments.append({"page": None, "section_hint": "Body", "text": normalize_whitespace(p), "extraction_method": "json"})
-                elif isinstance(p, dict) and p.get("text"):
-                    pg = p.get("page") if isinstance(p.get("page"), int) else None
-                    segments.append(
-                        {
-                            "page": pg,
-                            "section_hint": str(p.get("section") or "Body"),
-                            "text": normalize_whitespace(str(p["text"])),
-                            "extraction_method": "json",
-                        }
-                    )
-        elif isinstance(data.get("text"), str):
-            for para in re.split(r"\n\s*\n", data["text"]):
-                ptxt = normalize_whitespace(para)
-                if ptxt:
-                    segments.append({"page": None, "section_hint": "Body", "text": ptxt, "extraction_method": "json"})
+        if "authors" not in bib_meta:
+            auths = _extract_authors_flexible(m.get("authors") or m.get("creators") or m.get("contributors"))
+            if auths:
+                bib_meta["authors"] = auths
+
+        if "year" not in bib_meta:
+            for yk in ("year", "pub_year", "publication_year", "published_year", "date", "pub_date", "publication_date"):
+                yr = _extract_year_flexible(m.get(yk))
+                if yr is not None:
+                    bib_meta["year"] = yr
+                    break
+
+        if "identifier" not in bib_meta:
+            for id_k in ("doi", "identifier", "pmcid", "pmc", "pmid", "arxiv_id"):
+                val = m.get(id_k)
+                if isinstance(val, str) and val.strip() and val.strip().lower() != NOT_REPORTED:
+                    s = val.strip()
+                    if id_k == "doi":
+                        bib_meta["identifier"] = _clean_doi(s)
+                    elif id_k == "pmid" and not s.lower().startswith("pmid:"):
+                        bib_meta["identifier"] = f"PMID:{s}"
+                    elif id_k in ("pmcid", "pmc") and not s.upper().startswith("PMC"):
+                        bib_meta["identifier"] = f"PMC{s}"
+                    elif id_k == "arxiv_id" and not s.lower().startswith("arxiv:"):
+                        bib_meta["identifier"] = f"arXiv:{s}"
+                    else:
+                        bib_meta["identifier"] = _clean_doi(s)
+                    break
+
+    def _emit_para_item(item: Any, default_sec: str, default_sec_id: Optional[str] = None) -> None:
+        if isinstance(item, str):
+            ptxt = normalize_whitespace(item)
+            if ptxt:
+                seg: Dict[str, Any] = {
+                    "page": None,
+                    "section_hint": default_sec,
+                    "text": ptxt,
+                    "extraction_method": "json",
+                }
+                if default_sec_id:
+                    seg["explicit_section_id"] = default_sec_id
+                segments.append(seg)
+        elif isinstance(item, dict):
+            raw_txt = item.get("text") or item.get("content") or item.get("body") or item.get("passage") or ""
+            if isinstance(raw_txt, list):
+                raw_txt = " ".join(str(x) for x in raw_txt if x)
+            ptxt = normalize_whitespace(str(raw_txt))
+            if not ptxt:
+                return
+            sec_title = str(
+                item.get("section_title") or item.get("section") or item.get("heading") or default_sec or "Body"
+            )
+            sec_id = item.get("section_id") or default_sec_id
+            pid = item.get("paragraph_id") or item.get("para_id") or item.get("jats_id") or item.get("id")
+            pg = _safe_int_page(item.get("page"))
+            is_cap = bool(
+                item.get("is_caption")
+                or str(item.get("type") or item.get("role") or "").lower() in ("caption", "figure_caption", "table_caption")
+            )
+            seg = {
+                "page": pg,
+                "section_hint": sec_title,
+                "text": ptxt,
+                "extraction_method": "json",
+                "is_caption": is_cap,
+            }
+            if isinstance(pid, str) and pid.strip():
+                seg["explicit_paragraph_id"] = pid.strip()
+            if isinstance(sec_id, str) and sec_id.strip():
+                seg["explicit_section_id"] = sec_id.strip()
+            segments.append(seg)
+
+    def _walk_json_sections(sec_list: List[Any], parent_sec: str = "Body") -> None:
+        for sec in sec_list:
+            if not isinstance(sec, dict):
+                _emit_para_item(sec, parent_sec)
+                continue
+            sec_name = str(sec.get("title") or sec.get("heading") or sec.get("section_title") or sec.get("name") or parent_sec)
+            sec_id_val = sec.get("section_id") or sec.get("id")
+            sec_id_str = sec_id_val.strip() if isinstance(sec_id_val, str) and sec_id_val.strip() else None
+
+            emitted = False
+            for p_key in ("paragraphs", "blocks", "passages", "chunks", "units", "items"):
+                if isinstance(sec.get(p_key), list):
+                    for p in sec[p_key]:
+                        _emit_para_item(p, sec_name, sec_id_str)
+                    emitted = True
+            if not emitted and isinstance(sec.get("text") or sec.get("content"), str):
+                raw_t = str(sec.get("text") or sec.get("content"))
+                for para in re.split(r"\n\s*\n", raw_t):
+                    _emit_para_item(para, sec_name, sec_id_str)
+            for sub_key in ("subsections", "sections", "children"):
+                if isinstance(sec.get(sub_key), list):
+                    _walk_json_sections(sec[sub_key], parent_sec=sec_name)
+
+    if isinstance(data, dict):
+        # Collect metadata from top-level and nested metadata containers (never across files)
+        _collect_meta_dict(data)
+        for meta_k in ("metadata", "article_meta", "front", "bib", "bibliographic", "header"):
+            if isinstance(data.get(meta_k), dict):
+                _collect_meta_dict(data[meta_k])
+
+        # 1. Abstract (string or list of strings/dicts)
+        abs_val = data.get("abstract")
+        if isinstance(abs_val, str) and abs_val.strip():
+            segments.append({"page": None, "section_hint": "Abstract", "text": normalize_whitespace(abs_val), "extraction_method": "json"})
+        elif isinstance(abs_val, list):
+            for a_item in abs_val:
+                _emit_para_item(a_item, "Abstract")
+
+        # 2. Structured sections
+        if isinstance(data.get("sections"), list) and data["sections"]:
+            _walk_json_sections(data["sections"])
+
+        # 3. Flat paragraph/passage/body lists
+        for p_key in ("paragraphs", "blocks", "passages", "chunks", "body", "units"):
+            pval = data.get(p_key)
+            if isinstance(pval, list) and pval:
+                for p in pval:
+                    _emit_para_item(p, "Body")
+                break
+            elif isinstance(pval, dict) and isinstance(pval.get("sections"), list):
+                _walk_json_sections(pval["sections"])
+                break
+            elif isinstance(pval, str) and pval.strip() and not segments:
+                for para in re.split(r"\n\s*\n", pval):
+                    _emit_para_item(para, "Body")
+                break
+
+        # 4. Figures / tables / captions arrays if present
+        for ft_key, ft_label in [("figures", "Figures"), ("tables", "Tables"), ("captions", "Captions")]:
+            ft_list = data.get(ft_key)
+            if isinstance(ft_list, list):
+                for idx_ft, ft in enumerate(ft_list, start=1):
+                    if isinstance(ft, str) and ft.strip():
+                        segments.append({"page": None, "section_hint": ft_label, "text": normalize_whitespace(ft), "extraction_method": "json", "is_caption": True})
+                    elif isinstance(ft, dict):
+                        lbl = str(ft.get("label") or ft.get("figure_id") or ft.get("table_id") or ft.get("id") or f"{ft_label[:-1]} {idx_ft}")
+                        cap = normalize_whitespace(str(ft.get("caption") or ft.get("text") or ft.get("title") or ""))
+                        if cap:
+                            seg = {
+                                "page": _safe_int_page(ft.get("page")),
+                                "section_hint": ft_label,
+                                "text": f"{lbl}: {cap}" if not cap.lower().startswith(lbl.lower()) else cap,
+                                "extraction_method": "json",
+                                "is_caption": True,
+                            }
+                            if isinstance(ft.get("id") or ft.get("paragraph_id"), str):
+                                seg["explicit_paragraph_id"] = str(ft.get("paragraph_id") or ft.get("id")).strip()
+                            segments.append(seg)
+                        rows = ft.get("rows") or ft.get("data")
+                        if isinstance(rows, list):
+                            for ridx, row in enumerate(rows, start=1):
+                                if isinstance(row, list):
+                                    rtxt = " | ".join(normalize_whitespace(str(c)) for c in row if str(c).strip())
+                                elif isinstance(row, dict):
+                                    rtxt = "; ".join(f"{k}={normalize_whitespace(str(v))}" for k, v in row.items() if v not in (None, ""))
+                                else:
+                                    rtxt = normalize_whitespace(str(row))
+                                if rtxt:
+                                    segments.append(
+                                        {"page": _safe_int_page(ft.get("page")), "section_hint": ft_label, "text": f"[{lbl} Row {ridx}] {rtxt}", "extraction_method": "json"}
+                                    )
+
+        # 5. Plain text fallback (text / full_text / source_text / passage / content)
+        if not segments:
+            for t_key in ("source_text", "full_text", "text", "passage", "content"):
+                tval = data.get(t_key)
+                if isinstance(tval, str) and tval.strip():
+                    for para in re.split(r"\n\s*\n", tval):
+                        _emit_para_item(para, "Body")
+                    break
     elif isinstance(data, list):
         for idx, item in enumerate(data, start=1):
-            if isinstance(item, str) and item.strip():
-                segments.append({"page": None, "section_hint": "Records", "text": normalize_whitespace(item), "extraction_method": "json"})
-            elif isinstance(item, dict):
-                txt = item.get("text") or item.get("content") or item.get("abstract") or ""
-                if isinstance(txt, str) and txt.strip():
-                    pg = item.get("page") if isinstance(item.get("page"), int) else None
-                    segments.append(
-                        {
-                            "page": pg,
-                            "section_hint": str(item.get("section") or f"Record {idx}"),
-                            "text": normalize_whitespace(txt),
-                            "extraction_method": "json",
-                        }
-                    )
+            _emit_para_item(item, f"Record {idx}" if isinstance(item, dict) and not item.get("section") else "Body")
 
     return (
         segments,
@@ -1094,11 +1432,17 @@ def _finalize_provenance(
         tail_text = "\n".join(s["text"] for s in segments[-4:])
         lm = LICENSE_RE.search(front_text + "\n" + tail_text)
         if lm:
-            license_val = lm.group(1).strip()
+            license_val = normalize_license_str(lm.group(1).strip())
             verification["license"] = "document_text_regex"
         else:
-            verification["license"] = NOT_REPORTED
+            cc_norm = normalize_license_str(front_text + "\n" + tail_text)
+            if cc_norm != normalize_whitespace(front_text + "\n" + tail_text):
+                license_val = cc_norm
+                verification["license"] = "document_url_regex"
+            else:
+                verification["license"] = NOT_REPORTED
     else:
+        license_val = normalize_license_str(str(license_val))
         verification["license"] = "case_input" if hint.get("license") else "document_metadata"
 
     provenance = {
@@ -1113,6 +1457,8 @@ def _finalize_provenance(
         "license": license_val,
         "source_sha256": doc_entry.get("sha256", ""),
     }
+    if doc_entry.get("source_id"):
+        provenance["source_id"] = doc_entry["source_id"]
     return provenance, verification
 
 
@@ -1207,6 +1553,7 @@ def extract_document(doc_entry: Dict[str, Any], enable_ocr: bool = False) -> Dic
 
     char_cursor = 0
     para_counter = 0
+    used_pids: set[str] = set()
     for seg in segments:
         txt = normalize_whitespace(seg["text"])
         if not txt:
@@ -1214,6 +1561,7 @@ def extract_document(doc_entry: Dict[str, Any], enable_ocr: bool = False) -> Dic
 
         # Detect heading change
         hint_sec = seg.get("section_hint")
+        explicit_sec_id = seg.get("explicit_section_id")
         detected_h = _detect_heading(txt) if not hint_sec else None
         if detected_h and not CAPTION_RE.match(txt):
             sec_counter += 1
@@ -1229,10 +1577,17 @@ def extract_document(doc_entry: Dict[str, Any], enable_ocr: bool = False) -> Dic
                 section_order.append(current_sec_id)
             continue
 
-        if hint_sec and hint_sec != current_sec_title:
+        if (hint_sec and hint_sec != current_sec_title) or (
+            explicit_sec_id and explicit_sec_id != current_sec_id and explicit_sec_id not in sections_map
+        ):
             sec_counter += 1
-            current_sec_title = hint_sec
-            current_sec_id = f"sec_{sec_counter:02d}_{slugify_id(current_sec_title)}"
+            if hint_sec:
+                current_sec_title = hint_sec
+            current_sec_id = (
+                str(explicit_sec_id).strip()
+                if isinstance(explicit_sec_id, str) and explicit_sec_id.strip()
+                else f"sec_{sec_counter:02d}_{slugify_id(current_sec_title)}"
+            )
             if current_sec_id not in sections_map:
                 sections_map[current_sec_id] = {
                     "section_id": current_sec_id,
@@ -1241,9 +1596,21 @@ def extract_document(doc_entry: Dict[str, Any], enable_ocr: bool = False) -> Dic
                     "paragraph_ids": [],
                 }
                 section_order.append(current_sec_id)
+        elif explicit_sec_id and explicit_sec_id in sections_map:
+            current_sec_id = str(explicit_sec_id)
+            current_sec_title = sections_map[current_sec_id]["section_title"]
 
         para_counter += 1
-        pid = f"{doc_entry['doc_id']}_p{para_counter:03d}"
+        explicit_pid = seg.get("explicit_paragraph_id")
+        if isinstance(explicit_pid, str) and explicit_pid.strip() and explicit_pid.strip() not in used_pids:
+            pid = explicit_pid.strip()
+        else:
+            pid = f"{doc_entry['doc_id']}_p{para_counter:03d}"
+            while pid in used_pids:
+                para_counter += 1
+                pid = f"{doc_entry['doc_id']}_p{para_counter:03d}"
+        used_pids.add(pid)
+
         sents_raw = split_sentences(txt)
         sent_objs = [
             {
@@ -1271,7 +1638,7 @@ def extract_document(doc_entry: Dict[str, Any], enable_ocr: bool = False) -> Dic
             "section_id": current_sec_id,
             "section_title": current_sec_title,
             "is_reference_section": sections_map[current_sec_id]["is_reference_section"],
-            "page": seg.get("page"),  # int ONLY for paginated PDFs, else None
+            "page": _safe_int_page(seg.get("page")),  # int ONLY for paginated PDFs, else None
             "char_start": c_start,
             "char_end": c_end,
             "text": txt,
@@ -1285,11 +1652,13 @@ def extract_document(doc_entry: Dict[str, Any], enable_ocr: bool = False) -> Dic
             "citation_markers": cites,
             "extraction_method": seg.get("extraction_method", diag["backend"]),
         }
+        if isinstance(explicit_pid, str) and explicit_pid.strip():
+            p_obj["source_paragraph_id"] = explicit_pid.strip()
         paragraphs.append(p_obj)
         sections_map[current_sec_id]["paragraph_ids"].append(pid)
 
     sections_list = [sections_map[sid] for sid in section_order if sections_map[sid]["paragraph_ids"]]
-    return {
+    doc_result: Dict[str, Any] = {
         "doc_id": doc_entry["doc_id"],
         "source_locator": doc_entry["rel_path"],
         "extraction": diag,
@@ -1298,6 +1667,9 @@ def extract_document(doc_entry: Dict[str, Any], enable_ocr: bool = False) -> Dic
         "sections": sections_list,
         "paragraphs": paragraphs,
     }
+    if doc_entry.get("source_id"):
+        doc_result["source_id"] = doc_entry["source_id"]
+    return doc_result
 
 
 def extract_all(work_dir: Path, enable_ocr: bool = False) -> Dict[str, Any]:
@@ -1338,7 +1710,9 @@ def extract_all(work_dir: Path, enable_ocr: bool = False) -> Dict[str, Any]:
         # Write token-budgeted per-section reading files
         para_by_id = {p["paragraph_id"]: p for p in extracted["paragraphs"]}
         for sec in extracted["sections"]:
-            sec_file = sections_dir / f"{extracted['doc_id']}_{sec['section_id']}.txt"
+            safe_doc = slugify_id(extracted["doc_id"], max_len=36)
+            safe_sec = slugify_id(sec["section_id"], max_len=40)
+            sec_file = sections_dir / f"{safe_doc}_{safe_sec}.txt"
             lines = [f"# {extracted['doc_id']} | {sec['section_title']} ({sec['section_id']})", ""]
             for pid in sec["paragraph_ids"]:
                 p = para_by_id[pid]

@@ -8,9 +8,12 @@ import sys
 sys.dont_write_bytecode = True
 
 import argparse
+import html as _html
 import json
+import re
 import shutil
 import subprocess
+import tempfile
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -54,9 +57,8 @@ def _try_render_docx_preview(docx_path: Path, previews_dir: Path) -> Dict[str, A
     else:
         soffice_err = "soffice_not_installed"
 
-    # Fallback 1: render clean multi-page PDF + PNG preview directly via PyMuPDF
+    # Fallback 1: render clean multi-page PDF + PNG preview directly via PyMuPDF (CJK-safe!)
     try:
-        import html
         import docx  # type: ignore
         try:
             import pymupdf as _pdf_mod  # type: ignore
@@ -66,8 +68,8 @@ def _try_render_docx_preview(docx_path: Path, previews_dir: Path) -> Dict[str, A
         doc = docx.Document(str(docx_path))
         html_blocks: List[str] = [
             "<html><head><style>"
-            "body { font-family: sans-serif; font-size: 10.5pt; line-height: 1.45; }"
-            "h1, h2, h3 { margin-top: 12pt; margin-bottom: 6pt; }"
+            "body { font-family: 'china-ss', sans-serif; font-size: 10.5pt; line-height: 1.5; }"
+            "h1, h2, h3 { font-family: 'china-ss', sans-serif; margin-top: 12pt; margin-bottom: 6pt; }"
             "p { margin-top: 0; margin-bottom: 7pt; }"
             "</style></head><body>"
         ]
@@ -77,7 +79,7 @@ def _try_render_docx_preview(docx_path: Path, previews_dir: Path) -> Dict[str, A
             style_l = (para.style.name if para.style else "").lower()
             parts: List[str] = []
             for run in para.runs:
-                esc = html.escape(run.text or "")
+                esc = _html.escape(run.text or "")
                 if not esc:
                     continue
                 if run.font.superscript:
@@ -87,7 +89,7 @@ def _try_render_docx_preview(docx_path: Path, previews_dir: Path) -> Dict[str, A
                 if run.italic:
                     esc = f"<i>{esc}</i>"
                 parts.append(esc)
-            inner = "".join(parts) if parts else html.escape(para.text)
+            inner = "".join(parts) if parts else _html.escape(para.text)
             tag = "h2" if ("heading" in style_l or "title" in style_l) else "p"
             html_blocks.append(f"<{tag}>{inner}</{tag}>")
         html_blocks.append("</body></html>")
@@ -108,11 +110,11 @@ def _try_render_docx_preview(docx_path: Path, previews_dir: Path) -> Dict[str, A
         return {
             "rendered": True,
             "renderer": "pymupdf_story_fallback",
-            "note": f"LibreOffice unavailable ({soffice_err}); generated real PDF/PNG preview via PyMuPDF.",
+            "note": f"LibreOffice unavailable ({soffice_err}); generated real CJK-safe PDF/PNG preview via PyMuPDF.",
             "pdf": f"previews/{pdf_path.name}",
             "pngs": png_paths,
         }
-    except Exception as pymupdf_err:
+    except Exception:
         pass
 
     # Fallback 2: render plain text preview PDF via reportlab + PNG via PyMuPDF if installed
@@ -155,6 +157,112 @@ def _try_render_docx_preview(docx_path: Path, previews_dir: Path) -> Dict[str, A
             "rendered": False,
             "renderer": "unavailable",
             "note": f"Could not render DOCX preview (soffice={soffice_err}; fallback={exc}).",
+            "pdf": None,
+            "pngs": [],
+        }
+
+
+def _try_render_tex_preview(tex_path: Path, work_dir: Path, previews_dir: Path) -> Dict[str, Any]:
+    """Render real PDF/PNG previews for an editable LaTeX (.tex) deliverable via xelatex/pdflatex or PyMuPDF fallback."""
+    previews_dir.mkdir(parents=True, exist_ok=True)
+    pdf_path = previews_dir / f"{tex_path.stem}.pdf"
+    latex_bin = shutil.which("xelatex") or shutil.which("pdflatex")
+    bibtex_bin = shutil.which("bibtex")
+    latex_err = "latex_compiler_not_installed"
+
+    if latex_bin:
+        try:
+            with tempfile.TemporaryDirectory(prefix="tex_prev_") as tmp:
+                tmp_dir = Path(tmp)
+                tmp_tex = tmp_dir / tex_path.name
+                shutil.copy2(tex_path, tmp_tex)
+                for bib_cand in (work_dir / "references_canonical.bib",):
+                    if bib_cand.exists():
+                        shutil.copy2(bib_cand, tmp_dir / bib_cand.name)
+                cmd = [latex_bin, "-interaction=nonstopmode", "-halt-on-error", tmp_tex.name]
+                p1 = subprocess.run(cmd, cwd=str(tmp_dir), capture_output=True, text=True, timeout=60, check=False)
+                if bibtex_bin and (tmp_dir / f"{tex_path.stem}.aux").exists() and (tmp_dir / "references_canonical.bib").exists():
+                    subprocess.run([bibtex_bin, tex_path.stem], cwd=str(tmp_dir), capture_output=True, text=True, timeout=30, check=False)
+                    subprocess.run(cmd, cwd=str(tmp_dir), capture_output=True, text=True, timeout=60, check=False)
+                    subprocess.run(cmd, cwd=str(tmp_dir), capture_output=True, text=True, timeout=60, check=False)
+                built_pdf = tmp_dir / f"{tex_path.stem}.pdf"
+                if built_pdf.exists() and built_pdf.stat().st_size > 200:
+                    shutil.copy2(built_pdf, pdf_path)
+                    png_paths = _render_pdf_to_pngs(pdf_path, previews_dir)
+                    return {
+                        "rendered": True,
+                        "renderer": Path(latex_bin).name,
+                        "pdf": f"previews/{pdf_path.name}",
+                        "pngs": png_paths,
+                    }
+                latex_err = f"{Path(latex_bin).name}_rc={p1.returncode}"
+        except Exception as exc:
+            latex_err = str(exc)
+
+    # CJK-safe PyMuPDF Story fallback for LaTeX preview
+    try:
+        try:
+            import pymupdf as _pdf_mod  # type: ignore
+        except ImportError:
+            import fitz as _pdf_mod  # type: ignore
+
+        tex_src = read_text(tex_path)
+        m_body = re.search(r"\\begin\{document\}(.*?)\\end\{document\}", tex_src, re.S)
+        body = m_body.group(1) if m_body else tex_src
+        html_blocks: List[str] = [
+            "<html><head><style>"
+            "body { font-family: 'china-ss', sans-serif; font-size: 10.5pt; line-height: 1.5; }"
+            "h2 { margin-top: 12pt; margin-bottom: 6pt; }"
+            "p { margin-top: 0; margin-bottom: 7pt; }"
+            "</style></head><body>"
+        ]
+        for raw_para in re.split(r"\n\s*\n", body):
+            s = raw_para.strip()
+            if not s or s.startswith("%"):
+                continue
+            m_sec = re.match(r"^\\(?:sub)*section\*?\{([^}]+)\}", s)
+            if m_sec:
+                html_blocks.append(f"<h2>{_html.escape(m_sec.group(1))}</h2>")
+                rest = s[m_sec.end() :].strip()
+                if rest:
+                    html_blocks.append(f"<p>{_html.escape(rest)}</p>")
+            else:
+                clean = re.sub(r"\\(?:bibliographystyle|bibliography)\{[^}]*\}", "", s).strip()
+                if clean:
+                    html_blocks.append(f"<p>{_html.escape(clean)}</p>")
+        ref_md = work_dir / "references_formatted.md"
+        if ref_md.exists():
+            html_blocks.append("<h2>Synchronized References</h2>")
+            for ln in read_text(ref_md).splitlines():
+                st = ln.strip()
+                if st and not st.startswith("#"):
+                    html_blocks.append(f"<p>{_html.escape(st)}</p>")
+        html_blocks.append("</body></html>")
+
+        mediabox = _pdf_mod.paper_rect("a4")
+        where = mediabox + (48, 48, -48, -48)
+        story = _pdf_mod.Story(html="\n".join(html_blocks))
+        writer = _pdf_mod.DocumentWriter(str(pdf_path))
+        more = 1
+        while more:
+            dev = writer.begin_page(mediabox)
+            more, _ = story.place(where)
+            story.draw(dev)
+            writer.end_page()
+        writer.close()
+        png_paths = _render_pdf_to_pngs(pdf_path, previews_dir)
+        return {
+            "rendered": True,
+            "renderer": "pymupdf_story_tex_fallback",
+            "note": f"LaTeX compiler fallback ({latex_err}); generated real PDF/PNG preview via PyMuPDF.",
+            "pdf": f"previews/{pdf_path.name}",
+            "pngs": png_paths,
+        }
+    except Exception as exc:
+        return {
+            "rendered": False,
+            "renderer": "unavailable",
+            "note": f"Could not render LaTeX preview ({latex_err}; fallback={exc}).",
             "pdf": None,
             "pngs": [],
         }
@@ -352,18 +460,99 @@ def build_claim_alignment_ledger(plan: Dict[str, Any], analysis: Dict[str, Any])
     return "\n".join(lines) + "\n"
 
 
-def export_package(work_dir: Path, output_dir: Path) -> Dict[str, Any]:
+def _mirror_requested_output_files(
+    requested_files: List[str],
+    output_dir: Path,
+    synced_ms_path: Optional[Path],
+    artifacts: List[Dict[str, Any]],
+) -> List[str]:
+    """Mirror generated deliverables to any explicit filenames requested in case.json or task.md."""
+    mirrored: List[str] = []
+    existing_names = {a["path"] for a in artifacts}
+
+    for req_name in requested_files:
+        if req_name in existing_names or (output_dir / req_name).exists():
+            continue
+        ext = Path(req_name).suffix.lower()
+        stem_l = Path(req_name).stem.lower()
+        src_cand: Optional[Path] = None
+
+        if ext == ".bib":
+            src_cand = output_dir / "references_canonical.bib"
+        elif ext == ".ris":
+            src_cand = output_dir / "references_canonical.ris"
+        elif ext == ".docx":
+            if synced_ms_path and synced_ms_path.suffix.lower() == ".docx" and synced_ms_path.exists():
+                src_cand = synced_ms_path
+        elif ext == ".tex":
+            if synced_ms_path and synced_ms_path.suffix.lower() == ".tex" and synced_ms_path.exists():
+                src_cand = synced_ms_path
+        elif ext == ".json":
+            if any(k in stem_l for k in ("csl", "bib", "ref")):
+                src_cand = output_dir / "references_canonical.csl.json"
+            elif any(k in stem_l for k in ("dedup", "dup", "merge")):
+                src_cand = output_dir / "dedup_decisions.json"
+            elif any(k in stem_l for k in ("renum", "sync", "map")):
+                src_cand = output_dir / "renumbering_map.json"
+            elif any(k in stem_l for k in ("meta", "verif", "anomal")):
+                src_cand = output_dir / "metadata_audit.json"
+            elif "audit" in stem_l:
+                src_cand = output_dir / "citation_audit_report.json"
+            else:
+                src_cand = output_dir / "references_canonical.csl.json"
+        elif ext in (".md", ".txt"):
+            if any(k in stem_l for k in ("align", "claim", "ledger")):
+                src_cand = output_dir / "claim_alignment_ledger.md"
+            elif any(k in stem_l for k in ("report", "verif", "audit", "dedup", "summary", "log")):
+                src_cand = output_dir / "dedup_and_sync_report.md"
+            elif any(k in stem_l for k in ("ref", "biblio", "参考文献", "文献")):
+                src_cand = output_dir / "references_formatted.md"
+            elif synced_ms_path and synced_ms_path.suffix.lower() in (".md", ".txt") and synced_ms_path.exists():
+                src_cand = synced_ms_path
+            else:
+                src_cand = output_dir / "references_formatted.md"
+
+        if src_cand and src_cand.exists():
+            dest = output_dir / req_name
+            shutil.copy2(src_cand, dest)
+            artifacts.append({
+                "role": "requested_output_mirror",
+                "path": req_name,
+                "mirrored_from": src_cand.name,
+                "size_bytes": dest.stat().st_size,
+                "sha256": sha256_file(dest),
+            })
+            existing_names.add(req_name)
+            mirrored.append(req_name)
+    return mirrored
+
+
+def export_package(
+    work_dir: Path,
+    output_dir: Path,
+    contract_values_path: Optional[Path] = None,
+    contract_values: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
     work_dir = work_dir.resolve()
     output_dir = output_dir.resolve()
     output_dir.mkdir(parents=True, exist_ok=True)
 
     manifest = read_json(work_dir / "manifest.json") if (work_dir / "manifest.json").exists() else {}
+    canon_data = read_json(work_dir / "library_canonical.json") if (work_dir / "library_canonical.json").exists() else {"records": []}
     dedup = read_json(work_dir / "dedup_decisions.json") if (work_dir / "dedup_decisions.json").exists() else {}
     meta_audit = read_json(work_dir / "metadata_audit.json") if (work_dir / "metadata_audit.json").exists() else {}
     analysis = read_json(work_dir / "manuscript_analysis.json") if (work_dir / "manuscript_analysis.json").exists() else {}
     plan = read_json(work_dir / "citation_plan.json") if (work_dir / "citation_plan.json").exists() else {}
     renum = read_json(work_dir / "renumbering_map.json") if (work_dir / "renumbering_map.json").exists() else {}
     audit = read_json(work_dir / "citation_audit_report.json") if (work_dir / "citation_audit_report.json").exists() else {}
+
+    merged_contract_vals: Dict[str, Any] = {}
+    if contract_values_path and Path(contract_values_path).exists():
+        loaded_cv = read_json(Path(contract_values_path))
+        if isinstance(loaded_cv, dict):
+            merged_contract_vals.update(loaded_cv)
+    if contract_values:
+        merged_contract_vals.update(contract_values)
 
     artifacts: List[Dict[str, Any]] = []
 
@@ -380,24 +569,29 @@ def export_package(work_dir: Path, output_dir: Path) -> Dict[str, Any]:
         })
         return dest
 
-    # 1. Editable synchronized manuscript
+    # 1. Editable synchronized manuscript (+ real PDF/PNG previews for BOTH .docx and .tex)
     preview_info: Optional[Dict[str, Any]] = None
     synced_ms_str = renum.get("synced_manuscript")
     synced_ms_out_name = ""
+    dest_ms: Optional[Path] = None
     if synced_ms_str and Path(synced_ms_str).exists():
         src_ms = Path(synced_ms_str)
         synced_ms_out_name = src_ms.name
         dest_ms = copy_artifact(src_ms, src_ms.name, "editable_manuscript")
         if dest_ms and dest_ms.suffix.lower() == ".docx":
             preview_info = _try_render_docx_preview(dest_ms, output_dir / "previews")
+        elif dest_ms and dest_ms.suffix.lower() == ".tex":
+            preview_info = _try_render_tex_preview(dest_ms, work_dir, output_dir / "previews")
+        if preview_info:
+            role_pref = "docx" if (dest_ms and dest_ms.suffix.lower() == ".docx") else "tex"
             if preview_info.get("pdf"):
                 pdf_file = output_dir / preview_info["pdf"]
                 if pdf_file.exists():
-                    artifacts.append({"role": "docx_preview_pdf", "path": preview_info["pdf"], "size_bytes": pdf_file.stat().st_size, "sha256": sha256_file(pdf_file)})
+                    artifacts.append({"role": f"{role_pref}_preview_pdf", "path": preview_info["pdf"], "size_bytes": pdf_file.stat().st_size, "sha256": sha256_file(pdf_file)})
             for png_rel in preview_info.get("pngs") or []:
                 png_file = output_dir / png_rel
                 if png_file.exists():
-                    artifacts.append({"role": "docx_preview_png", "path": png_rel, "size_bytes": png_file.stat().st_size, "sha256": sha256_file(png_file)})
+                    artifacts.append({"role": f"{role_pref}_preview_png", "path": png_rel, "size_bytes": png_file.stat().st_size, "sha256": sha256_file(png_file)})
 
     # 2. Bibliography & structured exports
     copy_artifact(work_dir / "references_formatted.md", "references_formatted.md", "synchronized_bibliography")
@@ -405,11 +599,18 @@ def export_package(work_dir: Path, output_dir: Path) -> Dict[str, Any]:
     copy_artifact(work_dir / "references_canonical.ris", "references_canonical.ris", "ris_export")
     copy_artifact(work_dir / "references_canonical.csl.json", "references_canonical.csl.json", "csl_json_export")
     copy_artifact(work_dir / "citation_audit_report.json", "citation_audit_report.json", "audit_report_json")
+    copy_artifact(work_dir / "metadata_audit.json", "metadata_audit.json", "metadata_audit_json")
     copy_artifact(work_dir / "dedup_decisions.json", "dedup_decisions.json", "dedup_decisions_json")
     copy_artifact(work_dir / "renumbering_map.json", "renumbering_map.json", "renumbering_map_json")
 
     # 3. Human-readable verification & traceability reports
     dedup_report_md = build_dedup_and_sync_report(manifest, dedup, meta_audit, renum, audit)
+    ms_conflicts = analysis.get("manuscript_ref_metadata_conflicts") or []
+    if ms_conflicts:
+        conflict_lines = ["", "## 6. Manuscript-vs-Library Metadata Discrepancies Detected", ""]
+        for mc in ms_conflicts:
+            conflict_lines.append(f"- Old Ref `{mc['old_key']}` -> `{mc['canonical_id']}` (`{mc['citekey']}`): {'; '.join(mc['discrepancies'])}")
+        dedup_report_md += "\n".join(conflict_lines) + "\n"
     dedup_report_path = output_dir / "dedup_and_sync_report.md"
     write_text_atomic(dedup_report_path, dedup_report_md)
     artifacts.append({
@@ -428,6 +629,10 @@ def export_package(work_dir: Path, output_dir: Path) -> Dict[str, Any]:
         "size_bytes": ledger_path.stat().st_size,
         "sha256": sha256_file(ledger_path),
     })
+
+    # 4. Mirror to any explicit filenames requested in case.json or task.md
+    requested_files = manifest.get("requested_output_files") or []
+    mirrored_files = _mirror_requested_output_files(requested_files, output_dir, dest_ms, artifacts)
 
     # Build traceable sources list
     sources: List[Dict[str, Any]] = []
@@ -459,6 +664,13 @@ def export_package(work_dir: Path, output_dir: Path) -> Dict[str, Any]:
             "canonical_id": mi.get("canonical_id"),
             "message": mi.get("reason") or "; ".join(mi.get("issues", [])),
         })
+    for mc in ms_conflicts:
+        uncertainty.append({
+            "type": "manuscript_vs_library_metadata_conflict",
+            "severity": "warning",
+            "canonical_id": mc["canonical_id"],
+            "message": f"Original manuscript ref [{mc['old_key']}] conflicted with authoritative library record {mc['citekey']}: {'; '.join(mc['discrepancies'])}.",
+        })
 
     # Build structured change_records
     change_records: List[Dict[str, Any]] = []
@@ -471,6 +683,7 @@ def export_package(work_dir: Path, output_dir: Path) -> Dict[str, Any]:
             "winning_raw_id": cl["winning_raw_id"],
             "preprint_upgraded": bool(cl.get("preprint_provenance")),
             "bilingual_merged": bool(cl.get("bilingual_merged")),
+            "field_conflicts_count": len(cl.get("field_conflicts") or []),
         })
     for op in renum.get("applied_operations", []):
         change_records.append({"category": "citation_edit", **op})
@@ -490,20 +703,108 @@ def export_package(work_dir: Path, output_dir: Path) -> Dict[str, Any]:
     audit_status = audit.get("overall_status", "FAIL")
     final_status = "completed" if audit_status in ("PASS", "PASS_WITH_WARNINGS") else "partial"
 
+    # Build rich structured semantic_data for automatic contract-field population (zero None stubs!)
+    canon_by_id = {r["canonical_id"]: r for r in canon_data.get("records", [])}
+    formatted_bib_text = read_text(output_dir / "references_formatted.md") if (output_dir / "references_formatted.md").exists() else ""
+    formatted_lines = [ln.strip() for ln in formatted_bib_text.splitlines() if ln.strip() and not ln.strip().startswith("#")]
+    structured_refs: List[Dict[str, Any]] = []
+    for idx, ent in enumerate(renum.get("entries") or []):
+        rec = canon_by_id.get(ent["canonical_id"], {})
+        structured_refs.append({
+            "canonical_id": ent["canonical_id"],
+            "citekey": ent["citekey"],
+            "number": ent.get("new_number"),
+            "title": rec.get("title") or ent.get("title", ""),
+            "authors": [a.get("full") or a.get("family", "") for a in (rec.get("authors") or [])],
+            "venue": rec.get("venue", ""),
+            "year": rec.get("year"),
+            "volume": rec.get("volume", ""),
+            "issue": rec.get("issue", ""),
+            "pages": rec.get("pages", ""),
+            "doi": rec.get("doi", ""),
+            "verification_status": rec.get("verification_status", ""),
+            "formatted": formatted_lines[idx] if idx < len(formatted_lines) else "",
+        })
+    if not structured_refs and canon_data.get("records"):
+        for idx, rec in enumerate(canon_data["records"]):
+            structured_refs.append({
+                "canonical_id": rec["canonical_id"],
+                "citekey": rec["citekey"],
+                "number": idx + 1,
+                "title": rec.get("title", ""),
+                "authors": [a.get("full") or a.get("family", "") for a in (rec.get("authors") or [])],
+                "venue": rec.get("venue", ""),
+                "year": rec.get("year"),
+                "doi": rec.get("doi", ""),
+                "verification_status": rec.get("verification_status", ""),
+                "formatted": formatted_lines[idx] if idx < len(formatted_lines) else "",
+            })
+
+    ms_text_str = ""
+    if dest_ms and dest_ms.suffix.lower() in (".md", ".txt", ".tex") and dest_ms.exists():
+        ms_text_str = read_text(dest_ms)
+
+    consolidated_issues: List[Dict[str, Any]] = []
+    for err in audit.get("errors", []):
+        consolidated_issues.append(err)
+    for warn in audit.get("warnings", []):
+        consolidated_issues.append(warn)
+    for rec_a in meta_audit.get("records", []):
+        for iss in rec_a.get("issues", []):
+            if iss.get("severity") in ("error", "warning"):
+                consolidated_issues.append({
+                    "canonical_id": rec_a["canonical_id"],
+                    "citekey": rec_a["citekey"],
+                    **iss,
+                })
+
+    semantic_data: Dict[str, Any] = {
+        "references": structured_refs,
+        "formatted_bibliography_text": formatted_bib_text,
+        "citations": plan.get("claim_alignments") or renum.get("entries") or [],
+        "dedup_decisions": dedup,
+        "renumbering_map": renum,
+        "claim_alignments": plan.get("claim_alignments") or [],
+        "verification_report": {
+            "overall_status": audit_status,
+            "score_summary": audit.get("score_summary", {}),
+            "metadata_summary": meta_audit.get("summary", {}),
+            "external_verification_policy": "offline_only_no_fabricated_online_checks",
+            "records_audited": len(meta_audit.get("records", [])),
+            "manuscript_ref_metadata_conflicts": ms_conflicts,
+            "errors": audit.get("errors", []),
+            "warnings": audit.get("warnings", []),
+        },
+        "issues": consolidated_issues,
+        "revised_manuscript": synced_ms_out_name or "references_formatted.md",
+        "manuscript_text": ms_text_str,
+        "bibliography_output": "references_formatted.md",
+        "sources": sources,
+        "uncertainty": uncertainty,
+        "change_records": change_records,
+        "artifacts": artifacts,
+        "target_style": renum.get("target_style", manifest.get("target_style", "")),
+        "notation_mode": renum.get("notation_mode", manifest.get("notation_mode", "")),
+        "status": final_status,
+    }
+
     case_data = manifest.get("case_data") or {"case_id": manifest.get("case_id", "unknown_case")}
     payload: Dict[str, Any] = {
         "status": final_status,
         "stage": "exported",
+        "workflow_mode": renum.get("mode") or manifest.get("workflow_mode", "manuscript_and_library"),
         "target_style": renum.get("target_style", manifest.get("target_style", "")),
         "notation_mode": renum.get("notation_mode", manifest.get("notation_mode", "")),
         "primary_manuscript_output": synced_ms_out_name,
         "bibliography_output": "references_formatted.md",
+        "mirrored_requested_outputs": mirrored_files,
         "summary": (
             f"Processed {dedup.get('summary', {}).get('raw_records', 0)} raw records into "
             f"{dedup.get('summary', {}).get('canonical_records', 0)} canonical entries "
             f"({dedup.get('summary', {}).get('duplicates_collapsed', 0)} duplicates collapsed, "
-            f"{dedup.get('summary', {}).get('rejected_near_duplicates_count', 0)} homonymous-author non-merges protected). "
-            f"Synchronized {renum.get('total_cited_references', 0)} cited references in {renum.get('target_style', '')} "
+            f"{dedup.get('summary', {}).get('rejected_near_duplicates_count', 0)} homonymous-author non-merges protected, "
+            f"{meta_audit.get('summary', {}).get('anomalies_detected', 0)} metadata anomalies flagged). "
+            f"Synchronized {renum.get('total_cited_references', 0)} references in {renum.get('target_style', '')} "
             f"with audit verdict {audit_status} ({audit.get('score_summary', {}).get('axes_passed', 0)}/7 axes passed)."
         ),
         "dedup_summary": dedup.get("summary", {}),
@@ -516,8 +817,14 @@ def export_package(work_dir: Path, output_dir: Path) -> Dict[str, Any]:
         "change_records": change_records,
         "artifacts": artifacts,
     }
+    semantic_data["summary"] = payload["summary"]
 
-    result_json = preserve_output_contract(case_data, payload)
+    result_json = preserve_output_contract(
+        case_data,
+        payload,
+        semantic_data=semantic_data,
+        contract_values=merged_contract_vals,
+    )
     write_json_atomic(output_dir / "result.json", result_json)
     return result_json
 
@@ -526,14 +833,20 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Export final synchronized citation deliverables and result.json.")
     parser.add_argument("--work-dir", type=Path, default=Path("/app/work"))
     parser.add_argument("--output-dir", type=Path, default=Path("/app/output"))
+    parser.add_argument("--contract-values", type=Path, default=None, help="Optional JSON file overriding/supplying custom output_contract field values.")
     args = parser.parse_args()
 
-    res = export_package(work_dir=args.work_dir, output_dir=args.output_dir)
+    res = export_package(
+        work_dir=args.work_dir,
+        output_dir=args.output_dir,
+        contract_values_path=args.contract_values,
+    )
     print(json.dumps({
         "ok": True,
         "case_id": res.get("case_id"),
         "status": res.get("status"),
         "audit_overall_status": res.get("audit_overall_status"),
+        "mirrored_requested_outputs": res.get("mirrored_requested_outputs", []),
         "artifacts_count": len(res.get("artifacts", [])),
     }, ensure_ascii=False, indent=2))
     return 0

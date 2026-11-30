@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Stage 1C: Identify ranked candidate claim sentences and initialize nanopubs_draft.json."""
+"""Stage 1C: Identify ranked candidate claim sentences, build claim_workbench.md, and initialize nanopubs_draft.json."""
 
 from __future__ import annotations
 
 import argparse
 import re
 import sys
+from collections import defaultdict
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -23,12 +24,19 @@ from common import (  # noqa: E402
     read_json,
     utc_now_iso,
     write_json_atomic,
+    write_text_atomic,
 )
 
 # Transparent scientific claim-signal detectors
 QUANT_SIGNAL_RE = re.compile(
     r"(?:\b[pP]\s*[<=>]\s*0?\.\d+|\b95%\s*CI\b|±|\d+(?:\.\d+)?\s*%|\d+(?:\.\d+)?-fold|"
     r"\b(?:IC50|EC50|Kd|AUROC|AUC|F1|RMSE|MAE|R2|r\s*=|OR\s*=|HR\s*=|n\s*=\s*\d+))",
+    re.IGNORECASE,
+)
+COMPARATIVE_RE = re.compile(
+    r"\b(?:compared\s+(?:with|to)|relative\s+to|versus|vs\.?|outperform(?:s|ed)?|underperform(?:s|ed)?|"
+    r"superior\s+to|inferior\s+to|higher\s+than|lower\s+than|greater\s+than|less\s+than|"
+    r"exceed(?:s|ed)|surpass(?:es|ed)|baseline|placebo|control\s+group|相比|高于|低于|优于)\b",
     re.IGNORECASE,
 )
 NULL_SIGNAL_RE = re.compile(
@@ -43,7 +51,14 @@ CORRELATIONAL_RE = re.compile(
 )
 INTERVENTIONAL_RE = re.compile(
     r"\b(?:randomized|knockout|knockdown|CRISPR|ablation|interventional|controlled\s+trial|placebo|"
-    r"mutagenesis|in\s+vitro\s+assay|directly\s+inhibited|directly\s+activated|annealing|doping|passivation|treatment\s+with)\b",
+    r"mutagenesis|in\s+vitro\s+assay|in\s+vivo|directly\s+inhibited|directly\s+activated|annealing|doping|passivation|"
+    r"treatment\s+with|treated\s+with|administered|overexpression|silencing|siRNA|shRNA|pharmacological)\b",
+    re.IGNORECASE,
+)
+LIMITATION_RE = re.compile(
+    r"\b(?:limitation(?:s)?|caveat(?:s)?|small\s+sample|retrospective|restricted\s+to|limited\s+to|"
+    r"only\s+tested|single-center|short\s+follow-up|caution|generalizability|cannot\s+establish\s+causality|"
+    r"局限|不足|仅适用于)\b",
     re.IGNORECASE,
 )
 CITED_PRIOR_RE = re.compile(
@@ -65,6 +80,29 @@ COMPOUND_SPLIT_RE = re.compile(
     re.IGNORECASE,
 )
 
+SECTION_BUCKET_ORDER = [
+    ("results", "Results / Experiments / Tables / Captions"),
+    ("abstract", "Abstract / Summary / Conclusions"),
+    ("discussion", "Discussion / Limitations"),
+    ("methods", "Methods / Materials / Experimental Setup"),
+    ("other", "Introduction / Background / Other Sections"),
+]
+
+
+def _section_bucket(section_title: str, is_caption: bool = False) -> str:
+    s = (section_title or "").lower()
+    if is_caption or any(
+        k in s for k in ("result", "finding", "experiment", "evaluation", "ablation", "table", "figure", "caption", "结果", "实验")
+    ):
+        return "results"
+    if any(k in s for k in ("abstract", "summary", "conclusion", "摘要", "结论")):
+        return "abstract"
+    if any(k in s for k in ("discussion", "limitation", "讨论", "局限")):
+        return "discussion"
+    if any(k in s for k in ("method", "material", "protocol", "setup", "dataset", "方法")):
+        return "methods"
+    return "other"
+
 
 def _suggest_predicates(sent: str, vocab: Dict[str, Any]) -> List[str]:
     lower = sent.lower()
@@ -76,6 +114,13 @@ def _suggest_predicates(sent: str, vocab: Dict[str, Any]) -> List[str]:
         suggestions.append("contradicts")
 
     is_corr_only = bool(CORRELATIONAL_RE.search(sent)) and not bool(INTERVENTIONAL_RE.search(sent))
+    if is_corr_only:
+        for cp in ("correlates_with", "associated_with"):
+            if cp not in suggestions and re.search(
+                r"\b(?:correlat|r\s*=|rho\s*=)" if cp == "correlates_with" else r"\b(?:associated|linked|odds\s+ratio|hazard\s+ratio)",
+                lower,
+            ):
+                suggestions.append(cp)
 
     for entry in vocab.get("predicates", []):
         pid = entry["id"]
@@ -94,6 +139,8 @@ def _suggest_predicates(sent: str, vocab: Dict[str, Any]) -> List[str]:
         if len(suggestions) >= 4:
             break
 
+    if not suggestions and LIMITATION_RE.search(sent):
+        suggestions.append("applicable_to")
     if not suggestions and extract_numeric_tokens(sent):
         suggestions.append("measured_as")
     return suggestions[:4]
@@ -103,12 +150,16 @@ def _classify_evidence_hint(sent: str, para: Dict[str, Any]) -> Tuple[str, List[
     cues: List[str] = []
     if QUANT_SIGNAL_RE.search(sent):
         cues.append("quantitative_signal")
+    if COMPARATIVE_RE.search(sent):
+        cues.append("comparative_signal")
     if NULL_SIGNAL_RE.search(sent):
         cues.append("null_or_negative_signal")
     if CORRELATIONAL_RE.search(sent):
         cues.append("correlational_language")
     if INTERVENTIONAL_RE.search(sent):
         cues.append("interventional_marker")
+    if LIMITATION_RE.search(sent):
+        cues.append("limitation_or_scope_caveat")
     if COMPOUND_SPLIT_RE.search(sent):
         cues.append("compound_clause_split_candidate")
     if para.get("figures_referenced") or para.get("tables_referenced"):
@@ -123,7 +174,11 @@ def _classify_evidence_hint(sent: str, para: Dict[str, Any]) -> Tuple[str, List[
     if CITED_PRIOR_RE.search(sent):
         cues.append("prior_literature_attribution")
         return "cited_prior_work", cues
-    if (para.get("figures_referenced") and not extract_numeric_tokens(sent) and re.search(r"\b(?:shown\s+in|see|as\s+depicted\s+in)\s+Fig", sent, re.I)):
+    if (
+        para.get("figures_referenced")
+        and not extract_numeric_tokens(sent)
+        and re.search(r"\b(?:shown\s+in|see|as\s+depicted\s+in)\s+Fig", sent, re.I)
+    ):
         cues.append("visual_figure_dependency")
         return "visual_figure_only", cues
     sec_low = para.get("section_title", "").lower()
@@ -132,8 +187,147 @@ def _classify_evidence_hint(sent: str, para: Dict[str, Any]) -> Tuple[str, List[
     return "direct_evidence", cues
 
 
-def build_scaffold(work_dir: Path, max_candidates_per_doc: int = 40) -> Tuple[Dict[str, Any], Dict[str, Any]]:
-    """Produce candidate_claims.json and pre-seeded nanopubs_draft.json."""
+def _render_claim_workbench(
+    case_id: str,
+    source_index: Dict[str, Any],
+    candidates_by_doc: Dict[str, List[Dict[str, Any]]],
+    vocab: Dict[str, Any],
+    char_budget: int = 28000,
+) -> str:
+    """Build a crisp, token-budgeted Markdown workbench organized by priority section order."""
+    # Group controlled predicates by tier for 1-glance reference
+    tier_map: Dict[str, List[str]] = defaultdict(list)
+    for p in vocab.get("predicates", []):
+        tier_map[str(p.get("causality_tier", "other"))].append(p["id"])
+
+    lines: List[str] = [
+        f"# Claim Workbench — `{case_id}`",
+        "",
+        "Use this token-budgeted workbench to decompose high-recall atomic Nanopublications with exact verbatim quotes and verified `(doc_id, section_id, paragraph_id, page)` locators.",
+        "",
+        "## Controlled Predicate Quick-Reference (28 Canonical IDs)",
+        f"- **Causal (interventional/mechanistic ONLY)**: `{'`, `'.join(tier_map.get('causal', []))}`",
+        f"- **Directional / Null**: `{'`, `'.join(tier_map.get('directional_effect', []) + tier_map.get('null_effect', []))}`",
+        f"- **Associative (observational/correlational)**: `{'`, `'.join(tier_map.get('associative', []))}`",
+        f"- **Comparative**: `{'`, `'.join(tier_map.get('comparative', []))}`",
+        f"- **Descriptive / Structural / Conditional / Epistemic**: `{'`, `'.join(tier_map.get('descriptive_quantitative', []) + tier_map.get('descriptive', []) + tier_map.get('mechanistic_structural', []) + tier_map.get('conditional', []) + tier_map.get('epistemic', []))}`",
+        "",
+        "## Document & Section Coverage Map",
+    ]
+
+    docs = source_index.get("documents", [])
+    for doc in docs:
+        prov = doc.get("provenance", {})
+        ext = doc.get("extraction", {})
+        sec_summary = ", ".join(
+            f"`{s['section_id']}` ({s['section_title']}: {len(s['paragraph_ids'])}p)"
+            for s in doc.get("sections", [])
+            if not s.get("is_reference_section")
+        )
+        lines.append(
+            f"- **`{doc['doc_id']}`** (`{doc['source_locator']}`, status=`{ext.get('extraction_status')}`, "
+            f"pages=`{ext.get('page_count')}`, year=`{prov.get('year')}`, id=`{prov.get('identifier')}`, "
+            f"license=`{prov.get('license')}`): {sec_summary or 'no non-reference sections'}"
+        )
+    lines.append("")
+
+    used_chars = sum(len(ln) + 1 for ln in lines)
+    per_doc_budget = max(4500, (char_budget - used_chars) // max(len(docs), 1))
+
+    for doc in docs:
+        doc_id = doc["doc_id"]
+        cands = candidates_by_doc.get(doc_id, [])
+        doc_lines: List[str] = [
+            f"## `{doc_id}` — {doc.get('provenance', {}).get('title', NOT_REPORTED)}",
+            f"Ranked candidates: `{len(cands)}` (ordered Results -> Abstract -> Discussion/Limitations -> Methods -> Introduction)",
+            "",
+        ]
+        doc_chars = sum(len(ln) + 1 for ln in doc_lines)
+
+        if not cands:
+            doc_lines.append("_No high-signal claim sentences detected automatically; inspect section files under `/app/work/sections/` if readable._")
+            doc_lines.append("")
+            lines.extend(doc_lines)
+            continue
+
+        by_bucket: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
+        for c in cands:
+            by_bucket[c.get("section_bucket", "other")].append(c)
+
+        truncated_count = 0
+        for bkey, blabel in SECTION_BUCKET_ORDER:
+            bucket_items = by_bucket.get(bkey, [])
+            if not bucket_items:
+                continue
+            header_block = [f"### {blabel} ({len(bucket_items)} candidate(s))", ""]
+            if doc_chars + sum(len(x) + 1 for x in header_block) > per_doc_budget:
+                truncated_count += len(bucket_items)
+                continue
+            doc_lines.extend(header_block)
+            doc_chars += sum(len(x) + 1 for x in header_block)
+
+            for item in bucket_items:
+                pg_str = f"page={item['page']}" if isinstance(item.get("page"), int) else "page=null"
+                anchors: List[str] = []
+                if item.get("figures_referenced"):
+                    anchors.append("Fig=" + ",".join(item["figures_referenced"][:2]))
+                if item.get("tables_referenced"):
+                    anchors.append("Tab=" + ",".join(item["tables_referenced"][:2]))
+                if item.get("equations_referenced"):
+                    anchors.append("Eq=" + ",".join(item["equations_referenced"][:2]))
+                anchor_tail = (" | " + " ".join(anchors)) if anchors else ""
+
+                tags: List[str] = []
+                cues = set(item.get("detected_cues", []))
+                if "quantitative_signal" in cues:
+                    tags.append("QUANT")
+                if "comparative_signal" in cues:
+                    tags.append("COMP")
+                if "interventional_marker" in cues:
+                    tags.append("INTERV")
+                if "correlational_language" in cues and "interventional_marker" not in cues:
+                    tags.append("CORR_ONLY-NO_CAUSAL")
+                if "null_or_negative_signal" in cues:
+                    tags.append("NULL")
+                if "limitation_or_scope_caveat" in cues:
+                    tags.append("LIMIT")
+                if "conflict_signal" in cues:
+                    tags.append("CONFLICT")
+                if "prior_literature_attribution" in cues:
+                    tags.append("CITED_PRIOR")
+                if "hedging_hypothesis" in cues:
+                    tags.append("HYPOTHESIS")
+                if item.get("split_advised"):
+                    tags.append("SPLIT")
+
+                pred_str = ", ".join(item.get("suggested_predicates") or []) or "measured_as"
+                entry_lines = [
+                    f"- **[{doc_id} | `{item['section_id']}` | `{item['paragraph_id']}` | `{pg_str}`{anchor_tail}]** "
+                    f"score={item['score']} | type=`{item['suggested_evidence_type']}` | preds=`{pred_str}`"
+                    + (f" | tags=`{','.join(tags)}`" if tags else ""),
+                    f"  > {item['text']}",
+                ]
+                entry_len = sum(len(x) + 1 for x in entry_lines)
+                if doc_chars + entry_len > per_doc_budget:
+                    truncated_count += 1
+                    continue
+                doc_lines.extend(entry_lines)
+                doc_chars += entry_len
+            doc_lines.append("")
+
+        if truncated_count > 0:
+            doc_lines.append(
+                f"_({truncated_count} additional lower-priority candidate(s) omitted from workbench for token budget; "
+                f"full list in `candidate_claims.json` and full prose in `sections/`.)_"
+            )
+            doc_lines.append("")
+        lines.extend(doc_lines)
+
+    return "\n".join(lines).rstrip() + "\n"
+
+
+def build_scaffold(work_dir: Path, max_candidates_per_doc: int = 45) -> Tuple[Dict[str, Any], Dict[str, Any]]:
+    """Produce candidate_claims.json, claim_workbench.md, and pre-seeded nanopubs_draft.json."""
     manifest = read_json(work_dir / "manifest.json")
     source_index = read_json(work_dir / "source_index.json")
     vocab = load_predicate_vocabulary()
@@ -186,19 +380,13 @@ def build_scaffold(work_dir: Path, max_candidates_per_doc: int = 40) -> Tuple[Di
                 }
             )
 
-        # Rank candidate claim-bearing sentences
+        # Rank candidate claim-bearing sentences across all non-reference sections
         scored: List[Dict[str, Any]] = []
         for para in doc.get("paragraphs", []):
             if para.get("is_reference_section"):
                 continue
-            sec_low = para.get("section_title", "").lower()
-            sec_bonus = 0
-            if any(k in sec_low for k in ("result", "finding", "experiment", "evaluation", "ablation", "结果")):
-                sec_bonus = 3
-            elif any(k in sec_low for k in ("abstract", "summary", "conclusion", "摘要", "结论")):
-                sec_bonus = 2
-            elif any(k in sec_low for k in ("discussion", "method", "讨论", "方法")):
-                sec_bonus = 1
+            bucket = _section_bucket(para.get("section_title", ""), is_caption=bool(para.get("is_caption")))
+            sec_bonus = {"results": 3, "abstract": 2, "discussion": 2, "methods": 1, "other": 0}[bucket]
 
             for sent_obj in para.get("sentences", []):
                 stxt = sent_obj["text"]
@@ -213,9 +401,13 @@ def build_scaffold(work_dir: Path, max_candidates_per_doc: int = 40) -> Tuple[Di
                     score += 3
                 elif nums:
                     score += 1
+                if "comparative_signal" in cues:
+                    score += 2
                 if pred_hints:
                     score += 2
                 if "null_or_negative_signal" in cues:
+                    score += 2
+                if "limitation_or_scope_caveat" in cues:
                     score += 2
                 if "conflict_signal" in cues:
                     score += 2
@@ -231,6 +423,7 @@ def build_scaffold(work_dir: Path, max_candidates_per_doc: int = 40) -> Tuple[Di
                             "doc_id": doc_id,
                             "section_id": para["section_id"],
                             "section_title": para["section_title"],
+                            "section_bucket": bucket,
                             "page": para["page"],
                             "paragraph_id": para["paragraph_id"],
                             "sentence_id": sent_obj["sentence_id"],
@@ -259,6 +452,14 @@ def build_scaffold(work_dir: Path, max_candidates_per_doc: int = 40) -> Tuple[Di
     }
     write_json_atomic(work_dir / "candidate_claims.json", candidate_report)
 
+    workbench_md = _render_claim_workbench(
+        case_id=manifest["case_id"],
+        source_index=source_index,
+        candidates_by_doc=candidates_by_doc,
+        vocab=vocab,
+    )
+    write_text_atomic(work_dir / "claim_workbench.md", workbench_md)
+
     draft = {
         "schema_version": SCHEMA_VERSION,
         "case_id": manifest["case_id"],
@@ -271,7 +472,7 @@ def build_scaffold(work_dir: Path, max_candidates_per_doc: int = 40) -> Tuple[Di
                 "timestamp": utc_now_iso(),
                 "action": "scaffold_initialized",
                 "target": "nanopubs_draft.json",
-                "reason": "Initialized verified provenance registry and ranked claim candidates without fabricating assertions.",
+                "reason": "Initialized verified provenance registry, claim_workbench.md, and ranked candidates without fabricating assertions.",
                 "details": f"Documents={len(provenance_registry)}, RankedCandidates={candidate_report['total_candidates']}",
             }
         ],
@@ -281,9 +482,9 @@ def build_scaffold(work_dir: Path, max_candidates_per_doc: int = 40) -> Tuple[Di
 
 
 def main(argv: Optional[List[str]] = None) -> int:
-    parser = argparse.ArgumentParser(description="Generate candidate_claims.json and nanopubs_draft.json scaffold.")
+    parser = argparse.ArgumentParser(description="Generate candidate_claims.json, claim_workbench.md, and nanopubs_draft.json.")
     parser.add_argument("--work-dir", type=Path, default=Path("/app/work"), help="Working directory.")
-    parser.add_argument("--max-candidates", type=int, default=40, help="Max ranked candidates per document.")
+    parser.add_argument("--max-candidates", type=int, default=45, help="Max ranked candidates per document.")
     args = parser.parse_args(argv)
 
     cand, _ = build_scaffold(args.work_dir, max_candidates_per_doc=args.max_candidates)

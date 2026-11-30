@@ -6,8 +6,8 @@ An agent-callable, deterministic Python workflow for academic **Reference and Ci
 
 1. **挂得对 — Claim-Level Citation Placement**: Distinguishes empirical/prior-work claim sentences from author-own results, anchors citations at the exact claim clause rather than paragraph ends or headings, supports multi-citations, shared references, and numeric / superscript / author-year / LaTeX `\cite{}` / footnote notations.
 2. **编得顺 — Atomic Renumbering & Bi-Directional Sync**: Uses collision-free canonical placeholders (`<<CITE:...>>`) to apply insertions, deletions, replacements, duplicate collapses, and section reorderings across body prose, figure/table captions, and appendices; compresses contiguous runs (`[1, 2, 3]` -> `[1-3]` / `[1]–[3]` / `<sup>1–3</sup>`) and guarantees continuous `1..N` numbering with 100% body-to-bibliography sync.
-3. **收得净 — Explainable Multi-Format Deduplication**: Pure-Python parsers (zero external bib-parsing dependencies) for **BibTeX (`.bib`)**, **RIS (`.ris`)**, **EndNote (`.enw`)**, **CNKI Refworks / E-Study / NoteFirst XML (`.txt`/`.net`)**, **CSL-JSON (`.json`)**, **CSV/TSV**, and **formatted reference lists**. Deduplicates via normalized DOI, arXiv/PMID, preprint-to-published consolidation (preserving preprint provenance), and bilingual CN/EN matching while enforcing a strict **homonymous-author non-merge guard** logged in `dedup_decisions.json`.
-4. **对得上 — Spec-Compliant Formatting, Metadata Audit & Claim Alignment**: Formats bibliographies in **GB/T 7714—2015** (numeric & author-year), **APA 7th**, **IEEE**, **Nature**, and **Vancouver**, plus lossless `.bib`, `.ris`, and `.csl.json` exports. Flags invalid DOIs, missing fields, and placeholder/fabricated records honestly offline (never fabricating external online checks), and pairs every cited sentence with library metadata/abstract excerpts in `claim_alignment_ledger.md`.
+3. **收得净 — Explainable Multi-Format Deduplication**: Pure-Python parsers (zero external bib-parsing dependencies) for **BibTeX (`.bib`)**, **RIS (`.ris`)**, **EndNote (`.enw`)**, **PubMed MEDLINE (`.nbib`)**, **CNKI Refworks / E-Study / NoteFirst XML (`.txt`/`.net`)**, **CSL-JSON (`.json`)**, **CSV/TSV**, **raw unstructured reference lists**, and **inline `case.json`/`material.json` payloads**. Deduplicates via normalized DOI, arXiv/PMID, preprint-to-published consolidation (preserving preprint provenance), and bilingual CN/EN matching while enforcing a strict **homonymous-author non-merge guard** and logging cross-source field conflicts in `dedup_decisions.json`.
+4. **对得上 — Spec-Compliant Formatting, Anomaly Verification & Claim Alignment**: Formats bibliographies in **GB/T 7714—2015** (numeric & author-year), **APA 7th**, **IEEE**, **Nature**, and **Vancouver**, plus lossless `.bib`, `.ris`, and `.csl.json` exports. Flags invalid DOIs, inverted page ranges (`120-105`), DOI-year / arXiv-year mismatches, cross-source & manuscript-vs-library conflicts, duplicate authors, missing fields, and placeholder/fabricated records honestly offline (never fabricating external online checks), renders real PDF/PNG previews for both `.docx` and `.tex`, and pairs every cited sentence with library metadata/abstract excerpts in `claim_alignment_ledger.md`.
 
 ## Dependencies & Runtime Requirements
 
@@ -28,18 +28,35 @@ python -B scripts/citation_workflow.py prepare \
   --work-dir /app/work \
   --output-dir /app/output
 
-# 2. (After reviewing/editing /app/work/citation_plan.json) Synchronize & format manuscript + bibliography
+# 2. Apply scholarly edits safely via CLI (no manual JSON syntax risk!)
+python -B scripts/citation_workflow.py plan-edit \
+  --work-dir /app/work \
+  --insert-block B004 --after "94.6% selectivity" --refs ref_003 \
+  --delete-block B004 --target "[99]" --remove-fabricated
+
+# 3. Synchronize & format manuscript + bibliography
 python -B scripts/citation_workflow.py sync --work-dir /app/work
 
-# 3. Run strict 7-axis independent audit on the written manuscript
+# 4. Run strict 7-axis independent audit on the written manuscript/bibliography
 python -B scripts/citation_workflow.py audit --work-dir /app/work --strict
 
-# 4. Export final editable manuscript, structured bibs, ledgers, previews, and result.json
-python -B scripts/citation_workflow.py export --work-dir /app/work --output-dir /app/output
+# 5. Export final editable manuscript, DOCX/LaTeX previews, ledgers, mirrored files & result.json
+python -B scripts/citation_workflow.py export \
+  --work-dir /app/work \
+  --output-dir /app/output \
+  [--contract-values /app/work/contract_values.json]
+
+# One-command zero-friction pipeline (manuscript+library OR bibliography-only):
+python -B scripts/citation_workflow.py auto-sync \
+  --input-dir /input --work-dir /app/work --output-dir /app/output \
+  --auto-clean-dangling --remove-fabricated
+
+# Dedicated reference verification & metadata anomaly report:
+python -B scripts/citation_workflow.py verify-library --work-dir /app/work --output-dir /app/output
 
 # Standalone bibliography deduplication & style conversion (no manuscript required)
 python -B scripts/citation_workflow.py convert-bib \
-  --inputs library_a.bib library_b.ris cnki_export.txt \
+  --inputs library_a.bib library_b.ris pubmed.nbib cnki_export.txt \
   --output-dir /app/output \
   --style gbt7714_numeric
 ```
@@ -48,7 +65,7 @@ python -B scripts/citation_workflow.py convert-bib \
 
 | Category | Supported Values |
 | --- | --- |
-| **Input Libraries** | BibTeX (`.bib`), RIS (`.ris`), EndNote (`.enw`), CNKI Refworks/E-Study/XML (`.txt`/`.net`), CSL-JSON (`.json`), CSV/TSV, formatted reference lists |
+| **Input Libraries** | BibTeX (`.bib`), RIS (`.ris`), EndNote (`.enw`), PubMed MEDLINE (`.nbib`), CNKI Refworks/E-Study/XML (`.txt`/`.net`), CSL-JSON (`.json`), CSV/TSV, raw formatted reference lists, inline `case.json`/`material.json` |
 | **Input Manuscripts** | Markdown (`.md`), Plain Text (`.txt`), LaTeX (`.tex`), Word (`.docx`), PDF (`.pdf` -> editable `.md`) |
 | **Target Styles** | `gbt7714_numeric`, `gbt7714_author_year`, `apa7`, `ieee`, `nature`, `vancouver` |
 | **In-Text Notations** | `bracket_numeric`, `superscript_numeric`, `author_year`, `latex_cite`, `footnote` |

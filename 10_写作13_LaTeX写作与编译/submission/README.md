@@ -1,17 +1,17 @@
-# LaTeX Writing and Compilation Harbor Skill (`latex-writing-compilation`)
+# LaTeX Writing and Compilation Harbor Skill (`latex-writing-compilation` V2)
 
-A deterministic, self-contained Harbor Skill for academic **LaTeX Writing, Multi-File Debugging, Template Migration, Convergent Compilation, and Reproducible Delivery** (`ARMI:2611.000029v5` — Challenge 10: *写作13｜LaTeX 写作与编译*).
+A deterministic, self-contained Harbor Skill for academic **LaTeX Writing, Multi-File Debugging, Linux CJK Font Discovery & Fallback, Safe Pre-Flight Auto-Fixing, Template Migration, Convergent Compilation, PyMuPDF Visual/Geometric QA, and Reproducible Delivery** (`ARMI:2611.000029v5` — Challenge 10: *写作13｜LaTeX 写作与编译*).
 
 ---
 
 ## 1. Design Philosophy: Crushing the Four Core Pain Points
 
-| Core Challenge | Engineering Solution in `latex-writing-compilation` |
+| Core Challenge | V2 Engineering Solution in `latex-writing-compilation` |
 | --- | --- |
-| **1. 编译得通** (Convergent Build & Multi-Error Diagnosis) | `inspect_project.py` builds the full `\input`/`\include`/`\subfile` DAG, probes `.cls`/`.sty`/`.bst` via batched `kpsewhich`, and auto-selects `pdflatex` vs `xelatex` vs `lualatex` and `bibtex` vs `biber`. `diagnose_latex.py` parses the **entire** TeX `.log` file stack (`(./sections/sub.tex ... )` with inner-paren protection + `file:line: error`) and `.blg`, classifying all issues into `E01`–`E14` and separating primary root causes from TeX cascade noise. |
-| **2. 改得对** (Semantic Fidelity & Anti-Destructive Guard) | `audit_latex.py` enforces 8 deterministic axes: zero `??`/`[?]` in `.log` AND extracted PDF text, `hyperref`-before-`cleveref`, zero option clashes, no nested `align`-in-`equation`, `\caption` **before** `\label` in floats, tabular column-span parity (including `\multicolumn`), target `\documentclass` & mandatory `.cls` macro checks, and an **Anti-Destructive Fact Conservation Guard** anchored to immutable `original_snapshot/`. |
-| **3. 交得可用** (Clean Modular Source + PDF + PNG Previews) | `compile_latex.py` compiles inside an isolated `build_stage/` mirror so `/app/work/project/` and exported `/app/output/latex_src/` remain 100% clean UTF-8 source trees with zero `.aux`/`.fls` clutter, while rendering real `previews/page_01.png`... images via `pymupdf` (with `pdftoppm` fallback). |
-| **4. 复现得了** (One-Command Reproducibility) | Automatically generates `build_manifest.json` (engine/bib versions, loaded package versions, pass timings, SHA-256 checksums), `BUILD_REPRODUCIBILITY.md`, `Makefile`, `build.sh`, and unified-diff `latex_change_log.md`. |
+| **1. 编译得通** (Convergent Build, Linux CJK Safety & Multi-Error Diagnosis) | `inspect_project.py` builds the full `\input`/`\include`/`\subfile` DAG, parses `\graphicspath{{...}}`, probes `.cls`/`.sty`/`.bst` via batched `kpsewhich`, probes Linux CJK fonts (`fc-list :lang=zh` + bundled TeX Live Fandol OTFs), and auto-selects `pdflatex`/`xelatex`/`lualatex` and `bibtex`/`biber`. `autofix_latex.py` deterministically repairs mechanical bugs (`\label`-before-`\caption`, `cleveref`-before-`hyperref`, option clashes, unescaped `%`, nested `align`-in-`equation`, unavailable Windows/macOS CJK fonts). `diagnose_latex.py` parses the full TeX `.log` file stack, silent `Missing character` tofu logs, all 3 `Overfull \hbox` forms, and BibTeX/Biber `.blg` (distinguishing BibTeX warning exit-1 from fatal errors). |
+| **2. 改得对** (Semantic Fidelity, Visual QA & Anti-Destructive Guard) | `compile_latex.py` runs **PyMuPDF geometric visual QA** on every compiled page (detecting physical page-edge clipping, severe right-margin spillover, blank/sparse pages, and `\ufffd` missing-glyph tofu). `audit_latex.py` enforces 8 deterministic axes including canonical-number fact conservation across `.tex`, `.md`, `.json`, `.csv`, `.docx`, and `.pdf` source materials without false-positive template-migration blockers. |
+| **3. 交得可用** (Clean Modular Source + PDF + PNG Previews + Contract Export) | Compiles inside an isolated `build_stage/` mirror with recursive `TEXINPUTS`/`BIBINPUTS`/`BSTINPUTS`, keeping `/app/work/project/` and `/app/output/latex_src/` 100% free of `.aux`/`.fls` clutter. `export_latex.py` supports `--contract-values`, semantic `output_contract` auto-mapping, and requested filename mirroring alongside 150-DPI PNG previews. |
+| **4. 复现得了** (One-Command Reproducibility) | Emits `build_manifest.json`, `BUILD_REPRODUCIBILITY.md`, `Makefile`, `build.sh` (with portable `TEXINPUTS`/`BIBINPUTS`/`BSTINPUTS`), `autofix_report.json`, and unified-diff `latex_change_log.md`. |
 
 ---
 
@@ -19,28 +19,29 @@ A deterministic, self-contained Harbor Skill for academic **LaTeX Writing, Multi
 
 ```text
 submission/
-├── SKILL.md                                 # 6-stage DeepSeek Harness agent playbook
+├── SKILL.md                                 # 7-step DeepSeek Harness agent playbook (V2)
 ├── README.md                                # Architecture, CLI reference, limits & reuse guide
 ├── scripts/
-│   ├── common.py                            # Safe UTF-8 I/O, comment-aware scanner, toolchain/font probe, contract helper
-│   ├── case_bootstrap.py                    # Stage 1: snapshot /input, stage project/, write early partial result.json
-│   ├── inspect_project.py                   # Stage 2: DAG builder, engine/bib selector, static AST hazard scanner, invariants
-│   ├── diagnose_latex.py                    # Full TeX file-stack .log/.blg/.fls parser & primary-vs-cascade classifier
-│   ├── compile_latex.py                     # Isolated-stage multi-pass compiler, PDF text inspector & PNG preview renderer
+│   ├── common.py                            # Safe UTF-8 I/O, CJK font discovery, TEXINPUTS env, DOCX/PDF extractors, contract mapper
+│   ├── case_bootstrap.py                    # Stage 1: snapshot /input, smart staging, font probe, requested output scanner
+│   ├── inspect_project.py                   # Stage 2: DAG, \graphicspath, CJK font checks, fuzzy citekeys, mode-aware invariants
+│   ├── autofix_latex.py                     # Stage 2b: deterministic safe pre-flight fixer (F01-F06) with unified-diff logging
+│   ├── diagnose_latex.py                    # Full TeX file-stack .log/.blg/.fls + Missing character + PDF QA diagnostics
+│   ├── compile_latex.py                     # Isolated-stage convergent multi-pass build (bibtex/biber/makeindex) + PyMuPDF visual QA
 │   ├── audit_latex.py                       # 8-axis deterministic --strict auditor & anti-destructive fact guard
-│   ├── export_latex.py                      # Clean deliverable packager & output_contract-preserving result.json writer
-│   └── latex_workflow.py                    # Unified CLI entrypoint (prepare | inspect | compile | diagnose | audit | export)
+│   ├── export_latex.py                      # Clean deliverable packager, filename mirror & contract-first result.json writer
+│   └── latex_workflow.py                    # Unified CLI (prepare | inspect | autofix | compile | diagnose | audit | export)
 ├── references/
 │   ├── error_catalog_and_fixes.md           # E01-E14 root-cause catalog & canonical LaTeX fixes
-│   ├── package_load_order_rules.md          # Package load-order constraints, option clash resolution & CJK engines
+│   ├── package_load_order_rules.md          # Package load-order constraints, option clash resolution & Linux CJK fontset rules
 │   ├── math_and_table_standards.md          # AMS math rules, float caption/label order, booktabs & wide-table remedies
 │   ├── template_migration_guide.md          # Custom .cls migration checklist & fact conservation rules
-│   └── methodology.md                       # Formal convergence, file-stack parsing & 8-axis verification methodology
+│   └── methodology.md                       # Formal convergence, file-stack parsing, visual QA & 8-axis verification methodology
 ├── schemas/
-│   ├── project_inspection.schema.json       # JSON Schema for project_inspection.json
-│   ├── build_manifest.schema.json           # JSON Schema for build_manifest.json
-│   ├── audit_report.schema.json             # JSON Schema for audit_report.json
-│   └── result_contract.schema.json          # JSON Schema for Harbor /app/output/result.json
+│   ├── project_inspection.schema.json
+│   ├── build_manifest.schema.json
+│   ├── audit_report.schema.json
+│   └── result_contract.schema.json
 └── examples/                                # Pure UTF-8 illustrative interface examples (marked non-formal)
     ├── example_case.json
     ├── example_task.md
@@ -54,42 +55,41 @@ submission/
 
 ## 3. Environment Dependencies
 
-- **Python**: Python `>= 3.10` (standard library only required for core parsing/compilation; `pymupdf` or `pypdf` recommended for compiled PDF text & PNG rendering).
-- **TeX Distribution**: TeX Live (`pdflatex`, `xelatex`, `lualatex`, `bibtex`, `biber`, `kpsewhich`) and `fc-list` / `pdftoppm`.
-- **Graceful Degradation**: If invoked in an environment without TeX binaries (or with `--simulate-no-compiler`), all scripts execute static AST hazard analysis and emit honest `compiler_unavailable` / `blocked` status without crashing or fabricating outputs.
+- **Python**: Python `>= 3.10` (`pymupdf` recommended for geometric visual QA and PNG preview rendering; `pypdf` + `pdftoppm` fallback; `.docx` extraction uses Python stdlib only).
+- **TeX Distribution**: TeX Live (`pdflatex`, `xelatex`, `lualatex`, `bibtex`, `biber`, `makeindex`, `kpsewhich`) and `fc-list` / `pdftoppm`.
+- **Graceful Degradation**: Without TeX binaries (or with `--simulate-no-compiler`), all scripts execute static AST hazard analysis and emit honest `compiler_unavailable` / `blocked` status without crashing or fabricating outputs.
 
 ---
 
 ## 4. Unified CLI Usage
 
 ```bash
-# 1. Stage /input -> /app/work, write early checkpoint, inspect DAG, and run baseline compile
+# 1. Stage /input -> /app/work, probe TeX & CJK fonts, write early checkpoint, inspect DAG & baseline compile
 python3 scripts/latex_workflow.py prepare --input-dir /input --work-dir /app/work --output-dir /app/output --baseline-compile
 
-# 2. Re-inspect DAG and static hazards at any point
+# 2. Apply deterministic safe mechanical & Linux CJK font fixes (with unified-diff log)
+python3 scripts/latex_workflow.py autofix --work-dir /app/work --input-dir /input
+
+# 3. Re-inspect DAG, \graphicspath, fonts, and static hazards at any point
 python3 scripts/latex_workflow.py inspect --work-dir /app/work
 
-# 3. Run convergent multi-pass compilation + PDF text scan + PNG page rendering
+# 4. Run convergent multi-pass compilation + PyMuPDF geometric layout QA + 150-DPI PNG previews
 python3 scripts/latex_workflow.py compile --work-dir /app/work --engine auto --bib-tool auto
 
-# 4. Inspect full primary vs cascade root-cause diagnostics across subfiles
+# 5. Inspect full primary vs cascade root-cause diagnostics across subfiles
 python3 scripts/latex_workflow.py diagnose --work-dir /app/work
 
-# 5. Run the 8-axis strict audit gate
+# 6. Run the 8-axis strict audit gate
 python3 scripts/latex_workflow.py audit --work-dir /app/work --strict
 
-# 6. Export clean latex_src/, compiled PDF, PNG previews, Makefile/build.sh, and result.json
-python3 scripts/latex_workflow.py export --work-dir /app/work --output-dir /app/output --input-dir /input --strict
+# 7. Export clean latex_src/, PDF, PNG previews, reproducibility files, and contract-complete result.json
+python3 scripts/latex_workflow.py export --work-dir /app/work --output-dir /app/output --input-dir /input --contract-values /app/work/contract_values.json --strict
 ```
 
 ---
 
 ## 5. Scope, Limitations & Failure Disposition
 
-- **Security**: `compile_latex.py` always passes `-no-shell-escape` to prevent arbitrary shell execution from untrusted `.tex` macros. Packages requiring `-shell-escape` (e.g., `minted` external `pygmentize`) should use `listings` or pre-generated `.tex` snippets.
-- **Missing Proprietary `.cls` / `.sty`**: Reported as `E01_MISSING_CLASS_OR_STY` and exported with `status: "blocked"` rather than silently substituting `article.cls`.
-- **Self-Check Checklist before Submission**:
-  1. `audit --strict` reports `overall_passed=True (8/8 axes)`.
-  2. `output/latex_src/` contains zero `.aux`/`.log`/`.fls` files.
-  3. `output/previews/page_01.png`... exist and visually show intact equations, tables, and references.
-  4. `output/result.json` preserves `case_id` and all `output_contract` keys.
+- **Security**: `compile_latex.py` always passes `-no-shell-escape`.
+- **Missing Proprietary `.cls` / `.sty`**: Reported as `E01_MISSING_CLASS_OR_STY` and exported with `--allow-partial` (`status: "blocked"`) without downgrading `\documentclass`.
+- **Cross-Platform Font Transparency**: Whenever an unavailable Windows/macOS CJK font (`SimSun`, `SimHei`, `fontset=windows`) is substituted with a verified Linux TeX Live font (`FandolSong`, `Noto Serif CJK SC`, `fontset=fandol`), the exact substitution is recorded in `autofix_report.json`, `latex_change_log.md`, `BUILD_REPRODUCIBILITY.md`, and `result.json["uncertainties"]`.

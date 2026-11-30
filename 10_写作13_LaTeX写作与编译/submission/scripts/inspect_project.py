@@ -1,16 +1,18 @@
 #!/usr/bin/env python3
-"""Stage 2 Project Inspector: DAG builder, engine/bib selector, static hazard scanner, and baseline invariant recorder."""
+"""Stage 2 Project Inspector (V2): DAG, \\graphicspath, CJK font probe, static AST scanner, and mode-aware invariants."""
 
 import sys
 
 sys.dont_write_bytecode = True
 
 import argparse
+import difflib
 import re
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 from common import (
+    CTEX_FONTSET_REQUIRED_FONTS,
     DEFAULT_INPUT_DIR,
     DEFAULT_WORK_DIR,
     VERBATIM_ENVS,
@@ -18,14 +20,19 @@ from common import (
     extract_all_numeric_tokens,
     extract_brace_group,
     extract_bracket_group,
+    extract_docx_text,
     extract_macro_calls,
     extract_markdown_table_numbers,
+    extract_pdf_text_safe,
     extract_tabular_numbers,
     find_unescaped_percent,
     get_or_probe_toolchain,
+    is_font_installed,
     line_number_at,
+    mask_inline_verbatim,
     read_json,
     read_text_safe,
+    recommend_cjk_substitute,
     rel_posix,
     strip_latex_comments,
     utc_now_iso,
@@ -33,10 +40,43 @@ from common import (
 )
 
 CJK_CHAR_RE = re.compile(r"[\u4e00-\u9fff\u3400-\u4dbf\uf900-\ufaff]")
-DISPLAY_MATH_CONTAINERS = {"equation", "equation*", "align", "align*", "gather", "gather*", "multline", "multline*", "flalign", "flalign*"}
-MULTI_LINE_OUTER_MATH = {"align", "align*", "gather", "gather*", "multline", "multline*", "flalign", "flalign*"}
+DISPLAY_MATH_CONTAINERS = {
+    "equation",
+    "equation*",
+    "align",
+    "align*",
+    "gather",
+    "gather*",
+    "multline",
+    "multline*",
+    "flalign",
+    "flalign*",
+}
+MULTI_LINE_OUTER_MATH = {
+    "align",
+    "align*",
+    "gather",
+    "gather*",
+    "multline",
+    "multline*",
+    "flalign",
+    "flalign*",
+}
 FLOAT_ENVS = {"figure", "figure*", "table", "table*", "longtable", "sidewaystable", "sidewaysfigure"}
-GRAPHIC_EXTENSIONS = ("", ".pdf", ".png", ".jpg", ".jpeg", ".eps")
+GRAPHIC_EXTENSIONS = ("", ".pdf", ".png", ".jpg", ".jpeg", ".eps", ".svg", ".PDF", ".PNG", ".JPG", ".JPEG", ".EPS")
+
+CJK_FONT_SETTERS = [
+    "setCJKmainfont",
+    "setCJKsansfont",
+    "setCJKmonofont",
+    "setCJKfamilyfont",
+    "newCJKfontfamily",
+]
+LATIN_FONT_SETTERS = [
+    "setmainfont",
+    "setsansfont",
+    "setmonofont",
+]
 
 
 def _score_root_candidate(path: Path, rel: str, uncommented: str, explicit_main: Optional[str]) -> int:
@@ -76,10 +116,26 @@ def resolve_tex_include(base_dir: Path, project_dir: Path, raw_target: str) -> O
     return None
 
 
+def extract_graphicspath_dirs(uncommented: str) -> List[str]:
+    """Parse \\graphicspath{{figs/}{images/}} into a list of relative search directories."""
+    dirs: List[str] = []
+    for gp in extract_macro_calls(uncommented, ["graphicspath"], num_args=1):
+        inner = gp["args"][0]
+        idx = 0
+        n = len(inner)
+        while idx < n:
+            if inner[idx] == "{":
+                val, idx = extract_brace_group(inner, idx)
+                if val is not None and val.strip():
+                    dirs.append(val.strip())
+            else:
+                idx += 1
+    return dirs
+
+
 def parse_colspec_count(colspec: str) -> Optional[int]:
-    """Expand *{N}{spec} and count effective tabular columns."""
+    """Expand *{N}{spec} and count effective tabular columns (supports l,c,r,p,m,b,X,Y,S,w,W,D)."""
     s = colspec
-    # Expand *{N}{body} iteratively (handle nested multipliers)
     for _ in range(8):
         m = re.search(r"\*\s*\{\s*(\d+)\s*\}\s*\{", s)
         if not m:
@@ -125,6 +181,17 @@ def parse_colspec_count(colspec: str) -> Optional[int]:
             cols += 1
             j = i + 1
             for _ in range(2):
+                while j < n and s[j].isspace():
+                    j += 1
+                if j < n and s[j] == "{":
+                    _, j = extract_brace_group(s, j)
+            i = j
+            continue
+        if ch == "D":
+            # dcolumn: D{in}{out}{decimals}
+            cols += 1
+            j = i + 1
+            for _ in range(3):
                 while j < n and s[j].isspace():
                     j += 1
                 if j < n and s[j] == "{":
@@ -231,11 +298,12 @@ def _split_tabular_rows(masked_body: str, base_line: int) -> List[Tuple[int, str
 
 RULE_PREFIX_RE = re.compile(
     r"^\s*(?:"
-    r"\\(?:toprule|midrule|bottomrule|hline|morecmidrules|endfirsthead|endhead|endfoot|endlastfoot)(?:\s*\[[^\]]*\])?(?![A-Za-z])"
+    r"\\(?:toprule|midrule|bottomrule|hline|morecmidrules|endfirsthead|endhead|endfoot|endlastfoot|pagebreak|newpage|nopagebreak|kill)(?:\s*\[[^\]]*\])?(?![A-Za-z])"
     r"|\\(?:cline|cmidrule)\s*(?:\([^)]*\))?\s*\{[^}]*\}"
     r"|\\addlinespace(?:\s*\[[^\]]*\])?"
     r"|\\specialrule\s*\{[^}]*\}\s*\{[^}]*\}\s*\{[^}]*\}"
     r"|\\noalign\s*\{[^}]*\}"
+    r"|\\rowcolor(?:\s*\[[^\]]*\])?\s*\{[^}]*\}"
     r")",
     re.DOTALL,
 )
@@ -283,16 +351,13 @@ def check_tabular_environments(rel_file: str, uncommented: str) -> List[Dict[str
                 rows = _split_tabular_rows(masked, base_line)
                 for r_line, r_raw in rows:
                     cleaned = r_raw
-                    # Strip leading rule/booktabs/longtable header macros
                     while True:
                         rm = RULE_PREFIX_RE.match(cleaned)
                         if not rm:
                             break
                         cleaned = cleaned[rm.end() :]
-                    # Longtable allows \caption{...}\label{...} full-row entries
                     if env_name == "longtable" and re.match(r"^\s*\\caption", cleaned):
                         continue
-                    # Also strip trailing rule macros at end of final row without \\
                     cleaned_strip = re.sub(
                         r"(?:\\(?:bottomrule|hline|midrule|toprule)(?:\s*\[[^\]]*\])?\s*)+$",
                         "",
@@ -301,7 +366,6 @@ def check_tabular_environments(rel_file: str, uncommented: str) -> List[Dict[str
                     if not cleaned_strip:
                         continue
 
-                    # Count unescaped '&' at depth 0
                     amps = 0
                     d = 0
                     k = 0
@@ -318,7 +382,6 @@ def check_tabular_environments(rel_file: str, uncommented: str) -> List[Dict[str
                             amps += 1
                         k += 1
 
-                    # Account for \multicolumn{N}{...}{...}
                     mc_extra = 0
                     for mc in re.finditer(r"\\multicolumn\s*\{\s*(\d+)\s*\}", cleaned_strip):
                         mc_extra += max(0, int(mc.group(1)) - 1)
@@ -364,7 +427,6 @@ def parse_bib_file(bib_path: Path, rel_bib: str) -> Tuple[Set[str], List[Dict[st
         close_ch = "}" if open_ch == "{" else ")"
         line_no = line_number_at(text, m.start())
 
-        # Scan balanced entry block
         depth = 1
         i = m.end()
         while i < n and depth > 0:
@@ -423,7 +485,7 @@ def parse_bib_file(bib_path: Path, rel_bib: str) -> Tuple[Set[str], List[Dict[st
 
 
 def scan_tex_hazards(rel_file: str, raw_text: str, uncommented: str, is_sty_or_cls: bool = False) -> List[Dict[str, Any]]:
-    """Run static AST/token hazard checks on a single .tex/.sty/.cls file."""
+    """Run static AST/token hazard checks on a single .tex file."""
     hazards: List[Dict[str, Any]] = []
     if is_sty_or_cls:
         return hazards
@@ -447,6 +509,9 @@ def scan_tex_hazards(rel_file: str, raw_text: str, uncommented: str, is_sty_or_c
                 in_verb = en
                 break
         if pct > 0 and rline[pct - 1].isdigit():
+            # Skip low-level TeX macro programming lines like \ifnum\x=0%
+            if re.match(r"^\s*\\(?:ifnum|ifdim|def|edef|gdef|xdef|newcommand|renewcommand|count|dimen)", rline):
+                continue
             tail = rline[pct + 1 :].strip()
             hazards.append(
                 {
@@ -464,15 +529,13 @@ def scan_tex_hazards(rel_file: str, raw_text: str, uncommented: str, is_sty_or_c
             )
 
     # 2. Environment stack, nested display math, and float \label before \caption
-    token_re = re.compile(
-        r"\\(begin|end)\s*\{\s*([^}]+)\s*\}|\\(caption|label)\*?(?![A-Za-z@])"
-    )
-    env_stack: List[Tuple[str, int, bool]] = []  # (env_name, start_line, seen_caption)
-    for tm in token_re.finditer(uncommented):
-        lno = line_number_at(uncommented, tm.start())
+    clean_no_verb = mask_inline_verbatim(strip_latex_comments(raw_text, keep_lines=True, blank_verbatim=True))
+    token_re = re.compile(r"\\(begin|end)\s*\{\s*([^}]+)\s*\}|\\(caption|label)\*?(?![A-Za-z@])")
+    env_stack: List[Tuple[str, int, bool]] = []
+    for tm in token_re.finditer(clean_no_verb):
+        lno = line_number_at(clean_no_verb, tm.start())
         if tm.group(1) == "begin":
             ename = tm.group(2).strip()
-            # Check illegal nested outer display math (e.g. align inside equation)
             if ename in MULTI_LINE_OUTER_MATH:
                 for outer_env, outer_line, _ in reversed(env_stack):
                     if outer_env in DISPLAY_MATH_CONTAINERS:
@@ -524,7 +587,6 @@ def scan_tex_hazards(rel_file: str, raw_text: str, uncommented: str, is_sty_or_c
                             "suggested_fix": f"Close '{top_env}' with '\\end{{{top_env}}}' before closing '{ename}'.",
                         }
                     )
-                    # Recover stack if outer matches
                     for back_idx in range(len(env_stack) - 1, -1, -1):
                         if env_stack[back_idx][0] == ename:
                             del env_stack[back_idx:]
@@ -536,13 +598,13 @@ def scan_tex_hazards(rel_file: str, raw_text: str, uncommented: str, is_sty_or_c
                     env_stack[s_idx] = (en, el, True)
                     break
         elif tm.group(3) == "label":
-            # Extract label key if present
-            lbl_calls = extract_macro_calls(uncommented[tm.start() : min(len(uncommented), tm.start() + 120)], ["label"], num_args=1)
+            lbl_calls = extract_macro_calls(
+                clean_no_verb[tm.start() : min(len(clean_no_verb), tm.start() + 120)], ["label"], num_args=1
+            )
             lbl_key = lbl_calls[0]["args"][0].strip() if lbl_calls else "unknown"
-            # Ignore labels inside inner equation/subfloat inside a float if equation is on stack above float
             inner_math = False
             for s_idx in range(len(env_stack) - 1, -1, -1):
-                if env_stack[s_idx][0] in DISPLAY_MATH_CONTAINERS:
+                if env_stack[s_idx][0] in DISPLAY_MATH_CONTAINERS or env_stack[s_idx][0] in {"subfigure", "subtable"}:
                     inner_math = True
                     break
                 if env_stack[s_idx][0] in FLOAT_ENVS:
@@ -556,10 +618,9 @@ def scan_tex_hazards(rel_file: str, raw_text: str, uncommented: str, is_sty_or_c
                                 "snippet": f"\\label{{{lbl_key}}} placed before \\caption in {env_stack[s_idx][0]}",
                                 "message": (
                                     f"'\\label{{{lbl_key}}}' appears BEFORE '\\caption{{...}}' inside '{env_stack[s_idx][0]}' "
-                                    "(started at line "
-                                    f"{env_stack[s_idx][1]}); '\\ref{{{lbl_key}}}' will point to the section number instead of the float number!"
+                                    f"(started at line {env_stack[s_idx][1]}); '\\ref{{{lbl_key}}}' will point to the section number instead of the float number!"
                                 ),
-                                "suggested_fix": f"Move '\\label{{{lbl_key}}}' AFTER '\\caption{{...}}' (or inside '\\caption{{...}}').",
+                                "suggested_fix": f"Move '\\label{{{lbl_key}}}' AFTER '\\caption{{...}}' (or run `autofix`).",
                             }
                         )
                     break
@@ -577,8 +638,7 @@ def scan_tex_hazards(rel_file: str, raw_text: str, uncommented: str, is_sty_or_c
             }
         )
 
-    # 3. Brace balance check (outside verbatim)
-    clean_no_verb = strip_latex_comments(raw_text, keep_lines=True, blank_verbatim=True)
+    # 3. Brace balance check (outside verbatim & \verb)
     brace_stack: List[int] = []
     i = 0
     n_clean = len(clean_no_verb)
@@ -659,16 +719,125 @@ def scan_tex_hazards(rel_file: str, raw_text: str, uncommented: str, is_sty_or_c
     return hazards
 
 
-def extract_invariants_from_tree(root_dir: Path, extra_dirs: Optional[List[Path]] = None) -> Dict[str, Any]:
+def _detect_custom_cls_mandatory_macros(cls_path: Path) -> List[str]:
+    """Identify genuinely required custom frontmatter macros defined and checked/rendered by a local .cls."""
+    ctxt, _ = read_text_safe(cls_path)
+    req_macros: List[str] = []
+    # Extract \maketitle / \@maketitle body if present
+    maketitle_block = ""
+    for m_mk in re.finditer(r"\\(?:re)?newcommand\*?\s*\{\\(?:@?maketitle)\}", ctxt):
+        brace_open = ctxt.find("{", m_mk.end())
+        if brace_open != -1:
+            inner, _ = extract_brace_group(ctxt, brace_open)
+            if inner:
+                maketitle_block += "\n" + inner
+
+    for cand_macro in (
+        "keywords",
+        "affiliation",
+        "institute",
+        "corrauthor",
+        "runningtitle",
+        "funding",
+        "journalname",
+        "papertype",
+    ):
+        defined = bool(
+            re.search(r"\\(?:newcommand|def|DeclareRobustCommand)\*?\s*\{?\\" + cand_macro + r"(?![A-Za-z@])", ctxt)
+        )
+        if not defined:
+            continue
+        # Mandatory if .cls explicitly warns/errors on empty macro OR renders \@macro unconditionally inside maketitle
+        has_cls_check = bool(
+            re.search(
+                r"(?:\\@" + cand_macro + r"|\\" + cand_macro + r").{0,120}(?:ClassError|ClassWarning)",
+                ctxt,
+                re.DOTALL,
+            )
+        )
+        rendered_in_maketitle = bool(re.search(r"\\@" + cand_macro + r"(?![A-Za-z@])", maketitle_block))
+        if has_cls_check or rendered_in_maketitle:
+            req_macros.append(cand_macro)
+    return req_macros
+
+
+def _extract_json_material_numbers_and_sections(jdata: Any) -> Tuple[List[str], List[str], int]:
+    """Extract section titles, table-like numeric values, and equation count from structured material.json."""
+    sections: List[str] = []
+    nums: List[str] = []
+    eqs = 0
+
+    def _walk(obj: Any, parent_key: str = "") -> None:
+        nonlocal eqs
+        if isinstance(obj, dict):
+            for k, v in obj.items():
+                kl = str(k).lower()
+                if kl in {"heading", "section", "section_title"} and isinstance(v, str) and v.strip():
+                    sections.append(v.strip())
+                elif kl in {"equations", "formulas"} and isinstance(v, list):
+                    eqs += len(v)
+                elif kl in {"tables", "rows", "results", "metrics", "benchmarks", "data"}:
+                    _walk(v, parent_key="table_data")
+                else:
+                    _walk(v, parent_key=parent_key)
+        elif isinstance(obj, list):
+            for item in obj:
+                _walk(item, parent_key=parent_key)
+        elif isinstance(obj, (int, float)) and not isinstance(obj, bool):
+            if parent_key == "table_data":
+                s = str(obj)
+                if "." in s or len(s.lstrip("-")) >= 2:
+                    nums.append(s)
+        elif isinstance(obj, str):
+            if parent_key == "table_data":
+                for tok in extract_all_numeric_tokens(obj):
+                    if "." in tok or "e" in tok.lower() or len(tok.lstrip("-")) >= 2:
+                        nums.append(tok)
+
+    _walk(jdata)
+    return sections, nums, eqs
+
+
+def extract_invariants_from_tree(
+    root_dir: Path,
+    extra_dirs: Optional[List[Path]] = None,
+    task_mode: str = "fix_broken_latex",
+    is_baseline_snapshot: bool = False,
+) -> Dict[str, Any]:
     """Compute structural & factual invariants from a project/snapshot directory."""
-    tex_files = [p for p in sorted(root_dir.rglob("*.tex")) if p.is_file() and "case.json" != p.name]
+    tex_files = [p for p in sorted(root_dir.rglob("*.tex")) if p.is_file() and p.name != "case.json"]
     cls_files = [p for p in sorted(root_dir.rglob("*.cls")) if p.is_file()]
     bib_files = [p for p in sorted(root_dir.rglob("*.bib")) if p.is_file()]
-    md_files = [p for p in sorted(root_dir.rglob("*")) if p.is_file() and p.suffix.lower() in {".md", ".txt"} and p.name != "task.md"]
-    if extra_dirs:
-        for ed in extra_dirs:
-            if ed.exists():
-                md_files.extend([p for p in sorted(ed.rglob("*")) if p.is_file() and p.suffix.lower() in {".md", ".txt"} and p.name != "task.md"])
+
+    scan_roots = [root_dir] + ([d for d in (extra_dirs or []) if d.exists()])
+    md_files: List[Path] = []
+    json_material_files: List[Path] = []
+    csv_files: List[Path] = []
+    docx_files: List[Path] = []
+    pdf_files: List[Path] = []
+    seen_p: Set[Path] = set()
+
+    for sr in scan_roots:
+        if not sr.exists():
+            continue
+        for p in sorted(sr.rglob("*")):
+            if not p.is_file():
+                continue
+            rp = p.resolve()
+            if rp in seen_p:
+                continue
+            seen_p.add(rp)
+            suf = p.suffix.lower()
+            if suf in {".md", ".txt"} and p.name != "task.md":
+                md_files.append(p)
+            elif suf == ".json" and p.name != "case.json":
+                json_material_files.append(p)
+            elif suf in {".csv", ".tsv"}:
+                csv_files.append(p)
+            elif suf == ".docx":
+                docx_files.append(p)
+            elif suf == ".pdf":
+                pdf_files.append(p)
 
     docclasses: List[Dict[str, Any]] = []
     active_inputs: List[str] = []
@@ -682,10 +851,26 @@ def extract_invariants_from_tree(root_dir: Path, extra_dirs: Optional[List[Path]
     uncommented_table_nums: List[str] = []
     raw_numbers: Set[str] = set()
 
+    # Harvest raw allowed numbers from task.md and case.json too (if in snapshot)
+    for meta_name in ("task.md", "case.json"):
+        mp = root_dir / meta_name
+        if mp.exists():
+            m_txt, _ = read_text_safe(mp)
+            raw_numbers |= extract_all_numeric_tokens(m_txt)
+
+    has_external_drafts = bool(md_files or json_material_files or docx_files or csv_files)
+    # In migrate_to_template / author_from_materials baseline snapshots, sample/skeleton .tex files should supply
+    # target_documentclass, NOT overwrite factual baseline invariants from draft materials!
+    ignore_tex_body_for_baseline = bool(
+        is_baseline_snapshot
+        and task_mode in {"migrate_to_template", "author_from_materials"}
+        and has_external_drafts
+    )
+
     for tf in tex_files:
         raw, _ = read_text_safe(tf)
         raw_numbers |= extract_all_numeric_tokens(raw)
-        uncom = strip_latex_comments(raw, keep_lines=True, blank_verbatim=True)
+        uncom = mask_inline_verbatim(strip_latex_comments(raw, keep_lines=True, blank_verbatim=True))
         rel = rel_posix(tf, root_dir)
 
         for dc in extract_macro_calls(uncom, ["documentclass"], num_args=1):
@@ -693,14 +878,15 @@ def extract_invariants_from_tree(root_dir: Path, extra_dirs: Optional[List[Path]
             if cls_val != "subfiles":
                 docclasses.append({"file": rel, "class": cls_val, "options": dc["opt"] or ""})
 
+        if ignore_tex_body_for_baseline:
+            continue
+
         for inc in extract_macro_calls(uncom, ["input", "include", "subfile"], num_args=1):
             active_inputs.append(inc["args"][0].strip())
 
         for sec in extract_macro_calls(uncom, ["section", "subsection"], num_args=1):
             sections.append(re.sub(r"\s+", " ", sec["args"][0]).strip())
 
-        # Count outer (top-level) display-math blocks so repairing illegal nested align-inside-equation
-        # into aligned-inside-equation preserves the true display-math block count (1 -> 1, not 2 -> 1).
         math_depth = 0
         for mm in re.finditer(
             r"\\(begin|end)\s*\{\s*(equation\*?|align\*?|gather\*?|multline\*?|flalign\*?)\s*\}|\\(\[|\])",
@@ -713,9 +899,7 @@ def extract_invariants_from_tree(root_dir: Path, extra_dirs: Optional[List[Path]
             else:
                 math_depth = max(0, math_depth - 1)
 
-        float_count += len(
-            re.findall(r"\\begin\s*\{\s*(?:table\*?|figure\*?|longtable)\s*\}", uncom)
-        )
+        float_count += len(re.findall(r"\\begin\s*\{\s*(?:table\*?|figure\*?|longtable)\s*\}", uncom))
 
         for lbl in extract_macro_calls(uncom, ["label"], num_args=1):
             k = lbl["args"][0].strip()
@@ -735,7 +919,7 @@ def extract_invariants_from_tree(root_dir: Path, extra_dirs: Optional[List[Path]
 
         uncommented_table_nums.extend(extract_tabular_numbers(uncom))
 
-    # Also extract invariants from Markdown/text drafts when migrating/authoring
+    # Extract invariants & allowed numbers from Markdown/text/JSON/CSV/DOCX/PDF drafts
     md_sections: List[str] = []
     md_table_nums: List[str] = []
     md_eq_blocks = 0
@@ -749,22 +933,38 @@ def extract_invariants_from_tree(root_dir: Path, extra_dirs: Optional[List[Path]
                 md_sections.append(hm.group(1).strip())
         md_eq_blocks += len(re.findall(r"\$\$.*?\$\$", mtxt, re.DOTALL))
 
+    for jf in json_material_files:
+        jtxt, _ = read_text_safe(jf)
+        raw_numbers |= extract_all_numeric_tokens(jtxt)
+        try:
+            jobj = read_json(jf)
+            j_secs, j_nums, j_eqs = _extract_json_material_numbers_and_sections(jobj)
+            md_sections.extend(j_secs)
+            md_table_nums.extend(j_nums)
+            md_eq_blocks += j_eqs
+        except Exception:
+            pass
+
+    for cf in csv_files:
+        ctxt, _ = read_text_safe(cf)
+        raw_numbers |= extract_all_numeric_tokens(ctxt)
+
+    for df in docx_files:
+        dtxt = extract_docx_text(df)
+        if dtxt:
+            raw_numbers |= extract_all_numeric_tokens(dtxt)
+
+    for pf in pdf_files:
+        ptxt = extract_pdf_text_safe(pf)
+        if ptxt:
+            raw_numbers |= extract_all_numeric_tokens(ptxt)
+
     for bf in bib_files:
         btxt, _ = read_text_safe(bf)
         raw_numbers |= extract_all_numeric_tokens(btxt)
 
-    # Detect custom .cls mandatory macros if local .cls exists
     custom_cls_names = [c.stem for c in cls_files]
-    custom_cls_macros: Dict[str, List[str]] = {}
-    for cf in cls_files:
-        ctxt, _ = read_text_safe(cf)
-        req_macros: List[str] = []
-        for cand_macro in ("keywords", "affiliation", "institute", "corrauthor", "runningtitle", "funding", "journalname", "papertype"):
-            if re.search(r"\\(?:newcommand|def|DeclareRobustCommand)\*?\s*\{?\\" + cand_macro + r"(?![A-Za-z@])", ctxt):
-                # Check if .cls checks emptiness / prints error or renders it in \maketitle
-                if re.search(r"ClassError|ClassWarning|@maketitle|maketitle", ctxt):
-                    req_macros.append(cand_macro)
-        custom_cls_macros[cf.stem] = req_macros
+    custom_cls_macros: Dict[str, List[str]] = {cf.stem: _detect_custom_cls_mandatory_macros(cf) for cf in cls_files}
 
     target_class = None
     if docclasses:
@@ -772,11 +972,17 @@ def extract_invariants_from_tree(root_dir: Path, extra_dirs: Optional[List[Path]
     elif custom_cls_names:
         target_class = custom_cls_names[0]
 
-    effective_table_nums = sorted(set(uncommented_table_nums) | set(md_table_nums))
+    # When computing current project invariants (not baseline), focus on actual LaTeX output numbers
+    if is_baseline_snapshot:
+        effective_table_nums = sorted(set(uncommented_table_nums) | set(md_table_nums))
+    else:
+        effective_table_nums = sorted(set(uncommented_table_nums))
 
     return {
         "computed_at": utc_now_iso(),
         "source_root": root_dir.as_posix(),
+        "task_mode": task_mode,
+        "baseline_from_materials": ignore_tex_body_for_baseline,
         "target_documentclass": target_class,
         "documentclass_declarations": docclasses,
         "local_cls_files": custom_cls_names,
@@ -795,6 +1001,93 @@ def extract_invariants_from_tree(root_dir: Path, extra_dirs: Optional[List[Path]
     }
 
 
+def _check_font_hazards(
+    rel_file: str,
+    uncom: str,
+    docclass_info: Optional[Dict[str, Any]],
+    pkg_first_seen: Dict[str, Dict[str, Any]],
+    toolchain: Dict[str, Any],
+    project_dir: Path,
+    work_dir: Optional[Path] = None,
+) -> List[Dict[str, Any]]:
+    """Detect unavailable CJK/system fonts & platform-bound ctex fontsets on Linux containers."""
+    hazards: List[Dict[str, Any]] = []
+    if not toolchain.get("fonts", {}).get("available"):
+        return hazards
+
+    # 1. Explicit \setCJK*font / \set*font declarations
+    for fcall in extract_macro_calls(uncom, CJK_FONT_SETTERS + LATIN_FONT_SETTERS, num_args=1):
+        macro = fcall["macro"]
+        # \setCJKfamilyfont{\myfont}{SimSun} has 2 brace args; handle smoothly
+        if macro in {"setCJKfamilyfont", "newCJKfontfamily"}:
+            # Extract second brace group as font name
+            two_calls = extract_macro_calls(
+                uncom[fcall["offset"] : min(len(uncom), fcall["offset"] + 200)], [macro], num_args=2
+            )
+            if not two_calls:
+                continue
+            font_name = two_calls[0]["args"][1].strip()
+        else:
+            font_name = fcall["args"][0].strip()
+
+        if not font_name or font_name.startswith("\\"):
+            continue
+        installed = is_font_installed(font_name, toolchain, project_dir=project_dir, work_dir=work_dir)
+        if installed is False:
+            sub = recommend_cjk_substitute(font_name, toolchain) if "CJK" in macro else None
+            sub_hint = f" Substitute with installed host font '{sub}' (or run `autofix`)." if sub else " Choose an installed font from manifest.json['toolchain']['fonts']."
+            hazards.append(
+                {
+                    "code": "E04_ENGINE_OR_FONT_MISMATCH",
+                    "severity": "error",
+                    "file": rel_file,
+                    "line": fcall["line"],
+                    "snippet": f"\\{macro}{{{font_name}}}",
+                    "missing_font": font_name,
+                    "recommended_substitute": sub,
+                    "message": f"Requested font '{font_name}' in '\\{macro}' is NOT installed on this host.",
+                    "suggested_fix": f"Replace unavailable font '{font_name}'." + sub_hint,
+                }
+            )
+
+    # 2. Check ctex documentclass or package fontset=... option
+    fplan = toolchain.get("fonts", {}).get("cjk_font_plan", {})
+    rec_fs = fplan.get("recommended_ctex_fontset") or "fandol"
+    fontset_checks: List[Tuple[str, str, int, str]] = []
+    if docclass_info and docclass_info["file"] == rel_file and docclass_info["class"].lower().startswith("ctex"):
+        fontset_checks.append(("documentclass", docclass_info["class"], docclass_info["line"], docclass_info["options"]))
+    if "ctex" in pkg_first_seen and pkg_first_seen["ctex"]["file"] == rel_file:
+        ce = pkg_first_seen["ctex"]
+        fontset_checks.append(("usepackage", "ctex", ce["line"], ce["options"]))
+
+    for kind, name, lno, opts in fontset_checks:
+        m_fs = re.search(r"\bfontset\s*=\s*([A-Za-z0-9_]+)", opts)
+        if m_fs:
+            fs_val = m_fs.group(1).strip().lower()
+            req_fonts = CTEX_FONTSET_REQUIRED_FONTS.get(fs_val, [])
+            missing_fs = [rf for rf in req_fonts if is_font_installed(rf, toolchain, project_dir=project_dir, work_dir=work_dir) is False]
+            if missing_fs:
+                hazards.append(
+                    {
+                        "code": "E04_ENGINE_OR_FONT_MISMATCH",
+                        "severity": "error",
+                        "file": rel_file,
+                        "line": lno,
+                        "snippet": f"\\{kind}[{opts}]{{{name}}}",
+                        "missing_font": f"fontset={fs_val} ({', '.join(missing_fs)})",
+                        "recommended_substitute": f"fontset={rec_fs}",
+                        "message": (
+                            f"CTeX option 'fontset={fs_val}' requires unavailable font(s) {missing_fs} on this host."
+                        ),
+                        "suggested_fix": (
+                            f"Switch to 'fontset={rec_fs}' (verified installed on host) or 'fontset=none' with "
+                            f"\\setCJKmainfont{{{fplan.get('recommended_cjk_serif') or 'FandolSong'}}}, or run `autofix`."
+                        ),
+                    }
+                )
+    return hazards
+
+
 def inspect_project(
     work_dir: Path,
     input_dir: Optional[Path] = None,
@@ -807,6 +1100,10 @@ def inspect_project(
     materials_dir = work_dir / "materials"
 
     toolchain = get_or_probe_toolchain(work_dir, simulate_no_compiler=simulate_no_compiler)
+
+    manifest_path = work_dir / "manifest.json"
+    manifest_data = read_json(manifest_path) if manifest_path.exists() else {}
+    task_mode = manifest_data.get("task_mode", "fix_broken_latex")
 
     case_data: Dict[str, Any] = {}
     for cand_case in [
@@ -843,12 +1140,10 @@ def inspect_project(
     main_path: Optional[Path] = root_candidates[0][2] if root_candidates else None
     tex_base_dir = main_path.parent if main_path else project_dir
 
-    # Build DAG starting from main_tex (or scan all .tex if no main yet)
     dag_edges: List[Dict[str, Any]] = []
     active_tex_rels: List[str] = []
     hazards: List[Dict[str, Any]] = []
     commented_inputs: List[Dict[str, Any]] = []
-
     visited: Set[str] = set()
 
     def _walk(rel_f: str) -> None:
@@ -858,7 +1153,6 @@ def inspect_project(
         active_tex_rels.append(rel_f)
         fpath, raw, uncom = tex_cache[rel_f]
 
-        # Detect commented-out \input / \include lines
         for idx_z, rline in enumerate(raw.split("\n")):
             pct = find_unescaped_percent(rline)
             if pct != -1:
@@ -900,11 +1194,11 @@ def inspect_project(
         for r in sorted(tex_cache.keys()):
             _walk(r)
 
-    # Collect packages, classes, bibliographystyle, bibliographies, graphics, citations, labels, Frontmatter
-    used_packages: List[Dict[str, Any]] = []  # ordered by load sequence
+    used_packages: List[Dict[str, Any]] = []
     docclass_info: Optional[Dict[str, Any]] = None
     bib_styles: List[str] = []
     bib_resources: List[str] = []
+    graphics_search_dirs: List[str] = []
     uses_biblatex = False
     biblatex_backend = "biber"
     has_cjk_chars = False
@@ -919,9 +1213,9 @@ def inspect_project(
         "has_keywords": False,
     }
 
-    # Also inspect local .sty/.cls for \usepackage / \RequirePackage so option clashes across main.tex + myconf.sty are caught!
     def _collect_packages_from(rel_source: str, uncom_src: str, is_local_pkg: bool = False) -> None:
         nonlocal uses_biblatex, biblatex_backend
+        graphics_search_dirs.extend(extract_graphicspath_dirs(uncom_src))
         for call in extract_macro_calls(uncom_src, ["usepackage", "RequirePackage"], num_args=1):
             opts = (call["opt"] or "").strip()
             for pkg in [p.strip() for p in call["args"][0].split(",") if p.strip()]:
@@ -938,13 +1232,13 @@ def inspect_project(
                     uses_biblatex = True
                     if "backend=bibtex" in opts.replace(" ", ""):
                         biblatex_backend = "bibtex"
-                # Recursively inspect local .sty if loaded!
                 for local_s in all_sty:
                     if local_s.stem == pkg and rel_posix(local_s, project_dir) != rel_source:
                         s_raw, _ = read_text_safe(local_s)
                         s_uncom = strip_latex_comments(s_raw, keep_lines=True)
                         _collect_packages_from(rel_posix(local_s, project_dir), s_uncom, is_local_pkg=True)
 
+    # First pass over active_tex_rels to collect graphicspath, docclass, and packages before checking graphics
     for rel_f in active_tex_rels:
         fpath, raw, uncom = tex_cache[rel_f]
         if CJK_CHAR_RE.search(uncom):
@@ -962,6 +1256,19 @@ def inspect_project(
 
         _collect_packages_from(rel_f, uncom, is_local_pkg=False)
 
+    # Deduplicate graphicspath dirs
+    unique_gpaths = list(dict.fromkeys(graphics_search_dirs))
+
+    # Build graphic candidate base directories
+    graphic_bases: List[Path] = [tex_base_dir, project_dir]
+    for gp_rel in unique_gpaths:
+        for anchor in (tex_base_dir, project_dir):
+            cand_dir = (anchor / gp_rel).resolve()
+            if cand_dir.exists() and cand_dir.is_dir() and cand_dir not in graphic_bases:
+                graphic_bases.append(cand_dir)
+
+    for rel_f in active_tex_rels:
+        fpath, raw, uncom = tex_cache[rel_f]
         for bs in extract_macro_calls(uncom, ["bibliographystyle"], num_args=1):
             bib_styles.append(bs["args"][0].strip())
         for br in extract_macro_calls(uncom, ["bibliography", "addbibresource"], num_args=1):
@@ -982,11 +1289,11 @@ def inspect_project(
             for k in [x.strip() for x in ct["args"][0].split(",") if x.strip()]:
                 cited_occurrences.append((rel_f, ct["line"], k))
 
-        # Graphics check
+        # Graphics check honoring \graphicspath{{...}}
         for gr in extract_macro_calls(uncom, ["includegraphics"], num_args=1):
-            g_target = gr["args"][0].strip()
+            g_target = gr["args"][0].strip().strip('"').strip("'")
             found_g = False
-            for base_cand in (tex_base_dir, project_dir):
+            for base_cand in graphic_bases:
                 for ext in GRAPHIC_EXTENSIONS:
                     gp = base_cand / f"{g_target}{ext}"
                     if gp.exists() and gp.is_file():
@@ -1002,26 +1309,33 @@ def inspect_project(
                         "file": rel_f,
                         "line": gr["line"],
                         "snippet": f"\\includegraphics{{{g_target}}}",
-                        "message": f"Graphic file '{g_target}' not found in project directory.",
-                        "suggested_fix": f"Check path/extension of '{g_target}' or include graphic asset.",
+                        "message": f"Graphic file '{g_target}' not found in project directory or \\graphicspath ({unique_gpaths}).",
+                        "suggested_fix": f"Check path/extension of '{g_target}', add \\graphicspath, or supply the image asset.",
                     }
                 )
 
-        # Frontmatter presence
-        for tcall in extract_macro_calls(uncom, ["title"], num_args=1):
+        # Frontmatter presence (supports standard English, Chinese ctex/thesis, and custom titlepage)
+        for tcall in extract_macro_calls(uncom, ["title", "ctitle", "etitle", "thesistitle"], num_args=1):
             if tcall["args"][0].strip():
                 frontmatter_flags["has_title"] = True
-        for acall in extract_macro_calls(uncom, ["author"], num_args=1):
+        for acall in extract_macro_calls(uncom, ["author", "cauthor", "eauthor", "thesisauthor"], num_args=1):
             if acall["args"][0].strip():
                 frontmatter_flags["has_author"] = True
-        if re.search(r"\\begin\s*\{\s*abstract\s*\}", uncom) or extract_macro_calls(uncom, ["abstract"], num_args=1):
-            frontmatter_flags["has_abstract"] = True
-        if re.search(r"\\maketitle(?![A-Za-z@])", uncom):
+        if re.search(r"\\begin\s*\{\s*titlepage\s*\}", uncom):
+            frontmatter_flags["has_title"] = True
+            frontmatter_flags["has_author"] = True
             frontmatter_flags["has_maketitle"] = True
-        if re.search(r"\\begin\s*\{\s*keywords\s*\}", uncom) or extract_macro_calls(uncom, ["keywords", "IEEEkeywords"], num_args=1):
+        if re.search(r"\\begin\s*\{\s*(?:abstract|cabstract|eabstract)\s*\}", uncom) or extract_macro_calls(
+            uncom, ["abstract"], num_args=1
+        ):
+            frontmatter_flags["has_abstract"] = True
+        if re.search(r"\\(?:maketitle|makecover|maketitlepage)(?![A-Za-z@])", uncom):
+            frontmatter_flags["has_maketitle"] = True
+        if re.search(r"\\begin\s*\{\s*(?:keywords|IEEEkeywords)\s*\}", uncom) or extract_macro_calls(
+            uncom, ["keywords", "IEEEkeywords", "ckeywords"], num_args=1
+        ):
             frontmatter_flags["has_keywords"] = True
 
-        # Per-file static AST checks
         hazards.extend(scan_tex_hazards(rel_f, raw, uncom, is_sty_or_cls=False))
 
     # Package load-order & option clash checks across full ordered load sequence
@@ -1035,7 +1349,6 @@ def inspect_project(
             pkg_first_seen[pname] = {**p_entry, "opt_set": popts}
         else:
             prev = pkg_first_seen[pname]
-            # In LaTeX, loading a package a second time with options not present in the first load triggers Option clash!
             if popts and not popts.issubset(prev["opt_set"]):
                 hazards.append(
                     {
@@ -1050,7 +1363,7 @@ def inspect_project(
                         ),
                         "suggested_fix": (
                             f"Pass merged options via '\\PassOptionsToPackage{{{p_entry['options']}}}{{{pname}}}' before the first load, "
-                            f"or consolidate into a single '\\usepackage' declaration."
+                            f"or consolidate into a single '\\usepackage' declaration (or run `autofix`)."
                         ),
                     }
                 )
@@ -1068,7 +1381,7 @@ def inspect_project(
                     "line": c_ent["line"],
                     "snippet": f"cleveref ({c_ent['file']}:{c_ent['line']}) loaded before hyperref ({h_ent['file']}:{h_ent['line']})",
                     "message": "'cleveref' is loaded BEFORE 'hyperref', breaking automatic cross-reference hyperlinks and names.",
-                    "suggested_fix": "Load 'hyperref' BEFORE 'cleveref' (order: amsmath -> hyperref -> cleveref).",
+                    "suggested_fix": "Load 'hyperref' BEFORE 'cleveref' (order: amsmath -> hyperref -> cleveref), or run `autofix`.",
                 }
             )
 
@@ -1087,7 +1400,12 @@ def inspect_project(
             }
         )
 
-    # Check .cls / .sty / .bst availability locally + batched kpsewhich
+    # Check Linux CJK & system font availability across active .tex files
+    for rel_f in active_tex_rels:
+        _, _, uncom = tex_cache[rel_f]
+        hazards.extend(_check_font_hazards(rel_f, uncom, docclass_info, pkg_first_seen, toolchain, project_dir, work_dir=work_dir))
+
+    # Check .cls / .sty / .bst availability locally (anywhere in project tree!) + batched kpsewhich
     local_resource_names = {p.name for p in (all_cls + all_sty + all_bst)}
     query_files: List[str] = []
     if docclass_info:
@@ -1138,10 +1456,13 @@ def inspect_project(
                 }
             )
 
-    # Parse .bib files and check cited keys
+    # Parse .bib files (including nested bib/ subdirectories!) and check cited keys
     bib_keys: Set[str] = set()
     resolved_bib_files: List[str] = []
     referenced_bib_paths: Set[Path] = set()
+    bib_by_name = {b.name: b.resolve() for b in all_bib}
+    bib_by_stem = {b.stem: b.resolve() for b in all_bib}
+
     for bres in bib_resources:
         b_cand_names = [bres] if bres.endswith(".bib") else [f"{bres}.bib", bres]
         found_bib = None
@@ -1153,6 +1474,9 @@ def inspect_project(
                     break
             if found_bib:
                 break
+        if found_bib is None:
+            # Also resolve via BIBINPUTS recursive match (e.g. bib/refs.bib referenced as \bibliography{refs})
+            found_bib = bib_by_name.get(Path(bres).name) or bib_by_stem.get(Path(bres).stem)
         if found_bib:
             referenced_bib_paths.add(found_bib)
             resolved_bib_files.append(rel_posix(found_bib, project_dir))
@@ -1165,7 +1489,7 @@ def inspect_project(
                     "line": 1,
                     "snippet": f"\\bibliography{{{bres}}}",
                     "message": f"Bibliography file '{bres}' referenced in TeX was not found.",
-                    "suggested_fix": f"Ensure '{bres}.bib' exists or update '\\bibliography{{...}}'.",
+                    "suggested_fix": f"Ensure '{bres}.bib' exists or update '\\bibliography{{...}}' / '\\addbibresource{{...}}'.",
                 }
             )
     for bf in set(all_bib) | referenced_bib_paths:
@@ -1177,9 +1501,12 @@ def inspect_project(
     known_cite_targets = bib_keys | defined_bibitems
     if (bib_resources or all_bib or defined_bibitems) and cited_occurrences:
         seen_missing_cite: Set[Tuple[str, str]] = set()
+        sorted_targets = sorted(known_cite_targets)
         for c_file, c_line, c_key in cited_occurrences:
             if c_key != "*" and c_key not in known_cite_targets and (c_file, c_key) not in seen_missing_cite:
                 seen_missing_cite.add((c_file, c_key))
+                close = difflib.get_close_matches(c_key, sorted_targets, n=3, cutoff=0.6)
+                hint = f" Closest .bib key match: {close}." if close else f" Available keys: {sorted_targets[:10]}."
                 hazards.append(
                     {
                         "code": "E12_UNRESOLVED_CITATION_OR_REF",
@@ -1188,13 +1515,13 @@ def inspect_project(
                         "line": c_line,
                         "snippet": f"\\cite{{{c_key}}}",
                         "message": f"Citation key '{c_key}' is not defined in any .bib file or \\bibitem.",
-                        "suggested_fix": f"Check for typos between '\\cite{{{c_key}}}' and .bib entry keys (available keys: {sorted(known_cite_targets)[:10]}).",
+                        "suggested_fix": f"Fix key typo between '\\cite{{{c_key}}}' and .bib entry.{hint}",
                     }
                 )
 
     # Engine & bib tool recommendation
     pkg_names_set = set(pkg_first_seen.keys())
-    cls_name_lower = (docclass_info["class"].lower() if docclass_info else "")
+    cls_name_lower = docclass_info["class"].lower() if docclass_info else ""
     recommended_engine = str(case_data.get("engine") or "").strip().lower()
     if recommended_engine not in {"pdflatex", "xelatex", "lualatex"}:
         if any(k in pkg_names_set for k in ("luacode", "luatexja", "luamplib")):
@@ -1208,6 +1535,22 @@ def inspect_project(
         else:
             recommended_engine = "pdflatex"
 
+    # Warn if [T1]{fontenc} is loaded under xelatex/lualatex with fontspec/ctex/xeCJK
+    if recommended_engine in {"xelatex", "lualatex"} and "fontenc" in pkg_first_seen:
+        fe = pkg_first_seen["fontenc"]
+        if any(k in pkg_names_set for k in ("ctex", "xeCJK", "fontspec")) or cls_name_lower.startswith("ctex"):
+            hazards.append(
+                {
+                    "code": "E04_ENGINE_OR_FONT_MISMATCH",
+                    "severity": "warning",
+                    "file": fe["file"],
+                    "line": fe["line"],
+                    "snippet": f"\\usepackage[{fe['options']}]{{fontenc}}",
+                    "message": "'fontenc' (legacy 8-bit encoding) is loaded alongside Unicode/CJK packages under XeLaTeX/LuaLaTeX.",
+                    "suggested_fix": "Remove '\\usepackage[T1]{fontenc}' when compiling with xelatex/lualatex + fontspec/ctex.",
+                }
+            )
+
     if uses_biblatex:
         recommended_bib_tool = biblatex_backend
     elif bib_resources and not defined_bibitems:
@@ -1215,19 +1558,28 @@ def inspect_project(
     else:
         recommended_bib_tool = "none"
 
-    # Baseline invariants (always anchored to immutable original_snapshot when available!)
     baseline_path = work_dir / "baseline_invariants.json"
     if not baseline_path.exists() or refresh_baseline:
         inv_source = snapshot_dir if snapshot_dir.exists() else project_dir
-        baseline_invariants = extract_invariants_from_tree(inv_source, extra_dirs=[materials_dir])
+        baseline_invariants = extract_invariants_from_tree(
+            inv_source,
+            extra_dirs=[materials_dir],
+            task_mode=task_mode,
+            is_baseline_snapshot=True,
+        )
         write_json(baseline_path, baseline_invariants)
     else:
         baseline_invariants = read_json(baseline_path)
 
-    current_invariants = extract_invariants_from_tree(project_dir, extra_dirs=[materials_dir])
+    current_invariants = extract_invariants_from_tree(
+        project_dir,
+        extra_dirs=[materials_dir],
+        task_mode=task_mode,
+        is_baseline_snapshot=False,
+    )
 
     inspection = {
-        "schema_version": "1.0",
+        "schema_version": "2.0",
         "inspected_at": utc_now_iso(),
         "main_tex": main_rel,
         "tex_workdir": rel_posix(tex_base_dir, project_dir) if tex_base_dir != project_dir else ".",
@@ -1237,6 +1589,8 @@ def inspect_project(
         "documentclass": docclass_info,
         "local_classes": [rel_posix(p, project_dir) for p in all_cls],
         "local_styles": [rel_posix(p, project_dir) for p in all_sty],
+        "local_bsts": [rel_posix(p, project_dir) for p in all_bst],
+        "graphics_paths": unique_gpaths,
         "bib_files": [rel_posix(p, project_dir) for p in all_bib],
         "resolved_bib_files": resolved_bib_files,
         "bib_key_count": len(bib_keys),
@@ -1250,8 +1604,11 @@ def inspect_project(
         "defined_labels": {k: {"file": v[0], "line": v[1]} for k, v in sorted(defined_labels.items())},
         "static_hazards": hazards,
         "static_hazard_count": len(hazards),
+        "cjk_font_plan": toolchain.get("fonts", {}).get("cjk_font_plan", {}),
         "current_invariants": current_invariants,
         "baseline_summary": {
+            "task_mode": baseline_invariants.get("task_mode", task_mode),
+            "baseline_from_materials": baseline_invariants.get("baseline_from_materials", False),
             "target_documentclass": baseline_invariants.get("target_documentclass"),
             "section_count": baseline_invariants.get("section_count"),
             "equation_count": baseline_invariants.get("equation_count"),
@@ -1265,7 +1622,7 @@ def inspect_project(
 
 
 def main(argv: Optional[List[str]] = None) -> int:
-    parser = argparse.ArgumentParser(description="Inspect LaTeX project DAG, dependencies, engine needs, and static hazards.")
+    parser = argparse.ArgumentParser(description="Inspect LaTeX project DAG, dependencies, CJK fonts, and static hazards.")
     parser.add_argument("--work-dir", type=Path, default=DEFAULT_WORK_DIR)
     parser.add_argument("--input-dir", type=Path, default=DEFAULT_INPUT_DIR)
     parser.add_argument("--main", type=str, default=None, help="Explicit relative path to main .tex entrypoint")

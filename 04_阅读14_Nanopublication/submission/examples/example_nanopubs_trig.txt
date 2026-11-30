@@ -1,8 +1,10 @@
 # [ILLUSTRATIVE SYNTHETIC EXAMPLE ONLY — NOT A FORMAL CASE OUTPUT]
-# Nanopublication RDF TriG Export | case_id=synthetic_example_nanopub_01 | count=20
+# Nanopublication W3C RDF TriG 1.1 Export | case_id=synthetic_example_nanopub_01 | count=20
 @prefix np: <http://www.nanopub.org/nschema#> .
+@prefix npx: <http://purl.org/nanopub/x/> .
 @prefix prov: <http://www.w3.org/ns/prov#> .
 @prefix pav: <http://purl.org/pav/> .
+@prefix cito: <http://purl.org/spar/cito/> .
 @prefix dcterms: <http://purl.org/dc/terms/> .
 @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
 @prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
@@ -28,6 +30,7 @@
     sci:hasObject <urn:nanopub:sha256:7fe066bd1f19d3c4#object> ;
     sci:polarity "positive" ;
     sci:conditionsAndScope "Inverted p-i-n FAPbI3 solar cells under AM 1.5G illumination (n = 36 cells per group)" ;
+    rdfs:comment "Scope: Inverted p-i-n FAPbI3 solar cells under AM 1.5G illumination (n = 36 cells per group) | Falsifiability: Falsified if controlled F-PEAI spin-coating on inverted FAPbI3 cells yields median PCE <= 21.8% or p >= 0.05." ;
     sci:falsifiabilityNote "Falsified if controlled F-PEAI spin-coating on inverted FAPbI3 cells yields median PCE <= 21.8% or p >= 0.05." ;
     sci:hasQuantitativeValue <urn:nanopub:sha256:7fe066bd1f19d3c4#qv1> .
   <urn:nanopub:sha256:7fe066bd1f19d3c4#qv1> a sci:QuantitativeValue ;
@@ -39,8 +42,12 @@
 }
 
 <urn:nanopub:sha256:7fe066bd1f19d3c4#provenance> {
-  <urn:nanopub:sha256:7fe066bd1f19d3c4#assertion> prov:wasDerivedFrom <urn:nanopub:sha256:7fe066bd1f19d3c4#evidence> ;
-    prov:hadPrimarySource <urn:nanopub:sha256:7fe066bd1f19d3c4#source> .
+  <urn:nanopub:sha256:7fe066bd1f19d3c4#assertion>
+    prov:wasDerivedFrom <urn:nanopub:sha256:7fe066bd1f19d3c4#evidence> ;
+    prov:hadPrimarySource <urn:nanopub:sha256:7fe066bd1f19d3c4#source> ;
+    cito:citesAsEvidence <urn:nanopub:sha256:7fe066bd1f19d3c4#source> ;
+    prov:wasDerivedFrom <https://doi.org/10.5555/synth.perovskite.2025.0042> ;
+    cito:citesAsEvidence <https://doi.org/10.5555/synth.perovskite.2025.0042> .
   <urn:nanopub:sha256:7fe066bd1f19d3c4#evidence> a sci:EvidenceBinding ;
     sci:docId "doc01" ;
     sci:sectionId "sec_05_3_results" ;
@@ -58,21 +65,29 @@
     dcterms:identifier "doi:10.5555/synth.perovskite.2025.0042" ;
     pav:version "v1.0-synthetic" ;
     sci:sourceLocator "example_source.md" ;
-    dcterms:license "CC-BY-4.0" ;
+    dcterms:license <https://creativecommons.org/licenses/by/4.0/> ;
     sci:venue "Journal of Synthetic Energy Materials (Illustrative)" ;
     dcterms:issued "2025"^^xsd:gYear ;
+    pav:authoredBy "Lin Mei" ;
     dcterms:creator "Lin Mei" ;
+    pav:authoredBy "Carlos Alvarez" ;
     dcterms:creator "Carlos Alvarez" ;
+    pav:authoredBy "Hana Sato" ;
     dcterms:creator "Hana Sato" .
 }
 
 <urn:nanopub:sha256:7fe066bd1f19d3c4#pubinfo> {
   <urn:nanopub:sha256:7fe066bd1f19d3c4>
-    pav:createdOn "2026-11-26T13:09:10Z"^^xsd:dateTime ;
-    pav:createdBy "nanopublication-builder-skill/1.0.0" ;
-    sci:generatorVersion "1.0.0" ;
-    dcterms:license "CC-BY-4.0" ;
+    dcterms:created "2026-11-30T02:33:58Z"^^xsd:dateTime ;
+    pav:createdOn "2026-11-30T02:33:58Z"^^xsd:dateTime ;
+    pav:createdBy "nanopublication-builder-skill/2.0.0" ;
+    pav:authoredBy "nanopublication-builder-skill/2.0.0" ;
+    dcterms:license <https://creativecommons.org/licenses/by/4.0/> ;
+    npx:introduces <urn:nanopub:sha256:7fe066bd1f19d3c4#statement> ;
+    npx:hasNanopubType sci:AtomicAssertion ;
+    sci:generatorVersion "2.0.0" ;
     sci:contentSha256 "7fe066bd1f19d3c4e2647b711439b2d32969885b6412085cf1482a15d4bb3ac2" ;
+    rdfs:comment "Deterministic content-addressed scientific Nanopublication." ;
     sci:mergedFrom "ABSTRACT_PCE_DUPLICATE" ;
     sci:tag "quantitative_result" ;
     sci:tag "compound_split_part_1" ;
@@ -99,6 +114,7 @@
     sci:hasObject <urn:nanopub:sha256:5afcc0fc8cfd4f00#object> ;
     sci:polarity "positive" ;
     sci:conditionsAndScope "Inverted p-i-n FAPbI3 solar cells under AM 1.5G benchmarking (n = 36 cells per group)" ;
+    rdfs:comment "Scope: Inverted p-i-n FAPbI3 solar cells under AM 1.5G benchmarking (n = 36 cells per group) | Falsifiability: Falsified if F-PEAI-treated inverted FAPbI3 cells fail to show reduced dark saturation current density." ;
     sci:falsifiabilityNote "Falsified if F-PEAI-treated inverted FAPbI3 cells fail to show reduced dark saturation current density." ;
     sci:hasQuantitativeValue <urn:nanopub:sha256:5afcc0fc8cfd4f00#qv1> .
   <urn:nanopub:sha256:5afcc0fc8cfd4f00#qv1> a sci:QuantitativeValue ;
@@ -108,8 +124,12 @@
 }
 
 <urn:nanopub:sha256:5afcc0fc8cfd4f00#provenance> {
-  <urn:nanopub:sha256:5afcc0fc8cfd4f00#assertion> prov:wasDerivedFrom <urn:nanopub:sha256:5afcc0fc8cfd4f00#evidence> ;
-    prov:hadPrimarySource <urn:nanopub:sha256:5afcc0fc8cfd4f00#source> .
+  <urn:nanopub:sha256:5afcc0fc8cfd4f00#assertion>
+    prov:wasDerivedFrom <urn:nanopub:sha256:5afcc0fc8cfd4f00#evidence> ;
+    prov:hadPrimarySource <urn:nanopub:sha256:5afcc0fc8cfd4f00#source> ;
+    cito:citesAsEvidence <urn:nanopub:sha256:5afcc0fc8cfd4f00#source> ;
+    prov:wasDerivedFrom <https://doi.org/10.5555/synth.perovskite.2025.0042> ;
+    cito:citesAsEvidence <https://doi.org/10.5555/synth.perovskite.2025.0042> .
   <urn:nanopub:sha256:5afcc0fc8cfd4f00#evidence> a sci:EvidenceBinding ;
     sci:docId "doc01" ;
     sci:sectionId "sec_05_3_results" ;
@@ -127,21 +147,29 @@
     dcterms:identifier "doi:10.5555/synth.perovskite.2025.0042" ;
     pav:version "v1.0-synthetic" ;
     sci:sourceLocator "example_source.md" ;
-    dcterms:license "CC-BY-4.0" ;
+    dcterms:license <https://creativecommons.org/licenses/by/4.0/> ;
     sci:venue "Journal of Synthetic Energy Materials (Illustrative)" ;
     dcterms:issued "2025"^^xsd:gYear ;
+    pav:authoredBy "Lin Mei" ;
     dcterms:creator "Lin Mei" ;
+    pav:authoredBy "Carlos Alvarez" ;
     dcterms:creator "Carlos Alvarez" ;
+    pav:authoredBy "Hana Sato" ;
     dcterms:creator "Hana Sato" .
 }
 
 <urn:nanopub:sha256:5afcc0fc8cfd4f00#pubinfo> {
   <urn:nanopub:sha256:5afcc0fc8cfd4f00>
-    pav:createdOn "2026-11-26T13:09:10Z"^^xsd:dateTime ;
-    pav:createdBy "nanopublication-builder-skill/1.0.0" ;
-    sci:generatorVersion "1.0.0" ;
-    dcterms:license "CC-BY-4.0" ;
+    dcterms:created "2026-11-30T02:33:58Z"^^xsd:dateTime ;
+    pav:createdOn "2026-11-30T02:33:58Z"^^xsd:dateTime ;
+    pav:createdBy "nanopublication-builder-skill/2.0.0" ;
+    pav:authoredBy "nanopublication-builder-skill/2.0.0" ;
+    dcterms:license <https://creativecommons.org/licenses/by/4.0/> ;
+    npx:introduces <urn:nanopub:sha256:5afcc0fc8cfd4f00#statement> ;
+    npx:hasNanopubType sci:AtomicAssertion ;
+    sci:generatorVersion "2.0.0" ;
     sci:contentSha256 "5afcc0fc8cfd4f00b467e1b2b21547c902ec954debd76ac0a0603e283521fafb" ;
+    rdfs:comment "Deterministic content-addressed scientific Nanopublication." ;
     sci:tag "quantitative_result" ;
     sci:tag "compound_split_part_2" .
 }
@@ -166,6 +194,7 @@
     sci:hasObject <urn:nanopub:sha256:71673d2673118ccf#object> ;
     sci:polarity "positive" ;
     sci:conditionsAndScope "Unencapsulated FAPbI3 devices under damp-heat stress (85 C, 85% relative humidity)" ;
+    rdfs:comment "Scope: Unencapsulated FAPbI3 devices under damp-heat stress (85 C, 85% relative humidity) | Falsifiability: Falsified if unencapsulated F-PEAI-treated devices degrade to 80% initial efficiency in <= 310 h at 85 C / 85% RH." ;
     sci:falsifiabilityNote "Falsified if unencapsulated F-PEAI-treated devices degrade to 80% initial efficiency in <= 310 h at 85 C / 85% RH." ;
     sci:hasQuantitativeValue <urn:nanopub:sha256:71673d2673118ccf#qv1> .
   <urn:nanopub:sha256:71673d2673118ccf#qv1> a sci:QuantitativeValue ;
@@ -177,8 +206,12 @@
 }
 
 <urn:nanopub:sha256:71673d2673118ccf#provenance> {
-  <urn:nanopub:sha256:71673d2673118ccf#assertion> prov:wasDerivedFrom <urn:nanopub:sha256:71673d2673118ccf#evidence> ;
-    prov:hadPrimarySource <urn:nanopub:sha256:71673d2673118ccf#source> .
+  <urn:nanopub:sha256:71673d2673118ccf#assertion>
+    prov:wasDerivedFrom <urn:nanopub:sha256:71673d2673118ccf#evidence> ;
+    prov:hadPrimarySource <urn:nanopub:sha256:71673d2673118ccf#source> ;
+    cito:citesAsEvidence <urn:nanopub:sha256:71673d2673118ccf#source> ;
+    prov:wasDerivedFrom <https://doi.org/10.5555/synth.perovskite.2025.0042> ;
+    cito:citesAsEvidence <https://doi.org/10.5555/synth.perovskite.2025.0042> .
   <urn:nanopub:sha256:71673d2673118ccf#evidence> a sci:EvidenceBinding ;
     sci:docId "doc01" ;
     sci:sectionId "sec_05_3_results" ;
@@ -195,21 +228,29 @@
     dcterms:identifier "doi:10.5555/synth.perovskite.2025.0042" ;
     pav:version "v1.0-synthetic" ;
     sci:sourceLocator "example_source.md" ;
-    dcterms:license "CC-BY-4.0" ;
+    dcterms:license <https://creativecommons.org/licenses/by/4.0/> ;
     sci:venue "Journal of Synthetic Energy Materials (Illustrative)" ;
     dcterms:issued "2025"^^xsd:gYear ;
+    pav:authoredBy "Lin Mei" ;
     dcterms:creator "Lin Mei" ;
+    pav:authoredBy "Carlos Alvarez" ;
     dcterms:creator "Carlos Alvarez" ;
+    pav:authoredBy "Hana Sato" ;
     dcterms:creator "Hana Sato" .
 }
 
 <urn:nanopub:sha256:71673d2673118ccf#pubinfo> {
   <urn:nanopub:sha256:71673d2673118ccf>
-    pav:createdOn "2026-11-26T13:09:10Z"^^xsd:dateTime ;
-    pav:createdBy "nanopublication-builder-skill/1.0.0" ;
-    sci:generatorVersion "1.0.0" ;
-    dcterms:license "CC-BY-4.0" ;
+    dcterms:created "2026-11-30T02:33:58Z"^^xsd:dateTime ;
+    pav:createdOn "2026-11-30T02:33:58Z"^^xsd:dateTime ;
+    pav:createdBy "nanopublication-builder-skill/2.0.0" ;
+    pav:authoredBy "nanopublication-builder-skill/2.0.0" ;
+    dcterms:license <https://creativecommons.org/licenses/by/4.0/> ;
+    npx:introduces <urn:nanopub:sha256:71673d2673118ccf#statement> ;
+    npx:hasNanopubType sci:AtomicAssertion ;
+    sci:generatorVersion "2.0.0" ;
     sci:contentSha256 "71673d2673118ccf7074f3119ad46a85e22d599683c8fe79fbbd72b7f0f95957" ;
+    rdfs:comment "Deterministic content-addressed scientific Nanopublication." ;
     sci:mergedFrom "ABSTRACT_T80_DUPLICATE" ;
     sci:tag "stability" ;
     sci:tag "deduplicated_from_abstract" .
@@ -235,6 +276,7 @@
     sci:hasObject <urn:nanopub:sha256:5a35e6b01de38f6d#object> ;
     sci:polarity "null_no_effect" ;
     sci:conditionsAndScope "105 C dry thermal aging compared with untreated controls (n = 18 films)" ;
+    rdfs:comment "Scope: 105 C dry thermal aging compared with untreated controls (n = 18 films) | Falsifiability: Falsified if F-PEAI significantly slows or accelerates phase transition at 105 C dry aging (p < 0.05)." ;
     sci:falsifiabilityNote "Falsified if F-PEAI significantly slows or accelerates phase transition at 105 C dry aging (p < 0.05)." ;
     sci:hasQuantitativeValue <urn:nanopub:sha256:5a35e6b01de38f6d#qv1> .
   <urn:nanopub:sha256:5a35e6b01de38f6d#qv1> a sci:QuantitativeValue ;
@@ -245,8 +287,12 @@
 }
 
 <urn:nanopub:sha256:5a35e6b01de38f6d#provenance> {
-  <urn:nanopub:sha256:5a35e6b01de38f6d#assertion> prov:wasDerivedFrom <urn:nanopub:sha256:5a35e6b01de38f6d#evidence> ;
-    prov:hadPrimarySource <urn:nanopub:sha256:5a35e6b01de38f6d#source> .
+  <urn:nanopub:sha256:5a35e6b01de38f6d#assertion>
+    prov:wasDerivedFrom <urn:nanopub:sha256:5a35e6b01de38f6d#evidence> ;
+    prov:hadPrimarySource <urn:nanopub:sha256:5a35e6b01de38f6d#source> ;
+    cito:citesAsEvidence <urn:nanopub:sha256:5a35e6b01de38f6d#source> ;
+    prov:wasDerivedFrom <https://doi.org/10.5555/synth.perovskite.2025.0042> ;
+    cito:citesAsEvidence <https://doi.org/10.5555/synth.perovskite.2025.0042> .
   <urn:nanopub:sha256:5a35e6b01de38f6d#evidence> a sci:EvidenceBinding ;
     sci:docId "doc01" ;
     sci:sectionId "sec_05_3_results" ;
@@ -263,21 +309,29 @@
     dcterms:identifier "doi:10.5555/synth.perovskite.2025.0042" ;
     pav:version "v1.0-synthetic" ;
     sci:sourceLocator "example_source.md" ;
-    dcterms:license "CC-BY-4.0" ;
+    dcterms:license <https://creativecommons.org/licenses/by/4.0/> ;
     sci:venue "Journal of Synthetic Energy Materials (Illustrative)" ;
     dcterms:issued "2025"^^xsd:gYear ;
+    pav:authoredBy "Lin Mei" ;
     dcterms:creator "Lin Mei" ;
+    pav:authoredBy "Carlos Alvarez" ;
     dcterms:creator "Carlos Alvarez" ;
+    pav:authoredBy "Hana Sato" ;
     dcterms:creator "Hana Sato" .
 }
 
 <urn:nanopub:sha256:5a35e6b01de38f6d#pubinfo> {
   <urn:nanopub:sha256:5a35e6b01de38f6d>
-    pav:createdOn "2026-11-26T13:09:10Z"^^xsd:dateTime ;
-    pav:createdBy "nanopublication-builder-skill/1.0.0" ;
-    sci:generatorVersion "1.0.0" ;
-    dcterms:license "CC-BY-4.0" ;
+    dcterms:created "2026-11-30T02:33:58Z"^^xsd:dateTime ;
+    pav:createdOn "2026-11-30T02:33:58Z"^^xsd:dateTime ;
+    pav:createdBy "nanopublication-builder-skill/2.0.0" ;
+    pav:authoredBy "nanopublication-builder-skill/2.0.0" ;
+    dcterms:license <https://creativecommons.org/licenses/by/4.0/> ;
+    npx:introduces <urn:nanopub:sha256:5a35e6b01de38f6d#statement> ;
+    npx:hasNanopubType sci:AtomicAssertion ;
+    sci:generatorVersion "2.0.0" ;
     sci:contentSha256 "5a35e6b01de38f6de34b31c6bfcc3a01812d764a3e4895a2f7681aeb78810c0f" ;
+    rdfs:comment "Deterministic content-addressed scientific Nanopublication." ;
     sci:tag "null_result" ;
     sci:tag "boundary_condition" .
 }
@@ -302,6 +356,7 @@
     sci:hasObject <urn:nanopub:sha256:b33e6802880e3f3b#object> ;
     sci:polarity "positive" ;
     sci:conditionsAndScope "Time-resolved photoluminescence measurements on FAPbI3 films" ;
+    rdfs:comment "Scope: Time-resolved photoluminescence measurements on FAPbI3 films" ;
     sci:hasQuantitativeValue <urn:nanopub:sha256:b33e6802880e3f3b#qv1> .
   <urn:nanopub:sha256:b33e6802880e3f3b#qv1> a sci:QuantitativeValue ;
     sci:metric "non-radiative surface recombination velocity" ;
@@ -312,8 +367,12 @@
 }
 
 <urn:nanopub:sha256:b33e6802880e3f3b#provenance> {
-  <urn:nanopub:sha256:b33e6802880e3f3b#assertion> prov:wasDerivedFrom <urn:nanopub:sha256:b33e6802880e3f3b#evidence> ;
-    prov:hadPrimarySource <urn:nanopub:sha256:b33e6802880e3f3b#source> .
+  <urn:nanopub:sha256:b33e6802880e3f3b#assertion>
+    prov:wasDerivedFrom <urn:nanopub:sha256:b33e6802880e3f3b#evidence> ;
+    prov:hadPrimarySource <urn:nanopub:sha256:b33e6802880e3f3b#source> ;
+    cito:citesAsEvidence <urn:nanopub:sha256:b33e6802880e3f3b#source> ;
+    prov:wasDerivedFrom <https://doi.org/10.5555/synth.perovskite.2025.0042> ;
+    cito:citesAsEvidence <https://doi.org/10.5555/synth.perovskite.2025.0042> .
   <urn:nanopub:sha256:b33e6802880e3f3b#evidence> a sci:EvidenceBinding ;
     sci:docId "doc01" ;
     sci:sectionId "sec_05_3_results" ;
@@ -330,21 +389,29 @@
     dcterms:identifier "doi:10.5555/synth.perovskite.2025.0042" ;
     pav:version "v1.0-synthetic" ;
     sci:sourceLocator "example_source.md" ;
-    dcterms:license "CC-BY-4.0" ;
+    dcterms:license <https://creativecommons.org/licenses/by/4.0/> ;
     sci:venue "Journal of Synthetic Energy Materials (Illustrative)" ;
     dcterms:issued "2025"^^xsd:gYear ;
+    pav:authoredBy "Lin Mei" ;
     dcterms:creator "Lin Mei" ;
+    pav:authoredBy "Carlos Alvarez" ;
     dcterms:creator "Carlos Alvarez" ;
+    pav:authoredBy "Hana Sato" ;
     dcterms:creator "Hana Sato" .
 }
 
 <urn:nanopub:sha256:b33e6802880e3f3b#pubinfo> {
   <urn:nanopub:sha256:b33e6802880e3f3b>
-    pav:createdOn "2026-11-26T13:09:10Z"^^xsd:dateTime ;
-    pav:createdBy "nanopublication-builder-skill/1.0.0" ;
-    sci:generatorVersion "1.0.0" ;
-    dcterms:license "CC-BY-4.0" ;
+    dcterms:created "2026-11-30T02:33:58Z"^^xsd:dateTime ;
+    pav:createdOn "2026-11-30T02:33:58Z"^^xsd:dateTime ;
+    pav:createdBy "nanopublication-builder-skill/2.0.0" ;
+    pav:authoredBy "nanopublication-builder-skill/2.0.0" ;
+    dcterms:license <https://creativecommons.org/licenses/by/4.0/> ;
+    npx:introduces <urn:nanopub:sha256:b33e6802880e3f3b#statement> ;
+    npx:hasNanopubType sci:AtomicAssertion ;
+    sci:generatorVersion "2.0.0" ;
     sci:contentSha256 "b33e6802880e3f3bb4c25006731666c9fd62a86e50fbbde521a4d5d6e423e125" ;
+    rdfs:comment "Deterministic content-addressed scientific Nanopublication." ;
     sci:tag "spectroscopy" ;
     sci:tag "quantitative_result" .
 }
@@ -369,6 +436,7 @@
     sci:hasObject <urn:nanopub:sha256:c56efe93db3c5b5f#object> ;
     sci:polarity "positive" ;
     sci:conditionsAndScope "X-ray photoelectron spectroscopy of F-PEAI-passivated FAPbI3 films" ;
+    rdfs:comment "Scope: X-ray photoelectron spectroscopy of F-PEAI-passivated FAPbI3 films" ;
     sci:hasQuantitativeValue <urn:nanopub:sha256:c56efe93db3c5b5f#qv1> .
   <urn:nanopub:sha256:c56efe93db3c5b5f#qv1> a sci:QuantitativeValue ;
     sci:metric "XPS binding energy shift" ;
@@ -377,8 +445,12 @@
 }
 
 <urn:nanopub:sha256:c56efe93db3c5b5f#provenance> {
-  <urn:nanopub:sha256:c56efe93db3c5b5f#assertion> prov:wasDerivedFrom <urn:nanopub:sha256:c56efe93db3c5b5f#evidence> ;
-    prov:hadPrimarySource <urn:nanopub:sha256:c56efe93db3c5b5f#source> .
+  <urn:nanopub:sha256:c56efe93db3c5b5f#assertion>
+    prov:wasDerivedFrom <urn:nanopub:sha256:c56efe93db3c5b5f#evidence> ;
+    prov:hadPrimarySource <urn:nanopub:sha256:c56efe93db3c5b5f#source> ;
+    cito:citesAsEvidence <urn:nanopub:sha256:c56efe93db3c5b5f#source> ;
+    prov:wasDerivedFrom <https://doi.org/10.5555/synth.perovskite.2025.0042> ;
+    cito:citesAsEvidence <https://doi.org/10.5555/synth.perovskite.2025.0042> .
   <urn:nanopub:sha256:c56efe93db3c5b5f#evidence> a sci:EvidenceBinding ;
     sci:docId "doc01" ;
     sci:sectionId "sec_05_3_results" ;
@@ -396,21 +468,29 @@
     dcterms:identifier "doi:10.5555/synth.perovskite.2025.0042" ;
     pav:version "v1.0-synthetic" ;
     sci:sourceLocator "example_source.md" ;
-    dcterms:license "CC-BY-4.0" ;
+    dcterms:license <https://creativecommons.org/licenses/by/4.0/> ;
     sci:venue "Journal of Synthetic Energy Materials (Illustrative)" ;
     dcterms:issued "2025"^^xsd:gYear ;
+    pav:authoredBy "Lin Mei" ;
     dcterms:creator "Lin Mei" ;
+    pav:authoredBy "Carlos Alvarez" ;
     dcterms:creator "Carlos Alvarez" ;
+    pav:authoredBy "Hana Sato" ;
     dcterms:creator "Hana Sato" .
 }
 
 <urn:nanopub:sha256:c56efe93db3c5b5f#pubinfo> {
   <urn:nanopub:sha256:c56efe93db3c5b5f>
-    pav:createdOn "2026-11-26T13:09:10Z"^^xsd:dateTime ;
-    pav:createdBy "nanopublication-builder-skill/1.0.0" ;
-    sci:generatorVersion "1.0.0" ;
-    dcterms:license "CC-BY-4.0" ;
+    dcterms:created "2026-11-30T02:33:58Z"^^xsd:dateTime ;
+    pav:createdOn "2026-11-30T02:33:58Z"^^xsd:dateTime ;
+    pav:createdBy "nanopublication-builder-skill/2.0.0" ;
+    pav:authoredBy "nanopublication-builder-skill/2.0.0" ;
+    dcterms:license <https://creativecommons.org/licenses/by/4.0/> ;
+    npx:introduces <urn:nanopub:sha256:c56efe93db3c5b5f#statement> ;
+    npx:hasNanopubType sci:AtomicAssertion ;
+    sci:generatorVersion "2.0.0" ;
     sci:contentSha256 "c56efe93db3c5b5f0e78f85625dc0c9b1ac64bdcf53f789e68ec355a12993162" ;
+    rdfs:comment "Deterministic content-addressed scientific Nanopublication." ;
     sci:tag "molecular_binding" ;
     sci:tag "figure_anchored" .
 }
@@ -435,6 +515,7 @@
     sci:hasObject <urn:nanopub:sha256:e382a04ffe95c60e#object> ;
     sci:polarity "positive" ;
     sci:conditionsAndScope "Damp-heat aging at 85 C and 85% RH over 1,000 h" ;
+    rdfs:comment "Scope: Damp-heat aging at 85 C and 85% RH over 1,000 h" ;
     sci:hasQuantitativeValue <urn:nanopub:sha256:e382a04ffe95c60e#qv1> .
   <urn:nanopub:sha256:e382a04ffe95c60e#qv1> a sci:QuantitativeValue ;
     sci:metric "retained initial efficiency after 1000 h" ;
@@ -443,8 +524,12 @@
 }
 
 <urn:nanopub:sha256:e382a04ffe95c60e#provenance> {
-  <urn:nanopub:sha256:e382a04ffe95c60e#assertion> prov:wasDerivedFrom <urn:nanopub:sha256:e382a04ffe95c60e#evidence> ;
-    prov:hadPrimarySource <urn:nanopub:sha256:e382a04ffe95c60e#source> .
+  <urn:nanopub:sha256:e382a04ffe95c60e#assertion>
+    prov:wasDerivedFrom <urn:nanopub:sha256:e382a04ffe95c60e#evidence> ;
+    prov:hadPrimarySource <urn:nanopub:sha256:e382a04ffe95c60e#source> ;
+    cito:citesAsEvidence <urn:nanopub:sha256:e382a04ffe95c60e#source> ;
+    prov:wasDerivedFrom <https://doi.org/10.5555/synth.perovskite.2025.0042> ;
+    cito:citesAsEvidence <https://doi.org/10.5555/synth.perovskite.2025.0042> .
   <urn:nanopub:sha256:e382a04ffe95c60e#evidence> a sci:EvidenceBinding ;
     sci:docId "doc01" ;
     sci:sectionId "sec_05_3_results" ;
@@ -462,21 +547,29 @@
     dcterms:identifier "doi:10.5555/synth.perovskite.2025.0042" ;
     pav:version "v1.0-synthetic" ;
     sci:sourceLocator "example_source.md" ;
-    dcterms:license "CC-BY-4.0" ;
+    dcterms:license <https://creativecommons.org/licenses/by/4.0/> ;
     sci:venue "Journal of Synthetic Energy Materials (Illustrative)" ;
     dcterms:issued "2025"^^xsd:gYear ;
+    pav:authoredBy "Lin Mei" ;
     dcterms:creator "Lin Mei" ;
+    pav:authoredBy "Carlos Alvarez" ;
     dcterms:creator "Carlos Alvarez" ;
+    pav:authoredBy "Hana Sato" ;
     dcterms:creator "Hana Sato" .
 }
 
 <urn:nanopub:sha256:e382a04ffe95c60e#pubinfo> {
   <urn:nanopub:sha256:e382a04ffe95c60e>
-    pav:createdOn "2026-11-26T13:09:10Z"^^xsd:dateTime ;
-    pav:createdBy "nanopublication-builder-skill/1.0.0" ;
-    sci:generatorVersion "1.0.0" ;
-    dcterms:license "CC-BY-4.0" ;
+    dcterms:created "2026-11-30T02:33:58Z"^^xsd:dateTime ;
+    pav:createdOn "2026-11-30T02:33:58Z"^^xsd:dateTime ;
+    pav:createdBy "nanopublication-builder-skill/2.0.0" ;
+    pav:authoredBy "nanopublication-builder-skill/2.0.0" ;
+    dcterms:license <https://creativecommons.org/licenses/by/4.0/> ;
+    npx:introduces <urn:nanopub:sha256:e382a04ffe95c60e#statement> ;
+    npx:hasNanopubType sci:AtomicAssertion ;
+    sci:generatorVersion "2.0.0" ;
     sci:contentSha256 "e382a04ffe95c60edbcdab5bbe09f2b7625dc51d17a7757165ed409b63b71bb2" ;
+    rdfs:comment "Deterministic content-addressed scientific Nanopublication." ;
     sci:tag "benchmark_comparison" .
 }
 
@@ -500,6 +593,7 @@
     sci:hasObject <urn:nanopub:sha256:cfa4ad487d21c669#object> ;
     sci:polarity "neutral" ;
     sci:conditionsAndScope "Dry nitrogen storage (25 C, < 5% RH)" ;
+    rdfs:comment "Scope: Dry nitrogen storage (25 C, < 5% RH)" ;
     sci:hasQuantitativeValue <urn:nanopub:sha256:cfa4ad487d21c669#qv1> .
   <urn:nanopub:sha256:cfa4ad487d21c669#qv1> a sci:QuantitativeValue ;
     sci:metric "power conversion efficiency" ;
@@ -509,8 +603,12 @@
 }
 
 <urn:nanopub:sha256:cfa4ad487d21c669#provenance> {
-  <urn:nanopub:sha256:cfa4ad487d21c669#assertion> prov:wasDerivedFrom <urn:nanopub:sha256:cfa4ad487d21c669#evidence> ;
-    prov:hadPrimarySource <urn:nanopub:sha256:cfa4ad487d21c669#source> .
+  <urn:nanopub:sha256:cfa4ad487d21c669#assertion>
+    prov:wasDerivedFrom <urn:nanopub:sha256:cfa4ad487d21c669#evidence> ;
+    prov:hadPrimarySource <urn:nanopub:sha256:cfa4ad487d21c669#source> ;
+    cito:citesAsEvidence <urn:nanopub:sha256:cfa4ad487d21c669#source> ;
+    prov:wasDerivedFrom <https://doi.org/10.5555/synth.perovskite.2025.0042> ;
+    cito:citesAsEvidence <https://doi.org/10.5555/synth.perovskite.2025.0042> .
   <urn:nanopub:sha256:cfa4ad487d21c669#evidence> a sci:EvidenceBinding ;
     sci:docId "doc01" ;
     sci:sectionId "sec_05_3_results" ;
@@ -527,21 +625,29 @@
     dcterms:identifier "doi:10.5555/synth.perovskite.2025.0042" ;
     pav:version "v1.0-synthetic" ;
     sci:sourceLocator "example_source.md" ;
-    dcterms:license "CC-BY-4.0" ;
+    dcterms:license <https://creativecommons.org/licenses/by/4.0/> ;
     sci:venue "Journal of Synthetic Energy Materials (Illustrative)" ;
     dcterms:issued "2025"^^xsd:gYear ;
+    pav:authoredBy "Lin Mei" ;
     dcterms:creator "Lin Mei" ;
+    pav:authoredBy "Carlos Alvarez" ;
     dcterms:creator "Carlos Alvarez" ;
+    pav:authoredBy "Hana Sato" ;
     dcterms:creator "Hana Sato" .
 }
 
 <urn:nanopub:sha256:cfa4ad487d21c669#pubinfo> {
   <urn:nanopub:sha256:cfa4ad487d21c669>
-    pav:createdOn "2026-11-26T13:09:10Z"^^xsd:dateTime ;
-    pav:createdBy "nanopublication-builder-skill/1.0.0" ;
-    sci:generatorVersion "1.0.0" ;
-    dcterms:license "CC-BY-4.0" ;
+    dcterms:created "2026-11-30T02:33:58Z"^^xsd:dateTime ;
+    pav:createdOn "2026-11-30T02:33:58Z"^^xsd:dateTime ;
+    pav:createdBy "nanopublication-builder-skill/2.0.0" ;
+    pav:authoredBy "nanopublication-builder-skill/2.0.0" ;
+    dcterms:license <https://creativecommons.org/licenses/by/4.0/> ;
+    npx:introduces <urn:nanopub:sha256:cfa4ad487d21c669#statement> ;
+    npx:hasNanopubType sci:AtomicAssertion ;
+    sci:generatorVersion "2.0.0" ;
     sci:contentSha256 "cfa4ad487d21c6699cf8efd668587cd01f0da1c173860d8c6778a8a0b089a8fd" ;
+    rdfs:comment "Deterministic content-addressed scientific Nanopublication." ;
     sci:tag "equivalence" ;
     sci:tag "boundary_condition" .
 }
@@ -565,12 +671,17 @@
     sci:hasPredicate sci:exhibits_property ;
     sci:hasObject <urn:nanopub:sha256:81073683d102ee8b#object> ;
     sci:polarity "positive" ;
-    sci:conditionsAndScope "GIWAXS characterization after 150 C thermal annealing" .
+    sci:conditionsAndScope "GIWAXS characterization after 150 C thermal annealing" ;
+    rdfs:comment "Scope: GIWAXS characterization after 150 C thermal annealing" .
 }
 
 <urn:nanopub:sha256:81073683d102ee8b#provenance> {
-  <urn:nanopub:sha256:81073683d102ee8b#assertion> prov:wasDerivedFrom <urn:nanopub:sha256:81073683d102ee8b#evidence> ;
-    prov:hadPrimarySource <urn:nanopub:sha256:81073683d102ee8b#source> .
+  <urn:nanopub:sha256:81073683d102ee8b#assertion>
+    prov:wasDerivedFrom <urn:nanopub:sha256:81073683d102ee8b#evidence> ;
+    prov:hadPrimarySource <urn:nanopub:sha256:81073683d102ee8b#source> ;
+    cito:citesAsEvidence <urn:nanopub:sha256:81073683d102ee8b#source> ;
+    prov:wasDerivedFrom <https://doi.org/10.5555/synth.perovskite.2025.0042> ;
+    cito:citesAsEvidence <https://doi.org/10.5555/synth.perovskite.2025.0042> .
   <urn:nanopub:sha256:81073683d102ee8b#evidence> a sci:EvidenceBinding ;
     sci:docId "doc01" ;
     sci:sectionId "sec_05_3_results" ;
@@ -588,21 +699,29 @@
     dcterms:identifier "doi:10.5555/synth.perovskite.2025.0042" ;
     pav:version "v1.0-synthetic" ;
     sci:sourceLocator "example_source.md" ;
-    dcterms:license "CC-BY-4.0" ;
+    dcterms:license <https://creativecommons.org/licenses/by/4.0/> ;
     sci:venue "Journal of Synthetic Energy Materials (Illustrative)" ;
     dcterms:issued "2025"^^xsd:gYear ;
+    pav:authoredBy "Lin Mei" ;
     dcterms:creator "Lin Mei" ;
+    pav:authoredBy "Carlos Alvarez" ;
     dcterms:creator "Carlos Alvarez" ;
+    pav:authoredBy "Hana Sato" ;
     dcterms:creator "Hana Sato" .
 }
 
 <urn:nanopub:sha256:81073683d102ee8b#pubinfo> {
   <urn:nanopub:sha256:81073683d102ee8b>
-    pav:createdOn "2026-11-26T13:09:10Z"^^xsd:dateTime ;
-    pav:createdBy "nanopublication-builder-skill/1.0.0" ;
-    sci:generatorVersion "1.0.0" ;
-    dcterms:license "CC-BY-4.0" ;
+    dcterms:created "2026-11-30T02:33:58Z"^^xsd:dateTime ;
+    pav:createdOn "2026-11-30T02:33:58Z"^^xsd:dateTime ;
+    pav:createdBy "nanopublication-builder-skill/2.0.0" ;
+    pav:authoredBy "nanopublication-builder-skill/2.0.0" ;
+    dcterms:license <https://creativecommons.org/licenses/by/4.0/> ;
+    npx:introduces <urn:nanopub:sha256:81073683d102ee8b#statement> ;
+    npx:hasNanopubType sci:AtomicAssertion ;
+    sci:generatorVersion "2.0.0" ;
     sci:contentSha256 "81073683d102ee8b8137b95d2dd102a1655a4bbfe475199ef216bdd65fea205e" ;
+    rdfs:comment "Deterministic content-addressed scientific Nanopublication." ;
     sci:tag "structural_characterization" .
 }
 
@@ -626,12 +745,17 @@
     sci:hasObject <urn:nanopub:sha256:cd11c6d67e9548d1#object> ;
     sci:polarity "positive" ;
     sci:conditionsAndScope "Qualitative cross-sectional SEM inspection (no quantified roughness metric reported)" ;
+    rdfs:comment "Scope: Qualitative cross-sectional SEM inspection (no quantified roughness metric reported)" ;
     sci:negationOrCaveat "Qualitative visual figure observation only; roughness statistics were not reported." .
 }
 
 <urn:nanopub:sha256:cd11c6d67e9548d1#provenance> {
-  <urn:nanopub:sha256:cd11c6d67e9548d1#assertion> prov:wasDerivedFrom <urn:nanopub:sha256:cd11c6d67e9548d1#evidence> ;
-    prov:hadPrimarySource <urn:nanopub:sha256:cd11c6d67e9548d1#source> .
+  <urn:nanopub:sha256:cd11c6d67e9548d1#assertion>
+    prov:wasDerivedFrom <urn:nanopub:sha256:cd11c6d67e9548d1#evidence> ;
+    prov:hadPrimarySource <urn:nanopub:sha256:cd11c6d67e9548d1#source> ;
+    cito:citesAsEvidence <urn:nanopub:sha256:cd11c6d67e9548d1#source> ;
+    prov:wasDerivedFrom <https://doi.org/10.5555/synth.perovskite.2025.0042> ;
+    cito:citesAsEvidence <https://doi.org/10.5555/synth.perovskite.2025.0042> .
   <urn:nanopub:sha256:cd11c6d67e9548d1#evidence> a sci:EvidenceBinding ;
     sci:docId "doc01" ;
     sci:sectionId "sec_05_3_results" ;
@@ -649,21 +773,29 @@
     dcterms:identifier "doi:10.5555/synth.perovskite.2025.0042" ;
     pav:version "v1.0-synthetic" ;
     sci:sourceLocator "example_source.md" ;
-    dcterms:license "CC-BY-4.0" ;
+    dcterms:license <https://creativecommons.org/licenses/by/4.0/> ;
     sci:venue "Journal of Synthetic Energy Materials (Illustrative)" ;
     dcterms:issued "2025"^^xsd:gYear ;
+    pav:authoredBy "Lin Mei" ;
     dcterms:creator "Lin Mei" ;
+    pav:authoredBy "Carlos Alvarez" ;
     dcterms:creator "Carlos Alvarez" ;
+    pav:authoredBy "Hana Sato" ;
     dcterms:creator "Hana Sato" .
 }
 
 <urn:nanopub:sha256:cd11c6d67e9548d1#pubinfo> {
   <urn:nanopub:sha256:cd11c6d67e9548d1>
-    pav:createdOn "2026-11-26T13:09:10Z"^^xsd:dateTime ;
-    pav:createdBy "nanopublication-builder-skill/1.0.0" ;
-    sci:generatorVersion "1.0.0" ;
-    dcterms:license "CC-BY-4.0" ;
+    dcterms:created "2026-11-30T02:33:58Z"^^xsd:dateTime ;
+    pav:createdOn "2026-11-30T02:33:58Z"^^xsd:dateTime ;
+    pav:createdBy "nanopublication-builder-skill/2.0.0" ;
+    pav:authoredBy "nanopublication-builder-skill/2.0.0" ;
+    dcterms:license <https://creativecommons.org/licenses/by/4.0/> ;
+    npx:introduces <urn:nanopub:sha256:cd11c6d67e9548d1#statement> ;
+    npx:hasNanopubType sci:AtomicAssertion ;
+    sci:generatorVersion "2.0.0" ;
     sci:contentSha256 "cd11c6d67e9548d1c00e520499ef0178a8e93990e263463de7a4dd607efba7dc" ;
+    rdfs:comment "Deterministic content-addressed scientific Nanopublication." ;
     sci:tag "visual_figure_caveat" .
 }
 
@@ -687,6 +819,7 @@
     sci:hasObject <urn:nanopub:sha256:0fe1b692952c807f#object> ;
     sci:polarity "negative" ;
     sci:conditionsAndScope "Observational production batch audit across 120 unrandomized laboratory runs" ;
+    rdfs:comment "Scope: Observational production batch audit across 120 unrandomized laboratory runs" ;
     sci:negationOrCaveat "Observational unrandomized audit; correlation does not establish standalone causation." ;
     sci:hasQuantitativeValue <urn:nanopub:sha256:0fe1b692952c807f#qv1> .
   <urn:nanopub:sha256:0fe1b692952c807f#qv1> a sci:QuantitativeValue ;
@@ -697,8 +830,12 @@
 }
 
 <urn:nanopub:sha256:0fe1b692952c807f#provenance> {
-  <urn:nanopub:sha256:0fe1b692952c807f#assertion> prov:wasDerivedFrom <urn:nanopub:sha256:0fe1b692952c807f#evidence> ;
-    prov:hadPrimarySource <urn:nanopub:sha256:0fe1b692952c807f#source> .
+  <urn:nanopub:sha256:0fe1b692952c807f#assertion>
+    prov:wasDerivedFrom <urn:nanopub:sha256:0fe1b692952c807f#evidence> ;
+    prov:hadPrimarySource <urn:nanopub:sha256:0fe1b692952c807f#source> ;
+    cito:citesAsEvidence <urn:nanopub:sha256:0fe1b692952c807f#source> ;
+    prov:wasDerivedFrom <https://doi.org/10.5555/synth.perovskite.2025.0042> ;
+    cito:citesAsEvidence <https://doi.org/10.5555/synth.perovskite.2025.0042> .
   <urn:nanopub:sha256:0fe1b692952c807f#evidence> a sci:EvidenceBinding ;
     sci:docId "doc01" ;
     sci:sectionId "sec_05_3_results" ;
@@ -715,21 +852,29 @@
     dcterms:identifier "doi:10.5555/synth.perovskite.2025.0042" ;
     pav:version "v1.0-synthetic" ;
     sci:sourceLocator "example_source.md" ;
-    dcterms:license "CC-BY-4.0" ;
+    dcterms:license <https://creativecommons.org/licenses/by/4.0/> ;
     sci:venue "Journal of Synthetic Energy Materials (Illustrative)" ;
     dcterms:issued "2025"^^xsd:gYear ;
+    pav:authoredBy "Lin Mei" ;
     dcterms:creator "Lin Mei" ;
+    pav:authoredBy "Carlos Alvarez" ;
     dcterms:creator "Carlos Alvarez" ;
+    pav:authoredBy "Hana Sato" ;
     dcterms:creator "Hana Sato" .
 }
 
 <urn:nanopub:sha256:0fe1b692952c807f#pubinfo> {
   <urn:nanopub:sha256:0fe1b692952c807f>
-    pav:createdOn "2026-11-26T13:09:10Z"^^xsd:dateTime ;
-    pav:createdBy "nanopublication-builder-skill/1.0.0" ;
-    sci:generatorVersion "1.0.0" ;
-    dcterms:license "CC-BY-4.0" ;
+    dcterms:created "2026-11-30T02:33:58Z"^^xsd:dateTime ;
+    pav:createdOn "2026-11-30T02:33:58Z"^^xsd:dateTime ;
+    pav:createdBy "nanopublication-builder-skill/2.0.0" ;
+    pav:authoredBy "nanopublication-builder-skill/2.0.0" ;
+    dcterms:license <https://creativecommons.org/licenses/by/4.0/> ;
+    npx:introduces <urn:nanopub:sha256:0fe1b692952c807f#statement> ;
+    npx:hasNanopubType sci:AtomicAssertion ;
+    sci:generatorVersion "2.0.0" ;
     sci:contentSha256 "0fe1b692952c807f57c8013c140506876654f394997417470b17ca06189346f1" ;
+    rdfs:comment "Deterministic content-addressed scientific Nanopublication." ;
     sci:tag "observational_correlation" ;
     sci:tag "anti_causal_upgrade" .
 }
@@ -754,6 +899,7 @@
     sci:hasObject <urn:nanopub:sha256:cbf34c31d619be60#object> ;
     sci:polarity "positive" ;
     sci:conditionsAndScope "Observational production batch audit across 120 unrandomized laboratory runs" ;
+    rdfs:comment "Scope: Observational production batch audit across 120 unrandomized laboratory runs" ;
     sci:hasQuantitativeValue <urn:nanopub:sha256:cbf34c31d619be60#qv1> .
   <urn:nanopub:sha256:cbf34c31d619be60#qv1> a sci:QuantitativeValue ;
     sci:metric "odds ratio" ;
@@ -762,8 +908,12 @@
 }
 
 <urn:nanopub:sha256:cbf34c31d619be60#provenance> {
-  <urn:nanopub:sha256:cbf34c31d619be60#assertion> prov:wasDerivedFrom <urn:nanopub:sha256:cbf34c31d619be60#evidence> ;
-    prov:hadPrimarySource <urn:nanopub:sha256:cbf34c31d619be60#source> .
+  <urn:nanopub:sha256:cbf34c31d619be60#assertion>
+    prov:wasDerivedFrom <urn:nanopub:sha256:cbf34c31d619be60#evidence> ;
+    prov:hadPrimarySource <urn:nanopub:sha256:cbf34c31d619be60#source> ;
+    cito:citesAsEvidence <urn:nanopub:sha256:cbf34c31d619be60#source> ;
+    prov:wasDerivedFrom <https://doi.org/10.5555/synth.perovskite.2025.0042> ;
+    cito:citesAsEvidence <https://doi.org/10.5555/synth.perovskite.2025.0042> .
   <urn:nanopub:sha256:cbf34c31d619be60#evidence> a sci:EvidenceBinding ;
     sci:docId "doc01" ;
     sci:sectionId "sec_05_3_results" ;
@@ -780,21 +930,29 @@
     dcterms:identifier "doi:10.5555/synth.perovskite.2025.0042" ;
     pav:version "v1.0-synthetic" ;
     sci:sourceLocator "example_source.md" ;
-    dcterms:license "CC-BY-4.0" ;
+    dcterms:license <https://creativecommons.org/licenses/by/4.0/> ;
     sci:venue "Journal of Synthetic Energy Materials (Illustrative)" ;
     dcterms:issued "2025"^^xsd:gYear ;
+    pav:authoredBy "Lin Mei" ;
     dcterms:creator "Lin Mei" ;
+    pav:authoredBy "Carlos Alvarez" ;
     dcterms:creator "Carlos Alvarez" ;
+    pav:authoredBy "Hana Sato" ;
     dcterms:creator "Hana Sato" .
 }
 
 <urn:nanopub:sha256:cbf34c31d619be60#pubinfo> {
   <urn:nanopub:sha256:cbf34c31d619be60>
-    pav:createdOn "2026-11-26T13:09:10Z"^^xsd:dateTime ;
-    pav:createdBy "nanopublication-builder-skill/1.0.0" ;
-    sci:generatorVersion "1.0.0" ;
-    dcterms:license "CC-BY-4.0" ;
+    dcterms:created "2026-11-30T02:33:58Z"^^xsd:dateTime ;
+    pav:createdOn "2026-11-30T02:33:58Z"^^xsd:dateTime ;
+    pav:createdBy "nanopublication-builder-skill/2.0.0" ;
+    pav:authoredBy "nanopublication-builder-skill/2.0.0" ;
+    dcterms:license <https://creativecommons.org/licenses/by/4.0/> ;
+    npx:introduces <urn:nanopub:sha256:cbf34c31d619be60#statement> ;
+    npx:hasNanopubType sci:AtomicAssertion ;
+    sci:generatorVersion "2.0.0" ;
     sci:contentSha256 "cbf34c31d619be6053e7d771bb5e55c6b2070e57c9e7909107bd0333cae20244" ;
+    rdfs:comment "Deterministic content-addressed scientific Nanopublication." ;
     sci:tag "observational_association" .
 }
 
@@ -817,12 +975,17 @@
     sci:hasPredicate sci:contradicts ;
     sci:hasObject <urn:nanopub:sha256:58160ee8d96127e9#object> ;
     sci:polarity "positive" ;
-    sci:conditionsAndScope "85 C and 85% RH damp-heat stability testing versus prior literature claim [3]" .
+    sci:conditionsAndScope "85 C and 85% RH damp-heat stability testing versus prior literature claim [3]" ;
+    rdfs:comment "Scope: 85 C and 85% RH damp-heat stability testing versus prior literature claim [3]" .
 }
 
 <urn:nanopub:sha256:58160ee8d96127e9#provenance> {
-  <urn:nanopub:sha256:58160ee8d96127e9#assertion> prov:wasDerivedFrom <urn:nanopub:sha256:58160ee8d96127e9#evidence> ;
-    prov:hadPrimarySource <urn:nanopub:sha256:58160ee8d96127e9#source> .
+  <urn:nanopub:sha256:58160ee8d96127e9#assertion>
+    prov:wasDerivedFrom <urn:nanopub:sha256:58160ee8d96127e9#evidence> ;
+    prov:hadPrimarySource <urn:nanopub:sha256:58160ee8d96127e9#source> ;
+    cito:citesAsEvidence <urn:nanopub:sha256:58160ee8d96127e9#source> ;
+    prov:wasDerivedFrom <https://doi.org/10.5555/synth.perovskite.2025.0042> ;
+    cito:citesAsEvidence <https://doi.org/10.5555/synth.perovskite.2025.0042> .
   <urn:nanopub:sha256:58160ee8d96127e9#evidence> a sci:EvidenceBinding ;
     sci:docId "doc01" ;
     sci:sectionId "sec_05_3_results" ;
@@ -841,21 +1004,29 @@
     dcterms:identifier "doi:10.5555/synth.perovskite.2025.0042" ;
     pav:version "v1.0-synthetic" ;
     sci:sourceLocator "example_source.md" ;
-    dcterms:license "CC-BY-4.0" ;
+    dcterms:license <https://creativecommons.org/licenses/by/4.0/> ;
     sci:venue "Journal of Synthetic Energy Materials (Illustrative)" ;
     dcterms:issued "2025"^^xsd:gYear ;
+    pav:authoredBy "Lin Mei" ;
     dcterms:creator "Lin Mei" ;
+    pav:authoredBy "Carlos Alvarez" ;
     dcterms:creator "Carlos Alvarez" ;
+    pav:authoredBy "Hana Sato" ;
     dcterms:creator "Hana Sato" .
 }
 
 <urn:nanopub:sha256:58160ee8d96127e9#pubinfo> {
   <urn:nanopub:sha256:58160ee8d96127e9>
-    pav:createdOn "2026-11-26T13:09:10Z"^^xsd:dateTime ;
-    pav:createdBy "nanopublication-builder-skill/1.0.0" ;
-    sci:generatorVersion "1.0.0" ;
-    dcterms:license "CC-BY-4.0" ;
+    dcterms:created "2026-11-30T02:33:58Z"^^xsd:dateTime ;
+    pav:createdOn "2026-11-30T02:33:58Z"^^xsd:dateTime ;
+    pav:createdBy "nanopublication-builder-skill/2.0.0" ;
+    pav:authoredBy "nanopublication-builder-skill/2.0.0" ;
+    dcterms:license <https://creativecommons.org/licenses/by/4.0/> ;
+    npx:introduces <urn:nanopub:sha256:58160ee8d96127e9#statement> ;
+    npx:hasNanopubType sci:AtomicAssertion ;
+    sci:generatorVersion "2.0.0" ;
     sci:contentSha256 "58160ee8d96127e91edb6ab402bf8d2b548327ebd5e661a3b7547d96d975a1bc" ;
+    rdfs:comment "Deterministic content-addressed scientific Nanopublication." ;
     sci:tag "literature_conflict" .
 }
 
@@ -879,6 +1050,7 @@
     sci:hasObject <urn:nanopub:sha256:768b04749c331f53#object> ;
     sci:polarity "positive" ;
     sci:conditionsAndScope "Thermal processing subgroup testing of F-PEAI-passivated FAPbI3 cells" ;
+    rdfs:comment "Scope: Thermal processing subgroup testing of F-PEAI-passivated FAPbI3 cells" ;
     sci:hasQuantitativeValue <urn:nanopub:sha256:768b04749c331f53#qv1> .
   <urn:nanopub:sha256:768b04749c331f53#qv1> a sci:QuantitativeValue ;
     sci:metric "upper annealing temperature threshold" ;
@@ -887,8 +1059,12 @@
 }
 
 <urn:nanopub:sha256:768b04749c331f53#provenance> {
-  <urn:nanopub:sha256:768b04749c331f53#assertion> prov:wasDerivedFrom <urn:nanopub:sha256:768b04749c331f53#evidence> ;
-    prov:hadPrimarySource <urn:nanopub:sha256:768b04749c331f53#source> .
+  <urn:nanopub:sha256:768b04749c331f53#assertion>
+    prov:wasDerivedFrom <urn:nanopub:sha256:768b04749c331f53#evidence> ;
+    prov:hadPrimarySource <urn:nanopub:sha256:768b04749c331f53#source> ;
+    cito:citesAsEvidence <urn:nanopub:sha256:768b04749c331f53#source> ;
+    prov:wasDerivedFrom <https://doi.org/10.5555/synth.perovskite.2025.0042> ;
+    cito:citesAsEvidence <https://doi.org/10.5555/synth.perovskite.2025.0042> .
   <urn:nanopub:sha256:768b04749c331f53#evidence> a sci:EvidenceBinding ;
     sci:docId "doc01" ;
     sci:sectionId "sec_05_3_results" ;
@@ -905,21 +1081,29 @@
     dcterms:identifier "doi:10.5555/synth.perovskite.2025.0042" ;
     pav:version "v1.0-synthetic" ;
     sci:sourceLocator "example_source.md" ;
-    dcterms:license "CC-BY-4.0" ;
+    dcterms:license <https://creativecommons.org/licenses/by/4.0/> ;
     sci:venue "Journal of Synthetic Energy Materials (Illustrative)" ;
     dcterms:issued "2025"^^xsd:gYear ;
+    pav:authoredBy "Lin Mei" ;
     dcterms:creator "Lin Mei" ;
+    pav:authoredBy "Carlos Alvarez" ;
     dcterms:creator "Carlos Alvarez" ;
+    pav:authoredBy "Hana Sato" ;
     dcterms:creator "Hana Sato" .
 }
 
 <urn:nanopub:sha256:768b04749c331f53#pubinfo> {
   <urn:nanopub:sha256:768b04749c331f53>
-    pav:createdOn "2026-11-26T13:09:10Z"^^xsd:dateTime ;
-    pav:createdBy "nanopublication-builder-skill/1.0.0" ;
-    sci:generatorVersion "1.0.0" ;
-    dcterms:license "CC-BY-4.0" ;
+    dcterms:created "2026-11-30T02:33:58Z"^^xsd:dateTime ;
+    pav:createdOn "2026-11-30T02:33:58Z"^^xsd:dateTime ;
+    pav:createdBy "nanopublication-builder-skill/2.0.0" ;
+    pav:authoredBy "nanopublication-builder-skill/2.0.0" ;
+    dcterms:license <https://creativecommons.org/licenses/by/4.0/> ;
+    npx:introduces <urn:nanopub:sha256:768b04749c331f53#statement> ;
+    npx:hasNanopubType sci:AtomicAssertion ;
+    sci:generatorVersion "2.0.0" ;
     sci:contentSha256 "768b04749c331f534b59aff9a33c7365015a015be8571cd6d0b1baa24adc1b73" ;
+    rdfs:comment "Deterministic content-addressed scientific Nanopublication." ;
     sci:tag "boundary_condition" ;
     sci:tag "compound_split_part_1" .
 }
@@ -944,6 +1128,7 @@
     sci:hasObject <urn:nanopub:sha256:9823de413f318e1d#object> ;
     sci:polarity "negative" ;
     sci:conditionsAndScope "F-PEAI-passivated devices annealed at 190 C" ;
+    rdfs:comment "Scope: F-PEAI-passivated devices annealed at 190 C" ;
     sci:hasQuantitativeValue <urn:nanopub:sha256:9823de413f318e1d#qv1> .
   <urn:nanopub:sha256:9823de413f318e1d#qv1> a sci:QuantitativeValue ;
     sci:metric "fill factor drop" ;
@@ -952,8 +1137,12 @@
 }
 
 <urn:nanopub:sha256:9823de413f318e1d#provenance> {
-  <urn:nanopub:sha256:9823de413f318e1d#assertion> prov:wasDerivedFrom <urn:nanopub:sha256:9823de413f318e1d#evidence> ;
-    prov:hadPrimarySource <urn:nanopub:sha256:9823de413f318e1d#source> .
+  <urn:nanopub:sha256:9823de413f318e1d#assertion>
+    prov:wasDerivedFrom <urn:nanopub:sha256:9823de413f318e1d#evidence> ;
+    prov:hadPrimarySource <urn:nanopub:sha256:9823de413f318e1d#source> ;
+    cito:citesAsEvidence <urn:nanopub:sha256:9823de413f318e1d#source> ;
+    prov:wasDerivedFrom <https://doi.org/10.5555/synth.perovskite.2025.0042> ;
+    cito:citesAsEvidence <https://doi.org/10.5555/synth.perovskite.2025.0042> .
   <urn:nanopub:sha256:9823de413f318e1d#evidence> a sci:EvidenceBinding ;
     sci:docId "doc01" ;
     sci:sectionId "sec_05_3_results" ;
@@ -970,21 +1159,29 @@
     dcterms:identifier "doi:10.5555/synth.perovskite.2025.0042" ;
     pav:version "v1.0-synthetic" ;
     sci:sourceLocator "example_source.md" ;
-    dcterms:license "CC-BY-4.0" ;
+    dcterms:license <https://creativecommons.org/licenses/by/4.0/> ;
     sci:venue "Journal of Synthetic Energy Materials (Illustrative)" ;
     dcterms:issued "2025"^^xsd:gYear ;
+    pav:authoredBy "Lin Mei" ;
     dcterms:creator "Lin Mei" ;
+    pav:authoredBy "Carlos Alvarez" ;
     dcterms:creator "Carlos Alvarez" ;
+    pav:authoredBy "Hana Sato" ;
     dcterms:creator "Hana Sato" .
 }
 
 <urn:nanopub:sha256:9823de413f318e1d#pubinfo> {
   <urn:nanopub:sha256:9823de413f318e1d>
-    pav:createdOn "2026-11-26T13:09:10Z"^^xsd:dateTime ;
-    pav:createdBy "nanopublication-builder-skill/1.0.0" ;
-    sci:generatorVersion "1.0.0" ;
-    dcterms:license "CC-BY-4.0" ;
+    dcterms:created "2026-11-30T02:33:58Z"^^xsd:dateTime ;
+    pav:createdOn "2026-11-30T02:33:58Z"^^xsd:dateTime ;
+    pav:createdBy "nanopublication-builder-skill/2.0.0" ;
+    pav:authoredBy "nanopublication-builder-skill/2.0.0" ;
+    dcterms:license <https://creativecommons.org/licenses/by/4.0/> ;
+    npx:introduces <urn:nanopub:sha256:9823de413f318e1d#statement> ;
+    npx:hasNanopubType sci:AtomicAssertion ;
+    sci:generatorVersion "2.0.0" ;
     sci:contentSha256 "9823de413f318e1d3bee8c3ea968896fb40152695a1fc7e5a5389b2904eac1cc" ;
+    rdfs:comment "Deterministic content-addressed scientific Nanopublication." ;
     sci:tag "causal_failure_mode" ;
     sci:tag "compound_split_part_2" .
 }
@@ -1009,6 +1206,7 @@
     sci:hasObject <urn:nanopub:sha256:b1c7069886b3db0c#object> ;
     sci:polarity "neutral" ;
     sci:conditionsAndScope "Annealed at 150 C for 20 min in nitrogen glovebox (O2 < 1 ppm, H2O < 1 ppm)" ;
+    rdfs:comment "Scope: Annealed at 150 C for 20 min in nitrogen glovebox (O2 < 1 ppm, H2O < 1 ppm)" ;
     sci:hasQuantitativeValue <urn:nanopub:sha256:b1c7069886b3db0c#qv1> ;
     sci:hasQuantitativeValue <urn:nanopub:sha256:b1c7069886b3db0c#qv2> .
   <urn:nanopub:sha256:b1c7069886b3db0c#qv1> a sci:QuantitativeValue ;
@@ -1022,8 +1220,12 @@
 }
 
 <urn:nanopub:sha256:b1c7069886b3db0c#provenance> {
-  <urn:nanopub:sha256:b1c7069886b3db0c#assertion> prov:wasDerivedFrom <urn:nanopub:sha256:b1c7069886b3db0c#evidence> ;
-    prov:hadPrimarySource <urn:nanopub:sha256:b1c7069886b3db0c#source> .
+  <urn:nanopub:sha256:b1c7069886b3db0c#assertion>
+    prov:wasDerivedFrom <urn:nanopub:sha256:b1c7069886b3db0c#evidence> ;
+    prov:hadPrimarySource <urn:nanopub:sha256:b1c7069886b3db0c#source> ;
+    cito:citesAsEvidence <urn:nanopub:sha256:b1c7069886b3db0c#source> ;
+    prov:wasDerivedFrom <https://doi.org/10.5555/synth.perovskite.2025.0042> ;
+    cito:citesAsEvidence <https://doi.org/10.5555/synth.perovskite.2025.0042> .
   <urn:nanopub:sha256:b1c7069886b3db0c#evidence> a sci:EvidenceBinding ;
     sci:docId "doc01" ;
     sci:sectionId "sec_04_2_methods" ;
@@ -1040,21 +1242,29 @@
     dcterms:identifier "doi:10.5555/synth.perovskite.2025.0042" ;
     pav:version "v1.0-synthetic" ;
     sci:sourceLocator "example_source.md" ;
-    dcterms:license "CC-BY-4.0" ;
+    dcterms:license <https://creativecommons.org/licenses/by/4.0/> ;
     sci:venue "Journal of Synthetic Energy Materials (Illustrative)" ;
     dcterms:issued "2025"^^xsd:gYear ;
+    pav:authoredBy "Lin Mei" ;
     dcterms:creator "Lin Mei" ;
+    pav:authoredBy "Carlos Alvarez" ;
     dcterms:creator "Carlos Alvarez" ;
+    pav:authoredBy "Hana Sato" ;
     dcterms:creator "Hana Sato" .
 }
 
 <urn:nanopub:sha256:b1c7069886b3db0c#pubinfo> {
   <urn:nanopub:sha256:b1c7069886b3db0c>
-    pav:createdOn "2026-11-26T13:09:10Z"^^xsd:dateTime ;
-    pav:createdBy "nanopublication-builder-skill/1.0.0" ;
-    sci:generatorVersion "1.0.0" ;
-    dcterms:license "CC-BY-4.0" ;
+    dcterms:created "2026-11-30T02:33:58Z"^^xsd:dateTime ;
+    pav:createdOn "2026-11-30T02:33:58Z"^^xsd:dateTime ;
+    pav:createdBy "nanopublication-builder-skill/2.0.0" ;
+    pav:authoredBy "nanopublication-builder-skill/2.0.0" ;
+    dcterms:license <https://creativecommons.org/licenses/by/4.0/> ;
+    npx:introduces <urn:nanopub:sha256:b1c7069886b3db0c#statement> ;
+    npx:hasNanopubType sci:AtomicAssertion ;
+    sci:generatorVersion "2.0.0" ;
     sci:contentSha256 "b1c7069886b3db0ca1ee95cc26088e3af42f14415189dc00b54d01fa4feda40f" ;
+    rdfs:comment "Deterministic content-addressed scientific Nanopublication." ;
     sci:tag "material_composition" .
 }
 
@@ -1078,6 +1288,7 @@
     sci:hasObject <urn:nanopub:sha256:c6487c8a5ace773e#object> ;
     sci:polarity "positive" ;
     sci:conditionsAndScope "Prior study by Chen et al. (2022) on methylammonium-based devices [1]" ;
+    rdfs:comment "Scope: Prior study by Chen et al. (2022) on methylammonium-based devices [1]" ;
     sci:hasQuantitativeValue <urn:nanopub:sha256:c6487c8a5ace773e#qv1> .
   <urn:nanopub:sha256:c6487c8a5ace773e#qv1> a sci:QuantitativeValue ;
     sci:metric "ambient shelf stability fold increase" ;
@@ -1086,8 +1297,12 @@
 }
 
 <urn:nanopub:sha256:c6487c8a5ace773e#provenance> {
-  <urn:nanopub:sha256:c6487c8a5ace773e#assertion> prov:wasDerivedFrom <urn:nanopub:sha256:c6487c8a5ace773e#evidence> ;
-    prov:hadPrimarySource <urn:nanopub:sha256:c6487c8a5ace773e#source> .
+  <urn:nanopub:sha256:c6487c8a5ace773e#assertion>
+    prov:wasDerivedFrom <urn:nanopub:sha256:c6487c8a5ace773e#evidence> ;
+    prov:hadPrimarySource <urn:nanopub:sha256:c6487c8a5ace773e#source> ;
+    cito:citesAsEvidence <urn:nanopub:sha256:c6487c8a5ace773e#source> ;
+    prov:wasDerivedFrom <https://doi.org/10.5555/synth.perovskite.2025.0042> ;
+    cito:citesAsEvidence <https://doi.org/10.5555/synth.perovskite.2025.0042> .
   <urn:nanopub:sha256:c6487c8a5ace773e#evidence> a sci:EvidenceBinding ;
     sci:docId "doc01" ;
     sci:sectionId "sec_03_1_introduction" ;
@@ -1106,21 +1321,29 @@
     dcterms:identifier "doi:10.5555/synth.perovskite.2025.0042" ;
     pav:version "v1.0-synthetic" ;
     sci:sourceLocator "example_source.md" ;
-    dcterms:license "CC-BY-4.0" ;
+    dcterms:license <https://creativecommons.org/licenses/by/4.0/> ;
     sci:venue "Journal of Synthetic Energy Materials (Illustrative)" ;
     dcterms:issued "2025"^^xsd:gYear ;
+    pav:authoredBy "Lin Mei" ;
     dcterms:creator "Lin Mei" ;
+    pav:authoredBy "Carlos Alvarez" ;
     dcterms:creator "Carlos Alvarez" ;
+    pav:authoredBy "Hana Sato" ;
     dcterms:creator "Hana Sato" .
 }
 
 <urn:nanopub:sha256:c6487c8a5ace773e#pubinfo> {
   <urn:nanopub:sha256:c6487c8a5ace773e>
-    pav:createdOn "2026-11-26T13:09:10Z"^^xsd:dateTime ;
-    pav:createdBy "nanopublication-builder-skill/1.0.0" ;
-    sci:generatorVersion "1.0.0" ;
-    dcterms:license "CC-BY-4.0" ;
+    dcterms:created "2026-11-30T02:33:58Z"^^xsd:dateTime ;
+    pav:createdOn "2026-11-30T02:33:58Z"^^xsd:dateTime ;
+    pav:createdBy "nanopublication-builder-skill/2.0.0" ;
+    pav:authoredBy "nanopublication-builder-skill/2.0.0" ;
+    dcterms:license <https://creativecommons.org/licenses/by/4.0/> ;
+    npx:introduces <urn:nanopub:sha256:c6487c8a5ace773e#statement> ;
+    npx:hasNanopubType sci:AtomicAssertion ;
+    sci:generatorVersion "2.0.0" ;
     sci:contentSha256 "c6487c8a5ace773e124ad814d389aa762bfe20468fe65cd5e9d29d1d0fdb42f0" ;
+    rdfs:comment "Deterministic content-addressed scientific Nanopublication." ;
     sci:tag "cited_prior_work" .
 }
 
@@ -1144,6 +1367,7 @@
     sci:hasObject <urn:nanopub:sha256:bce8f1e4d0ae3269#object> ;
     sci:polarity "positive" ;
     sci:conditionsAndScope "Mechanistic synthesis in Discussion for F-PEAI-treated FAPbI3 films" ;
+    rdfs:comment "Scope: Mechanistic synthesis in Discussion for F-PEAI-treated FAPbI3 films" ;
     sci:hasQuantitativeValue <urn:nanopub:sha256:bce8f1e4d0ae3269#qv1> .
   <urn:nanopub:sha256:bce8f1e4d0ae3269#qv1> a sci:QuantitativeValue ;
     sci:metric "water contact angle" ;
@@ -1153,8 +1377,12 @@
 }
 
 <urn:nanopub:sha256:bce8f1e4d0ae3269#provenance> {
-  <urn:nanopub:sha256:bce8f1e4d0ae3269#assertion> prov:wasDerivedFrom <urn:nanopub:sha256:bce8f1e4d0ae3269#evidence> ;
-    prov:hadPrimarySource <urn:nanopub:sha256:bce8f1e4d0ae3269#source> .
+  <urn:nanopub:sha256:bce8f1e4d0ae3269#assertion>
+    prov:wasDerivedFrom <urn:nanopub:sha256:bce8f1e4d0ae3269#evidence> ;
+    prov:hadPrimarySource <urn:nanopub:sha256:bce8f1e4d0ae3269#source> ;
+    cito:citesAsEvidence <urn:nanopub:sha256:bce8f1e4d0ae3269#source> ;
+    prov:wasDerivedFrom <https://doi.org/10.5555/synth.perovskite.2025.0042> ;
+    cito:citesAsEvidence <https://doi.org/10.5555/synth.perovskite.2025.0042> .
   <urn:nanopub:sha256:bce8f1e4d0ae3269#evidence> a sci:EvidenceBinding ;
     sci:docId "doc01" ;
     sci:sectionId "sec_06_4_discussion" ;
@@ -1171,21 +1399,29 @@
     dcterms:identifier "doi:10.5555/synth.perovskite.2025.0042" ;
     pav:version "v1.0-synthetic" ;
     sci:sourceLocator "example_source.md" ;
-    dcterms:license "CC-BY-4.0" ;
+    dcterms:license <https://creativecommons.org/licenses/by/4.0/> ;
     sci:venue "Journal of Synthetic Energy Materials (Illustrative)" ;
     dcterms:issued "2025"^^xsd:gYear ;
+    pav:authoredBy "Lin Mei" ;
     dcterms:creator "Lin Mei" ;
+    pav:authoredBy "Carlos Alvarez" ;
     dcterms:creator "Carlos Alvarez" ;
+    pav:authoredBy "Hana Sato" ;
     dcterms:creator "Hana Sato" .
 }
 
 <urn:nanopub:sha256:bce8f1e4d0ae3269#pubinfo> {
   <urn:nanopub:sha256:bce8f1e4d0ae3269>
-    pav:createdOn "2026-11-26T13:09:10Z"^^xsd:dateTime ;
-    pav:createdBy "nanopublication-builder-skill/1.0.0" ;
-    sci:generatorVersion "1.0.0" ;
-    dcterms:license "CC-BY-4.0" ;
+    dcterms:created "2026-11-30T02:33:58Z"^^xsd:dateTime ;
+    pav:createdOn "2026-11-30T02:33:58Z"^^xsd:dateTime ;
+    pav:createdBy "nanopublication-builder-skill/2.0.0" ;
+    pav:authoredBy "nanopublication-builder-skill/2.0.0" ;
+    dcterms:license <https://creativecommons.org/licenses/by/4.0/> ;
+    npx:introduces <urn:nanopub:sha256:bce8f1e4d0ae3269#statement> ;
+    npx:hasNanopubType sci:AtomicAssertion ;
+    sci:generatorVersion "2.0.0" ;
     sci:contentSha256 "bce8f1e4d0ae32690684c0958466e2572ee403a7192b73ea3deb8b9d0531cbe7" ;
+    rdfs:comment "Deterministic content-addressed scientific Nanopublication." ;
     sci:tag "indirect_inference" .
 }
 
@@ -1209,12 +1445,17 @@
     sci:hasObject <urn:nanopub:sha256:332b0628bf065a06#object> ;
     sci:polarity "uncertain" ;
     sci:conditionsAndScope "Proposed untested mechanism for multi-year outdoor operation" ;
+    rdfs:comment "Scope: Proposed untested mechanism for multi-year outdoor operation" ;
     sci:negationOrCaveat "Explicitly marked by authors as an untested hypothesis requiring direct experimental validation." .
 }
 
 <urn:nanopub:sha256:332b0628bf065a06#provenance> {
-  <urn:nanopub:sha256:332b0628bf065a06#assertion> prov:wasDerivedFrom <urn:nanopub:sha256:332b0628bf065a06#evidence> ;
-    prov:hadPrimarySource <urn:nanopub:sha256:332b0628bf065a06#source> .
+  <urn:nanopub:sha256:332b0628bf065a06#assertion>
+    prov:wasDerivedFrom <urn:nanopub:sha256:332b0628bf065a06#evidence> ;
+    prov:hadPrimarySource <urn:nanopub:sha256:332b0628bf065a06#source> ;
+    cito:citesAsEvidence <urn:nanopub:sha256:332b0628bf065a06#source> ;
+    prov:wasDerivedFrom <https://doi.org/10.5555/synth.perovskite.2025.0042> ;
+    cito:citesAsEvidence <https://doi.org/10.5555/synth.perovskite.2025.0042> .
   <urn:nanopub:sha256:332b0628bf065a06#evidence> a sci:EvidenceBinding ;
     sci:docId "doc01" ;
     sci:sectionId "sec_06_4_discussion" ;
@@ -1231,21 +1472,29 @@
     dcterms:identifier "doi:10.5555/synth.perovskite.2025.0042" ;
     pav:version "v1.0-synthetic" ;
     sci:sourceLocator "example_source.md" ;
-    dcterms:license "CC-BY-4.0" ;
+    dcterms:license <https://creativecommons.org/licenses/by/4.0/> ;
     sci:venue "Journal of Synthetic Energy Materials (Illustrative)" ;
     dcterms:issued "2025"^^xsd:gYear ;
+    pav:authoredBy "Lin Mei" ;
     dcterms:creator "Lin Mei" ;
+    pav:authoredBy "Carlos Alvarez" ;
     dcterms:creator "Carlos Alvarez" ;
+    pav:authoredBy "Hana Sato" ;
     dcterms:creator "Hana Sato" .
 }
 
 <urn:nanopub:sha256:332b0628bf065a06#pubinfo> {
   <urn:nanopub:sha256:332b0628bf065a06>
-    pav:createdOn "2026-11-26T13:09:10Z"^^xsd:dateTime ;
-    pav:createdBy "nanopublication-builder-skill/1.0.0" ;
-    sci:generatorVersion "1.0.0" ;
-    dcterms:license "CC-BY-4.0" ;
+    dcterms:created "2026-11-30T02:33:58Z"^^xsd:dateTime ;
+    pav:createdOn "2026-11-30T02:33:58Z"^^xsd:dateTime ;
+    pav:createdBy "nanopublication-builder-skill/2.0.0" ;
+    pav:authoredBy "nanopublication-builder-skill/2.0.0" ;
+    dcterms:license <https://creativecommons.org/licenses/by/4.0/> ;
+    npx:introduces <urn:nanopub:sha256:332b0628bf065a06#statement> ;
+    npx:hasNanopubType sci:AtomicAssertion ;
+    sci:generatorVersion "2.0.0" ;
     sci:contentSha256 "332b0628bf065a06351d2a3b52a84c89b9af0ee372a2cc66e44e85e8f793508a" ;
+    rdfs:comment "Deterministic content-addressed scientific Nanopublication." ;
     sci:tag "author_hypothesis" .
 }
 
@@ -1269,6 +1518,7 @@
     sci:hasObject <urn:nanopub:sha256:f7e0e85b723d17d2#object> ;
     sci:polarity "negative" ;
     sci:conditionsAndScope "Preliminary trials on mesoporous n-i-p TiO2 scaffolds (n = 10 cells)" ;
+    rdfs:comment "Scope: Preliminary trials on mesoporous n-i-p TiO2 scaffolds (n = 10 cells)" ;
     sci:negationOrCaveat "Small preliminary sample (n = 10); reverses the positive advantage observed in inverted p-i-n architecture." ;
     sci:hasQuantitativeValue <urn:nanopub:sha256:f7e0e85b723d17d2#qv1> .
   <urn:nanopub:sha256:f7e0e85b723d17d2#qv1> a sci:QuantitativeValue ;
@@ -1279,8 +1529,12 @@
 }
 
 <urn:nanopub:sha256:f7e0e85b723d17d2#provenance> {
-  <urn:nanopub:sha256:f7e0e85b723d17d2#assertion> prov:wasDerivedFrom <urn:nanopub:sha256:f7e0e85b723d17d2#evidence> ;
-    prov:hadPrimarySource <urn:nanopub:sha256:f7e0e85b723d17d2#source> .
+  <urn:nanopub:sha256:f7e0e85b723d17d2#assertion>
+    prov:wasDerivedFrom <urn:nanopub:sha256:f7e0e85b723d17d2#evidence> ;
+    prov:hadPrimarySource <urn:nanopub:sha256:f7e0e85b723d17d2#source> ;
+    cito:citesAsEvidence <urn:nanopub:sha256:f7e0e85b723d17d2#source> ;
+    prov:wasDerivedFrom <https://doi.org/10.5555/synth.perovskite.2025.0042> ;
+    cito:citesAsEvidence <https://doi.org/10.5555/synth.perovskite.2025.0042> .
   <urn:nanopub:sha256:f7e0e85b723d17d2#evidence> a sci:EvidenceBinding ;
     sci:docId "doc01" ;
     sci:sectionId "sec_06_4_discussion" ;
@@ -1297,21 +1551,29 @@
     dcterms:identifier "doi:10.5555/synth.perovskite.2025.0042" ;
     pav:version "v1.0-synthetic" ;
     sci:sourceLocator "example_source.md" ;
-    dcterms:license "CC-BY-4.0" ;
+    dcterms:license <https://creativecommons.org/licenses/by/4.0/> ;
     sci:venue "Journal of Synthetic Energy Materials (Illustrative)" ;
     dcterms:issued "2025"^^xsd:gYear ;
+    pav:authoredBy "Lin Mei" ;
     dcterms:creator "Lin Mei" ;
+    pav:authoredBy "Carlos Alvarez" ;
     dcterms:creator "Carlos Alvarez" ;
+    pav:authoredBy "Hana Sato" ;
     dcterms:creator "Hana Sato" .
 }
 
 <urn:nanopub:sha256:f7e0e85b723d17d2#pubinfo> {
   <urn:nanopub:sha256:f7e0e85b723d17d2>
-    pav:createdOn "2026-11-26T13:09:10Z"^^xsd:dateTime ;
-    pav:createdBy "nanopublication-builder-skill/1.0.0" ;
-    sci:generatorVersion "1.0.0" ;
-    dcterms:license "CC-BY-4.0" ;
+    dcterms:created "2026-11-30T02:33:58Z"^^xsd:dateTime ;
+    pav:createdOn "2026-11-30T02:33:58Z"^^xsd:dateTime ;
+    pav:createdBy "nanopublication-builder-skill/2.0.0" ;
+    pav:authoredBy "nanopublication-builder-skill/2.0.0" ;
+    dcterms:license <https://creativecommons.org/licenses/by/4.0/> ;
+    npx:introduces <urn:nanopub:sha256:f7e0e85b723d17d2#statement> ;
+    npx:hasNanopubType sci:AtomicAssertion ;
+    sci:generatorVersion "2.0.0" ;
     sci:contentSha256 "f7e0e85b723d17d2ffa6c85a8df5b05bb123395cc6ae783481580d42d77298cd" ;
+    rdfs:comment "Deterministic content-addressed scientific Nanopublication." ;
     sci:tag "subgroup_reversal" ;
     sci:tag "scope_boundary" .
 }

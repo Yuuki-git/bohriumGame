@@ -73,9 +73,9 @@
       "nanopub_id": "urn:nanopub:sha256:7fe066bd1f19d3c4",
       "content_sha256": "7fe066bd1f19d3c4e2647b711439b2d32969885b6412085cf1482a15d4bb3ac2",
       "pubinfo": {
-        "created_at": "2026-11-26T13:09:10Z",
-        "creator": "nanopublication-builder-skill/1.0.0",
-        "generator_version": "1.0.0",
+        "created_at": "2026-11-30T02:33:58Z",
+        "creator": "nanopublication-builder-skill/2.0.0",
+        "generator_version": "2.0.0",
         "license": "CC-BY-4.0",
         "derived_from_assertion_ids": [
           "ABSTRACT_PCE_DUPLICATE"
@@ -139,9 +139,9 @@
       "nanopub_id": "urn:nanopub:sha256:5afcc0fc8cfd4f00",
       "content_sha256": "5afcc0fc8cfd4f00b467e1b2b21547c902ec954debd76ac0a0603e283521fafb",
       "pubinfo": {
-        "created_at": "2026-11-26T13:09:10Z",
-        "creator": "nanopublication-builder-skill/1.0.0",
-        "generator_version": "1.0.0",
+        "created_at": "2026-11-30T02:33:58Z",
+        "creator": "nanopublication-builder-skill/2.0.0",
+        "generator_version": "2.0.0",
         "license": "CC-BY-4.0"
       }
     },
@@ -207,9 +207,9 @@
       "nanopub_id": "urn:nanopub:sha256:71673d2673118ccf",
       "content_sha256": "71673d2673118ccf7074f3119ad46a85e22d599683c8fe79fbbd72b7f0f95957",
       "pubinfo": {
-        "created_at": "2026-11-26T13:09:10Z",
-        "creator": "nanopublication-builder-skill/1.0.0",
-        "generator_version": "1.0.0",
+        "created_at": "2026-11-30T02:33:58Z",
+        "creator": "nanopublication-builder-skill/2.0.0",
+        "generator_version": "2.0.0",
         "license": "CC-BY-4.0",
         "derived_from_assertion_ids": [
           "ABSTRACT_T80_DUPLICATE"
@@ -274,9 +274,9 @@
       "nanopub_id": "urn:nanopub:sha256:5a35e6b01de38f6d",
       "content_sha256": "5a35e6b01de38f6de34b31c6bfcc3a01812d764a3e4895a2f7681aeb78810c0f",
       "pubinfo": {
-        "created_at": "2026-11-26T13:09:10Z",
-        "creator": "nanopublication-builder-skill/1.0.0",
-        "generator_version": "1.0.0",
+        "created_at": "2026-11-30T02:33:58Z",
+        "creator": "nanopublication-builder-skill/2.0.0",
+        "generator_version": "2.0.0",
         "license": "CC-BY-4.0"
       }
     },
@@ -338,9 +338,9 @@
       "nanopub_id": "urn:nanopub:sha256:b33e6802880e3f3b",
       "content_sha256": "b33e6802880e3f3bb4c25006731666c9fd62a86e50fbbde521a4d5d6e423e125",
       "pubinfo": {
-        "created_at": "2026-11-26T13:09:10Z",
-        "creator": "nanopublication-builder-skill/1.0.0",
-        "generator_version": "1.0.0",
+        "created_at": "2026-11-30T02:33:58Z",
+        "creator": "nanopublication-builder-skill/2.0.0",
+        "generator_version": "2.0.0",
         "license": "CC-BY-4.0"
       }
     },
@@ -400,9 +400,9 @@
       "nanopub_id": "urn:nanopub:sha256:c56efe93db3c5b5f",
       "content_sha256": "c56efe93db3c5b5f0e78f85625dc0c9b1ac64bdcf53f789e68ec355a12993162",
       "pubinfo": {
-        "created_at": "2026-11-26T13:09:10Z",
-        "creator": "nanopublication-builder-skill/1.0.0",
-        "generator_version": "1.0.0",
+        "created_at": "2026-11-30T02:33:58Z",
+        "creator": "nanopublication-builder-skill/2.0.0",
+        "generator_version": "2.0.0",
         "license": "CC-BY-4.0"
       }
     },
@@ -461,9 +461,9 @@
       "nanopub_id": "urn:nanopub:sha256:e382a04ffe95c60e",
       "content_sha256": "e382a04ffe95c60edbcdab5bbe09f2b7625dc51d17a7757165ed409b63b71bb2",
       "pubinfo": {
-        "created_at": "2026-11-26T13:09:10Z",
-        "creator": "nanopublication-builder-skill/1.0.0",
-        "generator_version": "1.0.0",
+        "created_at": "2026-11-30T02:33:58Z",
+        "creator": "nanopublication-builder-skill/2.0.0",
+        "generator_version": "2.0.0",
         "license": "CC-BY-4.0"
       }
     },
@@ -524,9 +524,9 @@
       "nanopub_id": "urn:nanopub:sha256:cfa4ad487d21c669",
       "content_sha256": "cfa4ad487d21c6699cf8efd668587cd01f0da1c173860d8c6778a8a0b089a8fd",
       "pubinfo": {
-        "created_at": "2026-11-26T13:09:10Z",
-        "creator": "nanopublication-builder-skill/1.0.0",
-        "generator_version": "1.0.0",
+        "created_at": "2026-11-30T02:33:58Z",
+        "creator": "nanopublication-builder-skill/2.0.0",
+        "generator_version": "2.0.0",
         "license": "CC-BY-4.0"
       }
     },
@@ -579,9 +579,9 @@
       "nanopub_id": "urn:nanopub:sha256:81073683d102ee8b",
       "content_sha256": "81073683d102ee8b8137b95d2dd102a1655a4bbfe475199ef216bdd65fea205e",
       "pubinfo": {
-        "created_at": "2026-11-26T13:09:10Z",
-        "creator": "nanopublication-builder-skill/1.0.0",
-        "generator_version": "1.0.0",
+        "created_at": "2026-11-30T02:33:58Z",
+        "creator": "nanopublication-builder-skill/2.0.0",
+        "generator_version": "2.0.0",
         "license": "CC-BY-4.0"
       }
     },
@@ -635,9 +635,9 @@
       "nanopub_id": "urn:nanopub:sha256:cd11c6d67e9548d1",
       "content_sha256": "cd11c6d67e9548d1c00e520499ef0178a8e93990e263463de7a4dd607efba7dc",
       "pubinfo": {
-        "created_at": "2026-11-26T13:09:10Z",
-        "creator": "nanopublication-builder-skill/1.0.0",
-        "generator_version": "1.0.0",
+        "created_at": "2026-11-30T02:33:58Z",
+        "creator": "nanopublication-builder-skill/2.0.0",
+        "generator_version": "2.0.0",
         "license": "CC-BY-4.0"
       }
     },
@@ -699,9 +699,9 @@
       "nanopub_id": "urn:nanopub:sha256:0fe1b692952c807f",
       "content_sha256": "0fe1b692952c807f57c8013c140506876654f394997417470b17ca06189346f1",
       "pubinfo": {
-        "created_at": "2026-11-26T13:09:10Z",
-        "creator": "nanopublication-builder-skill/1.0.0",
-        "generator_version": "1.0.0",
+        "created_at": "2026-11-30T02:33:58Z",
+        "creator": "nanopublication-builder-skill/2.0.0",
+        "generator_version": "2.0.0",
         "license": "CC-BY-4.0"
       }
     },
@@ -760,9 +760,9 @@
       "nanopub_id": "urn:nanopub:sha256:cbf34c31d619be60",
       "content_sha256": "cbf34c31d619be6053e7d771bb5e55c6b2070e57c9e7909107bd0333cae20244",
       "pubinfo": {
-        "created_at": "2026-11-26T13:09:10Z",
-        "creator": "nanopublication-builder-skill/1.0.0",
-        "generator_version": "1.0.0",
+        "created_at": "2026-11-30T02:33:58Z",
+        "creator": "nanopublication-builder-skill/2.0.0",
+        "generator_version": "2.0.0",
         "license": "CC-BY-4.0"
       }
     },
@@ -819,9 +819,9 @@
       "nanopub_id": "urn:nanopub:sha256:58160ee8d96127e9",
       "content_sha256": "58160ee8d96127e91edb6ab402bf8d2b548327ebd5e661a3b7547d96d975a1bc",
       "pubinfo": {
-        "created_at": "2026-11-26T13:09:10Z",
-        "creator": "nanopublication-builder-skill/1.0.0",
-        "generator_version": "1.0.0",
+        "created_at": "2026-11-30T02:33:58Z",
+        "creator": "nanopublication-builder-skill/2.0.0",
+        "generator_version": "2.0.0",
         "license": "CC-BY-4.0"
       }
     },
@@ -881,9 +881,9 @@
       "nanopub_id": "urn:nanopub:sha256:768b04749c331f53",
       "content_sha256": "768b04749c331f534b59aff9a33c7365015a015be8571cd6d0b1baa24adc1b73",
       "pubinfo": {
-        "created_at": "2026-11-26T13:09:10Z",
-        "creator": "nanopublication-builder-skill/1.0.0",
-        "generator_version": "1.0.0",
+        "created_at": "2026-11-30T02:33:58Z",
+        "creator": "nanopublication-builder-skill/2.0.0",
+        "generator_version": "2.0.0",
         "license": "CC-BY-4.0"
       }
     },
@@ -943,9 +943,9 @@
       "nanopub_id": "urn:nanopub:sha256:9823de413f318e1d",
       "content_sha256": "9823de413f318e1d3bee8c3ea968896fb40152695a1fc7e5a5389b2904eac1cc",
       "pubinfo": {
-        "created_at": "2026-11-26T13:09:10Z",
-        "creator": "nanopublication-builder-skill/1.0.0",
-        "generator_version": "1.0.0",
+        "created_at": "2026-11-30T02:33:58Z",
+        "creator": "nanopublication-builder-skill/2.0.0",
+        "generator_version": "2.0.0",
         "license": "CC-BY-4.0"
       }
     },
@@ -1009,9 +1009,9 @@
       "nanopub_id": "urn:nanopub:sha256:b1c7069886b3db0c",
       "content_sha256": "b1c7069886b3db0ca1ee95cc26088e3af42f14415189dc00b54d01fa4feda40f",
       "pubinfo": {
-        "created_at": "2026-11-26T13:09:10Z",
-        "creator": "nanopublication-builder-skill/1.0.0",
-        "generator_version": "1.0.0",
+        "created_at": "2026-11-30T02:33:58Z",
+        "creator": "nanopublication-builder-skill/2.0.0",
+        "generator_version": "2.0.0",
         "license": "CC-BY-4.0"
       }
     },
@@ -1074,9 +1074,9 @@
       "nanopub_id": "urn:nanopub:sha256:c6487c8a5ace773e",
       "content_sha256": "c6487c8a5ace773e124ad814d389aa762bfe20468fe65cd5e9d29d1d0fdb42f0",
       "pubinfo": {
-        "created_at": "2026-11-26T13:09:10Z",
-        "creator": "nanopublication-builder-skill/1.0.0",
-        "generator_version": "1.0.0",
+        "created_at": "2026-11-30T02:33:58Z",
+        "creator": "nanopublication-builder-skill/2.0.0",
+        "generator_version": "2.0.0",
         "license": "CC-BY-4.0"
       }
     },
@@ -1136,9 +1136,9 @@
       "nanopub_id": "urn:nanopub:sha256:bce8f1e4d0ae3269",
       "content_sha256": "bce8f1e4d0ae32690684c0958466e2572ee403a7192b73ea3deb8b9d0531cbe7",
       "pubinfo": {
-        "created_at": "2026-11-26T13:09:10Z",
-        "creator": "nanopublication-builder-skill/1.0.0",
-        "generator_version": "1.0.0",
+        "created_at": "2026-11-30T02:33:58Z",
+        "creator": "nanopublication-builder-skill/2.0.0",
+        "generator_version": "2.0.0",
         "license": "CC-BY-4.0"
       }
     },
@@ -1192,9 +1192,9 @@
       "nanopub_id": "urn:nanopub:sha256:332b0628bf065a06",
       "content_sha256": "332b0628bf065a06351d2a3b52a84c89b9af0ee372a2cc66e44e85e8f793508a",
       "pubinfo": {
-        "created_at": "2026-11-26T13:09:10Z",
-        "creator": "nanopublication-builder-skill/1.0.0",
-        "generator_version": "1.0.0",
+        "created_at": "2026-11-30T02:33:58Z",
+        "creator": "nanopublication-builder-skill/2.0.0",
+        "generator_version": "2.0.0",
         "license": "CC-BY-4.0"
       }
     },
@@ -1256,9 +1256,9 @@
       "nanopub_id": "urn:nanopub:sha256:f7e0e85b723d17d2",
       "content_sha256": "f7e0e85b723d17d2ffa6c85a8df5b05bb123395cc6ae783481580d42d77298cd",
       "pubinfo": {
-        "created_at": "2026-11-26T13:09:10Z",
-        "creator": "nanopublication-builder-skill/1.0.0",
-        "generator_version": "1.0.0",
+        "created_at": "2026-11-30T02:33:58Z",
+        "creator": "nanopublication-builder-skill/2.0.0",
+        "generator_version": "2.0.0",
         "license": "CC-BY-4.0"
       }
     }
@@ -1332,7 +1332,14 @@
       "details": "Recorded ABSTRACT_PCE_DUPLICATE and ABSTRACT_T80_DUPLICATE in merge_history."
     },
     {
-      "timestamp": "2026-11-26T13:09:10Z",
+      "timestamp": "2026-11-30T02:33:58Z",
+      "action": "mirror_requested_outputs",
+      "target": "example_source.md",
+      "reason": "Mirrored canonical Nanopublication exports to explicit filenames requested in case.json/task.md.",
+      "details": "mirrored_count=1"
+    },
+    {
+      "timestamp": "2026-11-30T02:33:58Z",
       "action": "export_nanopublications",
       "target": "nanopubs.trig, nanopubs.jsonld, nanopubs.jsonl, nanopubs_table.csv, nanopubs_report.md, result.json",
       "reason": "Successfully built, audited, and exported 20 atomic Nanopublication(s) from 1 source document(s) with 0 audit errors.",
@@ -1345,7 +1352,10 @@
     "jsonl": "nanopubs.jsonl",
     "csv": "nanopubs_table.csv",
     "markdown_report": "nanopubs_report.md",
-    "audit_report": "audit_report.json"
+    "audit_report": "audit_report.json",
+    "mirrored_outputs": [
+      "example_source.md"
+    ]
   },
   "output_contract": {
     "required_fields": [

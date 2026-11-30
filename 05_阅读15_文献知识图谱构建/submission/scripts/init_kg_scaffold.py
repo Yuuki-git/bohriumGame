@@ -105,8 +105,18 @@ def run_scaffold(work_dir: Path, overwrite: bool = False) -> Dict[str, Any]:
             },
             {
                 "query_id": "Q4",
-                "query_type": "unanswerable_gap_check",
-                "question": "What clinically/experimentally relevant details or cross-paper links cannot be determined from the provided text bundle alone?",
+                "query_type": "attribution_evidence_audit",
+                "question": "How do extracted relations partition across author_direct, cited_prior_work, and speculative_hypothesis with quantitative qualifiers?",
+            },
+            {
+                "query_id": "Q5",
+                "query_type": "hub_community_analysis",
+                "question": "Which high-degree hub entities act as structural bridges across papers versus paper-specific clusters?",
+            },
+            {
+                "query_id": "Q6",
+                "query_type": "gap_honesty_check",
+                "question": "What clinically/experimentally relevant details, head-to-head comparisons, or absent modalities cannot be determined from the text bundle alone?",
             },
         ],
     }

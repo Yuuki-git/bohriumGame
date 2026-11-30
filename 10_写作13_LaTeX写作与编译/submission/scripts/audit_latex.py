@@ -1,18 +1,20 @@
 #!/usr/bin/env python3
-"""8-Axis Deterministic LaTeX Quality, Fidelity, Layout, and Reproducibility Auditor."""
+"""8-Axis Deterministic LaTeX Quality, Fidelity, Visual Layout QA, and Reproducibility Auditor (V2)."""
 
 import sys
 
 sys.dont_write_bytecode = True
 
 import argparse
+import re
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Set
 
 from common import (
     DEFAULT_INPUT_DIR,
     DEFAULT_OUTPUT_DIR,
     DEFAULT_WORK_DIR,
+    canonical_float_key,
     extract_macro_calls,
     is_aux_artifact,
     read_json,
@@ -36,6 +38,16 @@ def _make_axis(name: str, passed: bool, checks: List[str], violations: List[str]
     }
 
 
+def _numeric_set_missing(expected: Set[str], actual: Set[str]) -> List[str]:
+    """Return expected numeric tokens that are absent from actual even under canonical float equivalence."""
+    actual_canon = {canonical_float_key(x) for x in actual}
+    missing = []
+    for tok in sorted(expected):
+        if tok not in actual and canonical_float_key(tok) not in actual_canon:
+            missing.append(tok)
+    return missing
+
+
 def audit_project(
     work_dir: Path,
     input_dir: Optional[Path] = None,
@@ -47,16 +59,21 @@ def audit_project(
     previews_dir = work_dir / "previews"
     compiled_dir = work_dir / "compiled"
 
-    # Always refresh static inspection + diagnostics against live project/ files!
     inspection = inspect_project(
         work_dir=work_dir,
         input_dir=input_dir,
         simulate_no_compiler=simulate_no_compiler,
     )
-    diagnostics = diagnose_project(work_dir=work_dir, max_overfull_pt=max_overfull_pt)
-
     bm_path = work_dir / "build_manifest.json"
     build_manifest: Dict[str, Any] = read_json(bm_path) if bm_path.exists() else {}
+    pdf_info = build_manifest.get("pdf_inspection", {})
+    layout_qa = pdf_info.get("layout_qa", {})
+
+    diagnostics = diagnose_project(
+        work_dir=work_dir,
+        max_overfull_pt=max_overfull_pt,
+        pdf_layout_qa=layout_qa if layout_qa else None,
+    )
 
     baseline_path = work_dir / "baseline_invariants.json"
     baseline: Dict[str, Any] = read_json(baseline_path) if baseline_path.exists() else {}
@@ -67,7 +84,6 @@ def audit_project(
     for d in primaries:
         by_code.setdefault(d["code"], []).append(d)
 
-    # Compute live project checksums to detect uncompiled post-build edits
     live_checksums: Dict[str, str] = {}
     aux_in_project: List[str] = []
     bad_encoding_files: List[str] = []
@@ -85,9 +101,7 @@ def audit_project(
                 if enc == "utf-8-replace" or "\ufffd" in txt:
                     bad_encoding_files.append(f"{rel} ({enc})")
 
-    recorded_checksums = {
-        item["path"]: item["sha256"] for item in build_manifest.get("source_checksums", [])
-    }
+    recorded_checksums = {item["path"]: item["sha256"] for item in build_manifest.get("source_checksums", [])}
     build_is_stale = bool(recorded_checksums != live_checksums)
 
     axes: List[Dict[str, Any]] = []
@@ -107,11 +121,11 @@ def audit_project(
             v1.append(f"Build status is '{build_manifest.get('status')}' (expected 'compiled').")
         if build_manifest.get("final_exit_code", 1) != 0:
             v1.append(f"Final LaTeX pass exited with non-zero code {build_manifest.get('final_exit_code')}.")
-        if build_manifest.get("bib_exit_code", 0) != 0:
-            v1.append(f"Bibliography processor exited with non-zero code {build_manifest.get('bib_exit_code')}.")
+        bib_ok = build_manifest.get("bib_ok", build_manifest.get("bib_exit_code", 0) == 0)
+        if not bib_ok:
+            v1.append(f"Bibliography processor failed (exit code {build_manifest.get('bib_exit_code')}).")
         if not build_manifest.get("converged", False) or diagnostics["summary"]["rerun_needed"]:
             v1.append("Multi-pass compilation has not converged (residual rerun triggers remain).")
-        pdf_info = build_manifest.get("pdf_inspection", {})
         if not pdf_info.get("exists") or pdf_info.get("page_count", 0) <= 0:
             v1.append("Compiled PDF does not exist or has 0 pages.")
         primary_errs = [d for d in primaries if d["severity"] == "error"]
@@ -137,8 +151,9 @@ def audit_project(
         cites = [c["key"] for c in diagnostics.get("undefined_citations", [])] + diagnostics.get("bib_missing_entries", [])
         v2.append(f"Undefined citations in .log/.blg: {sorted(set(cites))[:10]}")
     for d in by_code.get("E12_UNRESOLVED_CITATION_OR_REF", []) + by_code.get("E11_BIBLIOGRAPHY_SYNTAX_OR_ENGINE", []):
-        v2.append(f"[{d['code']}] {d['file']}:{d['line']} - {d['message']}")
-    pdf_placeholders = build_manifest.get("pdf_inspection", {}).get("unresolved_placeholders_in_pdf", [])
+        if d["severity"] == "error":
+            v2.append(f"[{d['code']}] {d['file']}:{d['line']} - {d['message']}")
+    pdf_placeholders = pdf_info.get("unresolved_placeholders_in_pdf", [])
     if pdf_placeholders:
         samples = [f"p.{p['page']} '{p['token']}' ({p['context']})" for p in pdf_placeholders[:5]]
         v2.append(f"Compiled PDF text contains unresolved placeholder(s) ('??' / '[?]'): {samples}")
@@ -162,25 +177,27 @@ def audit_project(
     else:
         cur_cls = doc_cls["class"]
         if target_cls and cur_cls != target_cls:
-            v3.append(
-                f"Template class mismatch: expected target documentclass '{target_cls}', but found '{cur_cls}'."
-            )
+            v3.append(f"Template class mismatch: expected target documentclass '{target_cls}', but found '{cur_cls}'.")
         fm = inspection.get("frontmatter", {})
-        if not fm.get("has_title"):
-            v3.append("Mandatory frontmatter '\\title{...}' is missing or empty.")
-        if not fm.get("has_author"):
-            v3.append("Mandatory frontmatter '\\author{...}' is missing or empty.")
+        if cur_cls not in {"standalone", "letter"}:
+            if not fm.get("has_title"):
+                v3.append("Mandatory frontmatter '\\title{...}' (or '\\ctitle'/'titlepage') is missing or empty.")
+            if not fm.get("has_author"):
+                v3.append("Mandatory frontmatter '\\author{...}' (or '\\cauthor'/'titlepage') is missing or empty.")
 
-        # Check \maketitle or frontmatter environment
         main_rel = inspection.get("main_tex")
         main_uncom = ""
         if main_rel and (project_dir / main_rel).exists():
             m_raw, _ = read_text_safe(project_dir / main_rel)
             main_uncom = strip_latex_comments(m_raw, keep_lines=True)
-        if not fm.get("has_maketitle") and "\\begin{frontmatter}" not in main_uncom and cur_cls not in {"beamer", "standalone"}:
-            v3.append("Missing '\\maketitle' (or frontmatter environment) to render title/author block.")
+        if (
+            not fm.get("has_maketitle")
+            and "\\begin{frontmatter}" not in main_uncom
+            and "\\begin{titlepage}" not in main_uncom
+            and cur_cls not in {"beamer", "standalone", "letter"}
+        ):
+            v3.append("Missing '\\maketitle' (or frontmatter/titlepage environment) to render title/author block.")
 
-        # Custom .cls mandatory macros check
         req_custom_macros = baseline.get("custom_cls_macros", {}).get(cur_cls, [])
         if req_custom_macros and project_dir.exists():
             combined_active_uncom = []
@@ -192,8 +209,10 @@ def audit_project(
             joined_active = "\n".join(combined_active_uncom)
             for cmac in req_custom_macros:
                 calls = extract_macro_calls(joined_active, [cmac], num_args=1)
-                if not calls or not any(c["args"][0].strip() for c in calls):
-                    v3.append(f"Custom template '{cur_cls}.cls' mandatory macro '\\{cmac}{{...}}' is missing or empty.")
+                has_macro_val = bool(calls and any(c["args"][0].strip() for c in calls))
+                has_env_val = bool(re.search(r"\\begin\s*\{\s*" + re.escape(cmac) + r"\s*\}", joined_active))
+                if not has_macro_val and not has_env_val:
+                    v3.append(f"Custom template '{cur_cls}.cls' mandatory field '\\{cmac}{{...}}' is missing or empty.")
 
     for code_chk in (
         "E01_MISSING_CLASS_OR_STY",
@@ -202,12 +221,13 @@ def audit_project(
         "E04_ENGINE_OR_FONT_MISMATCH",
     ):
         for d in by_code.get(code_chk, []):
-            v3.append(f"[{d['code']}] {d['file']}:{d['line']} - {d['message']}")
+            if d["severity"] == "error":
+                v3.append(f"[{d['code']}] {d['file']}:{d['line']} - {d['message']}")
     axes.append(
         _make_axis(
             "PACKAGE_ORDER_AND_TEMPLATE_COMPLIANCE",
             len(v3) == 0,
-            ["target \\documentclass preservation", "mandatory frontmatter & custom .cls fields", "hyperref/cleveref load order", "zero package option clashes"],
+            ["target \\documentclass preservation", "mandatory frontmatter & custom .cls fields", "hyperref/cleveref load order", "CJK font & glyph availability", "zero package option clashes"],
             v3,
         )
     )
@@ -223,7 +243,8 @@ def audit_project(
         "E10_FLOAT_LABEL_CAPTION_ORDER",
     ):
         for d in by_code.get(code_chk, []):
-            v4.append(f"[{d['code']}] {d['file']}:{d['line']} - {d['message']}")
+            if d["severity"] == "error":
+                v4.append(f"[{d['code']}] {d['file']}:{d['line']} - {d['message']}")
     axes.append(
         _make_axis(
             "MATH_AND_ENVIRONMENT_INTEGRITY",
@@ -237,17 +258,32 @@ def audit_project(
     # Axis 5: TABLE_AND_LAYOUT_QUALITY
     # -------------------------------------------------------------------------
     v5: List[str] = []
-    for code_chk in ("E07_TABULAR_ALIGNMENT_OR_COLSPEC", "E09_MISSING_SUBFILE_OR_GRAPHIC", "E13_LAYOUT_OVERFLOW_OR_RESIZE_ABUSE"):
+    for code_chk in ("E07_TABULAR_ALIGNMENT_OR_COLSPEC", "E09_MISSING_SUBFILE_OR_GRAPHIC"):
         for d in by_code.get(code_chk, []):
+            if d["severity"] == "error":
+                v5.append(f"[{d['code']}] {d['file']}:{d['line']} - {d['message']}")
+    for d in by_code.get("E13_LAYOUT_OVERFLOW_OR_RESIZE_ABUSE", []):
+        # Blocking layout defects: severe Overfull \hbox (> max_overfull_pt), extreme \resizebox, or PDF physical clipping
+        if d["severity"] == "error" or d.get("source") in {"tex_log", "static_ast"}:
             v5.append(f"[{d['code']}] {d['file']}:{d['line']} - {d['message']}")
     max_oh = diagnostics["summary"].get("max_overfull_hbox_pt", 0.0)
-    if max_oh > max_overfull_pt and not by_code.get("E13_LAYOUT_OVERFLOW_OR_RESIZE_ABUSE"):
+    if max_oh > max_overfull_pt and not any(
+        d.get("source") == "tex_log" for d in by_code.get("E13_LAYOUT_OVERFLOW_OR_RESIZE_ABUSE", [])
+    ):
         v5.append(f"Overfull \\hbox of {max_oh:.1f}pt exceeds strict threshold {max_overfull_pt:.1f}pt.")
+    if layout_qa.get("checked") and not layout_qa.get("passed", True):
+        if not any(d.get("source") == "pdf_visual_qa" for d in by_code.get("E13_LAYOUT_OVERFLOW_OR_RESIZE_ABUSE", [])):
+            v5.append("PyMuPDF geometric visual QA detected blocking page clipping or missing-glyph tofu.")
     axes.append(
         _make_axis(
             "TABLE_AND_LAYOUT_QUALITY",
             len(v5) == 0,
-            ["tabular column-count parity (incl. \\multicolumn)", f"Overfull \\hbox <= {max_overfull_pt}pt", "no abusive \\resizebox (< 0.65\\textwidth)"],
+            [
+                "tabular column-count parity (incl. \\multicolumn)",
+                f"Overfull \\hbox <= {max_overfull_pt}pt",
+                "PyMuPDF geometric margin/clipping/tofu QA",
+                "no abusive \\resizebox (< 0.65\\textwidth)",
+            ],
             v5,
         )
     )
@@ -296,21 +332,26 @@ def audit_project(
         curr_tab_nums = set(current_inv.get("baseline_uncommented_table_numbers", []))
         raw_allowed_nums = set(baseline.get("raw_source_numbers", []))
 
-        missing_tab_nums = sorted(base_tab_nums - curr_tab_nums)
+        missing_tab_nums = _numeric_set_missing(base_tab_nums, curr_tab_nums)
         if missing_tab_nums:
             v6.append(f"Scientific fact violation: baseline table numeric value(s) missing or mutated: {missing_tab_nums}")
 
-        fabricated_tab_nums = sorted(curr_tab_nums - raw_allowed_nums)
-        if fabricated_tab_nums:
-            v6.append(
-                f"Scientific fact violation: ungrounded numeric value(s) introduced in table not present in source materials: {fabricated_tab_nums}"
-            )
+        if raw_allowed_nums:
+            fabricated_tab_nums = _numeric_set_missing(curr_tab_nums, raw_allowed_nums)
+            if fabricated_tab_nums:
+                v6.append(
+                    f"Scientific fact violation: ungrounded numeric value(s) introduced in table not present in source materials: {fabricated_tab_nums}"
+                )
 
     axes.append(
         _make_axis(
             "ANTI_DESTRUCTIVE_FIX_AND_FACT_CONSERVATION",
             len(v6) == 0,
-            ["active \\input preservation", "section/equation/float/citation conservation", "table numeric token conservation vs original_snapshot"],
+            [
+                "active \\input preservation",
+                "section/equation/float/citation conservation",
+                "canonical table numeric token conservation vs original_snapshot",
+            ],
             v6,
         )
     )
@@ -333,11 +374,12 @@ def audit_project(
             if not f_pdf.read(5).startswith(b"%PDF-"):
                 v7.append(f"Compiled file '{pdf_file.name}' does not have a valid '%PDF-' header.")
 
-    expected_previews = min(build_manifest.get("pdf_inspection", {}).get("page_count", 0), 20)
+    recorded_previews = pdf_info.get("rendered_previews", [])
+    expected_preview_count = len(recorded_previews) if recorded_previews else min(pdf_info.get("page_count", 0), 20)
     png_files = sorted(previews_dir.glob("page_*.png")) if previews_dir.exists() else []
-    if expected_previews <= 0 or len(png_files) < expected_previews:
+    if expected_preview_count <= 0 or len(png_files) < expected_preview_count:
         v7.append(
-            f"Rendered PNG page previews incomplete: found {len(png_files)} PNG(s), expected {max(1, expected_previews)}."
+            f"Rendered PNG page previews incomplete: found {len(png_files)} PNG(s), expected {max(1, expected_preview_count)}."
         )
     else:
         for pf in png_files:
@@ -347,7 +389,11 @@ def audit_project(
                     break
 
     if output_dir and (output_dir / "latex_src").exists():
-        out_aux = [rel_posix(p, output_dir / "latex_src") for p in (output_dir / "latex_src").rglob("*") if p.is_file() and is_aux_artifact(p)]
+        out_aux = [
+            rel_posix(p, output_dir / "latex_src")
+            for p in (output_dir / "latex_src").rglob("*")
+            if p.is_file() and is_aux_artifact(p)
+        ]
         if out_aux:
             v7.append(f"Auxiliary clutter found in exported output/latex_src: {out_aux[:8]}")
 
@@ -390,7 +436,7 @@ def audit_project(
     overall_passed = passed_axes == len(axes)
 
     report = {
-        "schema_version": "1.0",
+        "schema_version": "2.0",
         "audited_at": utc_now_iso(),
         "overall_passed": overall_passed,
         "passed_axes": passed_axes,
@@ -403,7 +449,7 @@ def audit_project(
 
 
 def main(argv: Optional[List[str]] = None) -> int:
-    parser = argparse.ArgumentParser(description="Run 8-axis deterministic LaTeX audit.")
+    parser = argparse.ArgumentParser(description="Run 8-axis deterministic LaTeX audit (V2).")
     parser.add_argument("--work-dir", type=Path, default=DEFAULT_WORK_DIR)
     parser.add_argument("--input-dir", type=Path, default=DEFAULT_INPUT_DIR)
     parser.add_argument("--output-dir", type=Path, default=None)

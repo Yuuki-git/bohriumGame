@@ -24,6 +24,7 @@ Pure-Python parsers in `scripts/parse_and_dedup_library.py` and exporters in `sc
 | `language` | `language`, `langid` | `LA` | `%G` | `LA` | auto-detected | `language` |
 
 ## Additional Supported Inputs
+- **PubMed MEDLINE / `.nbib`**: Parsed natively with 6-space multi-line continuations (`PMID`, `TI`, `TT`, `FAU`/`AU`, `JT`/`TA`, `DP`, `VI`, `IP`, `PG`, `AID`/`LID` DOI extraction, `AB`, `MH`/`OT`, `LA`, `PT`, `PB`, `PL`, `IS`).
 - **CNKI NoteFirst XML (`.net` / `.txt`)**: Parsed natively via `xml.etree.ElementTree` (`<Bibliography>`, `<Title Lang="...">`, `<Author>`, `<Media>`, `<Year>`, `<Volume>`, `<Issue>`, `<Pages>`, `<DOI>`, `<Abstract>`).
 - **CSV / TSV (`.csv` / `.tsv`)**: Flexible bilingual header aliases (`title`/`题名`, `authors`/`作者`, `venue`/`期刊`, `year`/`年份`, `volume`/`卷`, `issue`/`期`, `pages`/`页码`, `doi`, `abstract`/`摘要`).
-- **Formatted Reference Lists (`.txt` / `.md` / embedded manuscript `References` section)**: Parsed cleanly across GB/T 7714, APA, IEEE, Nature, and Vancouver formats.
+- **Formatted / Unstructured Reference Lists (`.txt` / `.md` / embedded manuscript `References` section / inline `case.json` or `material.json`)**: Multi-line wrapped reference re-joining and AnyStyle/GROBID-inspired heuristic parsing across GB/T 7714 (`[J]`/`[J/OL]`/`[C]//`/`[M]//`/`[D]`/`[R]`/`[S]`/`[P]`/`[EB/OL]`), plain & italicized APA 7th, IEEE, Nature, Vancouver, and unmarked Chinese journal formats.

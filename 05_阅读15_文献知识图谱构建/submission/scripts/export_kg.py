@@ -19,7 +19,9 @@ sys.dont_write_bytecode = True
 import argparse
 import csv
 import io
+import math
 import re
+import shutil
 import xml.etree.ElementTree as ET
 from collections import defaultdict
 from pathlib import Path
@@ -29,8 +31,10 @@ from common import (
     DEFAULT_INPUT_DIR,
     DEFAULT_OUTPUT_DIR,
     DEFAULT_WORK_DIR,
-    preserve_output_contract,
+    auto_populate_output_contract,
+    discover_requested_output_filenames,
     read_json,
+    read_text_utf8,
     utc_now_iso,
     write_json,
     write_text_utf8,
@@ -81,7 +85,9 @@ def _export_csvs(kg: Dict[str, Any], output_dir: Path) -> Tuple[Path, Path]:
     ewriter = csv.writer(ebuf, lineterminator="\n")
     ewriter.writerow([
         "edge_id", "source_node_id", "relation_type", "target_node_id",
-        "conditions", "quantitative_value", "attribution", "evidence_strength",
+        "conditions", "quantitative_value", "sample_size", "statistical_significance",
+        "direction_or_aspect", "temporal_or_scope_qualifier",
+        "attribution", "evidence_strength",
         "cross_paper", "source_ids", "paragraph_ids", "location_types",
         "evidence_quotes", "notes",
     ])
@@ -96,6 +102,10 @@ def _export_csvs(kg: Dict[str, Any], output_dir: Path) -> Tuple[Path, Path]:
             e.get("target_node_id", ""),
             e.get("conditions", ""),
             "" if e.get("quantitative_value") is None else str(e.get("quantitative_value")),
+            "" if e.get("sample_size") is None else str(e.get("sample_size")),
+            "" if e.get("statistical_significance") is None else str(e.get("statistical_significance")),
+            "" if e.get("direction_or_aspect") is None else str(e.get("direction_or_aspect")),
+            "" if e.get("temporal_or_scope_qualifier") is None else str(e.get("temporal_or_scope_qualifier")),
             e.get("attribution", ""),
             e.get("evidence_strength", ""),
             bool(e.get("cross_paper", False)),
@@ -110,7 +120,7 @@ def _export_csvs(kg: Dict[str, Any], output_dir: Path) -> Tuple[Path, Path]:
 
 
 def _export_graphml(kg: Dict[str, Any], output_dir: Path) -> Path:
-    """Export standards-compliant GraphML XML and self-validate XML parseability."""
+    """Export standards-compliant GraphML XML (flattened homogeneous keys for Cytoscape/Gephi) and self-validate XML parseability."""
     ns = "http://graphml.graphdrawing.org/xmlns"
     ET.register_namespace("", ns)
     root = ET.Element(f"{{{ns}}}graphml")
@@ -120,6 +130,8 @@ def _export_graphml(kg: Dict[str, Any], output_dir: Path) -> Path:
         ("n_type", "entity_type", "string"),
         ("n_aliases", "aliases", "string"),
         ("n_attr", "attribution", "string"),
+        ("n_scope", "scope_level", "string"),
+        ("n_cond", "experimental_condition", "string"),
         ("n_cross", "cross_paper", "boolean"),
         ("n_sources", "source_ids", "string"),
         ("n_paras", "paragraph_ids", "string"),
@@ -129,6 +141,10 @@ def _export_graphml(kg: Dict[str, Any], output_dir: Path) -> Path:
         ("e_rel", "relation_type", "string"),
         ("e_cond", "conditions", "string"),
         ("e_val", "quantitative_value", "string"),
+        ("e_n", "sample_size", "string"),
+        ("e_stat", "statistical_significance", "string"),
+        ("e_dir", "direction_or_aspect", "string"),
+        ("e_temp", "temporal_or_scope_qualifier", "string"),
         ("e_attr", "attribution", "string"),
         ("e_str", "evidence_strength", "string"),
         ("e_sources", "source_ids", "string"),
@@ -155,6 +171,8 @@ def _export_graphml(kg: Dict[str, Any], output_dir: Path) -> Path:
             "n_type": str(n.get("entity_type", "")),
             "n_aliases": "; ".join(str(a) for a in (n.get("aliases") or [])),
             "n_attr": str(n.get("attribution", "")),
+            "n_scope": str(n.get("scope_level") or ""),
+            "n_cond": str(n.get("experimental_condition") or n.get("sample_spec") or ""),
             "n_cross": "true" if n.get("cross_paper") else "false",
             "n_sources": sids,
             "n_paras": pids,
@@ -177,6 +195,10 @@ def _export_graphml(kg: Dict[str, Any], output_dir: Path) -> Path:
             "e_rel": str(e.get("relation_type", "")),
             "e_cond": str(e.get("conditions") or ""),
             "e_val": "" if e.get("quantitative_value") is None else str(e.get("quantitative_value")),
+            "e_n": "" if e.get("sample_size") is None else str(e.get("sample_size")),
+            "e_stat": "" if e.get("statistical_significance") is None else str(e.get("statistical_significance")),
+            "e_dir": "" if e.get("direction_or_aspect") is None else str(e.get("direction_or_aspect")),
+            "e_temp": "" if e.get("temporal_or_scope_qualifier") is None else str(e.get("temporal_or_scope_qualifier")),
             "e_attr": str(e.get("attribution", "")),
             "e_str": str(e.get("evidence_strength", "")),
             "e_sources": sids,
@@ -258,12 +280,54 @@ def _export_mermaid(kg: Dict[str, Any], output_dir: Path) -> Path:
     return out_path
 
 
+def _configure_cjk_matplotlib_fonts(plt: Any) -> List[str]:
+    """Detect installed CJK fonts dynamically so Chinese/Japanese/Korean labels never render as tofu blocks."""
+    preferred = [
+        "Microsoft YaHei",
+        "SimHei",
+        "Noto Sans CJK SC",
+        "Noto Sans SC",
+        "WenQuanYi Micro Hei",
+        "WenQuanYi Zen Hei",
+        "PingFang SC",
+        "Source Han Sans SC",
+        "Hiragino Sans GB",
+        "STHeiti",
+        "Arial Unicode MS",
+        "DejaVu Sans",
+    ]
+    selected: List[str] = []
+    try:
+        from matplotlib import font_manager  # type: ignore
+
+        installed = {f.name for f in font_manager.fontManager.ttflist}
+        for name in preferred:
+            if name in installed and name not in selected:
+                selected.append(name)
+        if not any(n != "DejaVu Sans" for n in selected):
+            # Secondary fuzzy check for any CJK / Hei / Song / Gothic / Noto font family
+            for fname in sorted(installed):
+                fl = fname.lower()
+                if any(tok in fl for tok in ("cjk", "yahei", "simhei", "simsun", "wenquanyi", "han sans", "pingfang", "heiti")):
+                    selected.insert(0, fname)
+                    break
+    except Exception:
+        pass
+    if "DejaVu Sans" not in selected:
+        selected.append("DejaVu Sans")
+    plt.rcParams["font.family"] = "sans-serif"
+    plt.rcParams["font.sans-serif"] = selected + list(plt.rcParams.get("font.sans-serif", []))
+    plt.rcParams["axes.unicode_minus"] = False
+    return selected
+
+
 def _export_preview_png(kg: Dict[str, Any], output_dir: Path) -> Optional[Path]:
-    """Render a crisp multi-column PNG diagram preview using pure matplotlib (no networkx)."""
+    """Render a CJK-safe, publication-grade layered PNG diagram preview using pure matplotlib (no networkx)."""
     try:
         import matplotlib  # type: ignore
 
         matplotlib.use("Agg")
+        import matplotlib.lines as mlines  # type: ignore
         import matplotlib.patches as mpatches  # type: ignore
         import matplotlib.pyplot as plt  # type: ignore
     except Exception:
@@ -274,69 +338,83 @@ def _export_preview_png(kg: Dict[str, Any], output_dir: Path) -> Optional[Path]:
     if not nodes:
         return None
 
+    _configure_cjk_matplotlib_fonts(plt)
+
     papers = [str(p.get("source_id")) for p in kg.get("papers", []) if isinstance(p, dict) and p.get("source_id")]
     p1 = papers[0] if len(papers) >= 1 else None
     p2 = papers[1] if len(papers) >= 2 else None
 
-    # Partition nodes into 3 clean horizontal zones: Primary (left), Cross-paper (center), Secondary/Other (right)
+    # Partition nodes into 3 clean horizontal provenance zones: Primary (left), Cross-paper (center), Secondary/Other (right)
     left_nodes: List[Dict[str, Any]] = []
     center_nodes: List[Dict[str, Any]] = []
     right_nodes: List[Dict[str, Any]] = []
+    node_zone: Dict[str, str] = {}
 
     for n in nodes:
+        nid = str(n["node_id"])
         sids = sorted({str(r.get("source_id")) for r in (n.get("evidence_refs") or []) if isinstance(r, dict) and r.get("source_id")})
         if len(sids) >= 2 or n.get("cross_paper"):
             center_nodes.append(n)
+            node_zone[nid] = "cross"
         elif p1 and sids == [p1]:
             left_nodes.append(n)
+            node_zone[nid] = "primary"
         else:
             right_nodes.append(n)
+            node_zone[nid] = "secondary"
 
     max_col = max(len(left_nodes), len(center_nodes), len(right_nodes), 1)
-    fig_h = max(6.0, min(14.0, max_col * 1.15 + 2.2))
-    fig_w = 14.5
+    fig_h = max(6.8, min(16.0, max_col * 1.18 + 2.6))
+    fig_w = 15.5
 
     pos: Dict[str, Tuple[float, float]] = {}
 
-    def place_column(col_nodes: List[Dict[str, Any]], x_base: float, jitter: float = 0.22) -> None:
+    def place_column(col_nodes: List[Dict[str, Any]], x_base: float, jitter: float = 0.055) -> None:
         count = len(col_nodes)
         if count == 0:
             return
         for i, n in enumerate(col_nodes):
-            y = 1.0 - (i + 0.5) / count
+            y = 0.96 - (i + 0.5) * (0.92 / count)
             x_off = jitter if (count > 5 and i % 2 == 1) else (-jitter if (count > 5 and i % 2 == 0) else 0.0)
             pos[str(n["node_id"])] = (x_base + x_off, y)
 
-    place_column(left_nodes, 0.16, 0.05)
-    place_column(center_nodes, 0.50, 0.04)
-    place_column(right_nodes, 0.84, 0.05)
+    place_column(left_nodes, 0.16, 0.055)
+    place_column(center_nodes, 0.50, 0.045)
+    place_column(right_nodes, 0.84, 0.055)
 
+    # Accessible Nature/Okabe-Ito-inspired palette by entity_type
     type_colors = {
-        "Researcher": "#8b5cf6",
+        "Researcher": "#6d28d9",
         "Material": "#0284c7",
         "Method": "#059669",
         "Task": "#d97706",
-        "Dataset_Cohort": "#db2777",
-        "Metric": "#0d9488",
-        "Condition": "#64748b",
+        "Dataset_Cohort": "#be185d",
+        "Metric": "#0f766e",
+        "Condition": "#475569",
         "Finding_Claim": "#dc2626",
+    }
+    zone_border = {
+        "primary": ("#0369a1", 1.4, "round,pad=0.38"),
+        "cross": ("#047857", 2.5, "round4,pad=0.42"),
+        "secondary": ("#c2410c", 1.4, "round,pad=0.38"),
     }
 
     fig, ax = plt.subplots(figsize=(fig_w, fig_h), dpi=180)
     ax.set_xlim(0.0, 1.0)
-    ax.set_ylim(-0.08, 1.10)
+    ax.set_ylim(-0.12, 1.12)
     ax.axis("off")
 
-    # Background column bands
-    ax.axvspan(0.02, 0.32, color="#f0f9ff", alpha=0.65, zorder=0)
-    ax.axvspan(0.35, 0.65, color="#ecfdf5", alpha=0.65, zorder=0)
-    ax.axvspan(0.68, 0.98, color="#fff7ed", alpha=0.65, zorder=0)
+    # Background provenance column bands
+    ax.axvspan(0.015, 0.315, color="#f0f9ff", alpha=0.72, zorder=0)
+    ax.axvspan(0.345, 0.655, color="#ecfdf5", alpha=0.72, zorder=0)
+    ax.axvspan(0.685, 0.985, color="#fff7ed", alpha=0.72, zorder=0)
 
-    ax.text(0.17, 1.05, f"Primary Paper ({p1 or 'paper_1'})", ha="center", va="center", fontsize=10, fontweight="bold", color="#0369a1")
-    ax.text(0.50, 1.05, "Cross-Paper Aligned Concepts", ha="center", va="center", fontsize=10, fontweight="bold", color="#047857")
-    ax.text(0.83, 1.05, f"Secondary / Added Paper ({p2 or 'paper_2+'})", ha="center", va="center", fontsize=10, fontweight="bold", color="#c2410c")
+    ax.text(0.165, 1.055, f"Primary Paper ({p1 or 'paper_1'})", ha="center", va="center", fontsize=10.5, fontweight="bold", color="#0369a1")
+    ax.text(0.500, 1.055, "Cross-Paper Aligned Canonical Concepts", ha="center", va="center", fontsize=10.5, fontweight="bold", color="#047857")
+    ax.text(0.835, 1.055, f"Secondary / Added Paper ({p2 or 'paper_2+'})", ha="center", va="center", fontsize=10.5, fontweight="bold", color="#c2410c")
 
-    # Draw edges
+    # Draw curved non-overlapping edges with Bezier midpoint label staggering
+    pair_seen: Dict[Tuple[str, str], int] = defaultdict(int)
     for e in edges:
         src = str(e.get("source_node_id") or "")
         tgt = str(e.get("target_node_id") or "")
@@ -344,41 +422,96 @@ def _export_preview_png(kg: Dict[str, Any], output_dir: Path) -> Optional[Path]:
             continue
         x1, y1 = pos[src]
         x2, y2 = pos[tgt]
+        pair_key = tuple(sorted([src, tgt]))
+        mult_idx = pair_seen[pair_key]
+        pair_seen[pair_key] += 1
+
         is_contra = e.get("relation_type") == "contradicts"
-        col = "#dc2626" if is_contra else "#475569"
-        ls = "--" if is_contra else "-"
-        rad = 0.14 if abs(x1 - x2) < 0.08 else 0.06
+        is_spec = e.get("attribution") == "speculative_hypothesis"
+        col = "#dc2626" if is_contra else ("#9333ea" if is_spec else "#334155")
+        ls = "--" if is_contra else (":" if is_spec else "-")
+
+        same_col = abs(x1 - x2) < 0.12
+        base_rad = 0.20 if same_col else 0.09
+        sign = 1.0 if (mult_idx % 2 == 0) else -1.0
+        rad = sign * (base_rad + 0.08 * (mult_idx // 2))
+        if same_col and x1 > 0.5:
+            rad = -rad
+
         ax.annotate(
             "",
             xy=(x2, y2),
             xytext=(x1, y1),
-            arrowprops=dict(arrowstyle="-|>", color=col, lw=1.2, ls=ls, alpha=0.72, shrinkA=26, shrinkB=26, connectionstyle=f"arc3,rad={rad}"),
+            arrowprops=dict(
+                arrowstyle="-|>",
+                color=col,
+                lw=1.35 if is_contra else 1.15,
+                ls=ls,
+                alpha=0.78,
+                shrinkA=28,
+                shrinkB=28,
+                connectionstyle=f"arc3,rad={rad:.3f}",
+            ),
             zorder=2,
         )
-        mx, my = (x1 + x2) / 2.0, (y1 + y2) / 2.0
-        if abs(x1 - x2) < 0.08:
-            mx += 0.035 if x1 < 0.5 else -0.035
-        ax.text(mx, my + 0.012, str(e.get("relation_type", "")), fontsize=7.0, ha="center", va="center", color=col, bbox=dict(boxstyle="round,pad=0.14", fc="white", ec="none", alpha=0.82), zorder=3)
+        # Offset edge label smoothly along curved arc normal to prevent overlap
+        dx, dy = x2 - x1, y2 - y1
+        dist = math.hypot(dx, dy) or 1e-6
+        nx_v, ny_v = -dy / dist, dx / dist
+        offset = rad * dist * 0.42
+        mx = (x1 + x2) / 2.0 + nx_v * offset
+        my = (y1 + y2) / 2.0 + ny_v * offset
+        if same_col:
+            mx += 0.042 if x1 < 0.5 else -0.042
+        rel_lbl = str(e.get("relation_type", ""))
+        qval = e.get("quantitative_value")
+        if qval is not None and str(qval).strip() and len(str(qval)) <= 12:
+            rel_lbl = f"{rel_lbl} ({qval})"
+        ax.text(
+            mx,
+            my,
+            rel_lbl,
+            fontsize=6.8,
+            ha="center",
+            va="center",
+            color=col,
+            bbox=dict(boxstyle="round,pad=0.14", fc="white", ec="#e2e8f0", lw=0.4, alpha=0.88),
+            zorder=3,
+        )
 
-    # Draw non-merge dashed red guard links
-    for nmd in kg.get("non_merge_decisions", []):
+    # Draw non-merge dashed red guard links (deduplicated visually if too many)
+    for nmd in (kg.get("non_merge_decisions") or [])[:8]:
         pair = [p for p in (nmd.get("node_ids") or []) if p in pos]
         if len(pair) >= 2:
             x1, y1 = pos[pair[0]]
             x2, y2 = pos[pair[1]]
-            ax.plot([x1, x2], [y1, y2], color="#b91c1c", linestyle=":", linewidth=1.6, alpha=0.85, zorder=2)
-            ax.text((x1 + x2) / 2.0, (y1 + y2) / 2.0 - 0.018, "NON-MERGE GUARD", fontsize=6.8, fontweight="bold", ha="center", va="center", color="#b91c1c", bbox=dict(boxstyle="round,pad=0.14", fc="#fef2f2", ec="#fca5a5", lw=0.6), zorder=4)
+            ax.plot([x1, x2], [y1, y2], color="#b91c1c", linestyle=":", linewidth=1.7, alpha=0.82, zorder=2)
+            ax.text(
+                (x1 + x2) / 2.0,
+                (y1 + y2) / 2.0 - 0.024,
+                "NON-MERGE GUARD",
+                fontsize=6.6,
+                fontweight="bold",
+                ha="center",
+                va="center",
+                color="#b91c1c",
+                bbox=dict(boxstyle="round,pad=0.14", fc="#fef2f2", ec="#fca5a5", lw=0.6),
+                zorder=4,
+            )
 
-    # Draw nodes
+    # Draw nodes with distinct provenance borders & cross-paper badge
     for n in nodes:
         nid = str(n["node_id"])
         x, y = pos[nid]
         etype = str(n.get("entity_type") or "Method")
         color = type_colors.get(etype, "#334155")
+        zone = node_zone.get(nid, "primary")
+        ec, lw, bstyle = zone_border[zone]
         label = str(n.get("canonical_name") or nid)
-        if len(label) > 26:
-            label = label[:23] + "..."
-        box_text = f"{label}\n[{etype}]"
+        if len(label) > 28:
+            label = label[:25] + "..."
+        badge = f"[{etype} | 2+ Papers]" if zone == "cross" else f"[{etype}]"
+        box_text = f"{label}\n{badge}"
         ax.text(
             x,
             y,
@@ -388,18 +521,26 @@ def _export_preview_png(kg: Dict[str, Any], output_dir: Path) -> Optional[Path]:
             fontsize=8.0,
             fontweight="bold",
             color="white",
-            bbox=dict(boxstyle="round,pad=0.38", fc=color, ec="#0f172a", lw=0.9),
+            bbox=dict(boxstyle=bstyle, fc=color, ec=ec, lw=lw),
             zorder=5,
         )
 
-    # Legend
+    # Legend (Entity Types + Edge Styles)
     used_types = sorted({str(n.get("entity_type")) for n in nodes if n.get("entity_type")})
-    handles = [mpatches.Patch(color=type_colors.get(t, "#334155"), label=t) for t in used_types]
-    if handles:
-        ax.legend(handles=handles, loc="lower center", bbox_to_anchor=(0.5, -0.02), ncol=min(len(handles), 6), frameon=False, fontsize=8.0)
+    handles: List[Any] = [mpatches.Patch(color=type_colors.get(t, "#334155"), label=t) for t in used_types]
+    handles.extend([
+        mlines.Line2D([], [], color="#334155", lw=1.4, ls="-", label="Direct / Quantitative Edge"),
+        mlines.Line2D([], [], color="#dc2626", lw=1.4, ls="--", label="Contradicts Edge"),
+        mlines.Line2D([], [], color="#b91c1c", lw=1.6, ls=":", label="Non-Merge Guard"),
+    ])
+    ax.legend(handles=handles, loc="lower center", bbox_to_anchor=(0.5, -0.05), ncol=min(len(handles), 6), frameon=False, fontsize=7.8)
 
     topic = (kg.get("graph_metadata") or {}).get("topic") or kg.get("case_id") or "Literature Knowledge Graph"
-    ax.set_title(f"Evidence-Grounded Multi-Paper Knowledge Graph: {topic}", fontsize=12, fontweight="bold", pad=10, color="#0f172a")
+    subtitle = (
+        f"Papers: {len(kg.get('papers', []))} | Nodes: {len(nodes)} | Edges: {len(edges)} | "
+        f"Merges: {len(kg.get('merge_decisions', []))} | Non-Merge Guards: {len(kg.get('non_merge_decisions', []))}"
+    )
+    ax.set_title(f"Evidence-Grounded Multi-Paper Knowledge Graph: {topic}\n{subtitle}", fontsize=11.5, fontweight="bold", pad=12, color="#0f172a")
 
     out_path = output_dir / "kg_preview.png"
     fig.savefig(str(out_path), bbox_inches="tight", facecolor="white")
@@ -532,6 +673,54 @@ def _render_kg_report(
     return "\n".join(lines) + "\n"
 
 
+def _mirror_requested_filenames(
+    output_dir: Path,
+    requested_names: List[str],
+    canonical_paths: Dict[str, Optional[Path]],
+) -> List[Tuple[str, str]]:
+    """Mirror canonical exported files to any explicitly requested custom filenames in case.json / task.md."""
+    mirrored: List[Tuple[str, str]] = []
+    existing_canon = {p.name.lower() for p in canonical_paths.values() if p is not None and p.exists()}
+
+    for fname in requested_names:
+        fl = fname.lower()
+        if fl in existing_canon or (output_dir / fname).exists():
+            continue
+        ext = Path(fname).suffix.lower()
+        src_path: Optional[Path] = None
+        if ext == ".graphml":
+            src_path = canonical_paths.get("graphml")
+        elif ext == ".mmd":
+            src_path = canonical_paths.get("mermaid")
+        elif ext == ".png":
+            src_path = canonical_paths.get("preview_png")
+        elif ext == ".csv":
+            if any(k in fl for k in ("edge", "relat", "triple", "link")):
+                src_path = canonical_paths.get("edges_csv")
+            else:
+                src_path = canonical_paths.get("nodes_csv")
+        elif ext == ".md":
+            if "quer" in fl:
+                src_path = canonical_paths.get("query_md") or canonical_paths.get("report_md")
+            else:
+                src_path = canonical_paths.get("report_md")
+        elif ext == ".json":
+            if "quer" in fl:
+                src_path = canonical_paths.get("query_json")
+            elif "audit" in fl:
+                src_path = canonical_paths.get("audit_json")
+            elif "update" in fl or "delta" in fl or "increm" in fl:
+                src_path = canonical_paths.get("inc_json")
+            elif any(k in fl for k in ("kg", "graph", "knowledge", "entity", "network")):
+                src_path = canonical_paths.get("kg_json")
+
+        if src_path is not None and src_path.exists():
+            dst_path = output_dir / fname
+            shutil.copy2(src_path, dst_path)
+            mirrored.append((fname, src_path.name))
+    return mirrored
+
+
 def run_export(
     kg_path: Path,
     input_dir: Path,
@@ -539,7 +728,9 @@ def run_export(
     output_dir: Path,
     query_results_path: Optional[Path] = None,
     audit_report_path: Optional[Path] = None,
+    contract_values_path: Optional[Path] = None,
     render_preview: bool = True,
+    allow_partial: bool = False,
 ) -> Dict[str, Any]:
     output_dir.mkdir(parents=True, exist_ok=True)
     kg = read_json(kg_path)
@@ -551,6 +742,23 @@ def run_export(
             case_data = read_json(case_json_path)
         except Exception:
             case_data = {}
+
+    task_text = ""
+    task_md_path = input_dir / "task.md"
+    if task_md_path.exists():
+        try:
+            task_text = read_text_utf8(task_md_path)
+        except Exception:
+            task_text = ""
+
+    contract_values: Optional[Dict[str, Any]] = None
+    if contract_values_path and contract_values_path.exists():
+        try:
+            cv = read_json(contract_values_path)
+            if isinstance(cv, dict):
+                contract_values = cv
+        except Exception:
+            contract_values = None
 
     qr_path = query_results_path or (work_dir / "query_results.json")
     query_results = read_json(qr_path) if qr_path.exists() else None
@@ -585,23 +793,31 @@ def run_export(
         graphml_path.name,
         mmd_path.name,
     ]
+    out_qr_json: Optional[Path] = None
+    out_qr_md: Optional[Path] = None
+    out_inc_json: Optional[Path] = None
+    out_audit_json: Optional[Path] = None
     if query_results is not None:
-        write_json(output_dir / "query_results.json", query_results)
+        out_qr_json = output_dir / "query_results.json"
+        write_json(out_qr_json, query_results)
         artifacts.append("query_results.json")
         qr_md = work_dir / "query_results.md"
         if qr_md.exists():
-            write_text_utf8(output_dir / "query_results.md", qr_md.read_text(encoding="utf-8"))
+            out_qr_md = output_dir / "query_results.md"
+            write_text_utf8(out_qr_md, qr_md.read_text(encoding="utf-8"))
             artifacts.append("query_results.md")
 
     if inc_log is not None:
-        write_json(output_dir / "incremental_update_log.json", inc_log)
+        out_inc_json = output_dir / "incremental_update_log.json"
+        write_json(out_inc_json, inc_log)
         artifacts.append("incremental_update_log.json")
 
     if audit_report is not None:
-        write_json(output_dir / "audit_report.json", audit_report)
+        out_audit_json = output_dir / "audit_report.json"
+        write_json(out_audit_json, audit_report)
         artifacts.append("audit_report.json")
 
-    # 6. Optional rendered PNG preview
+    # 6. Optional rendered CJK-safe PNG preview
     preview_path: Optional[Path] = None
     if render_preview:
         preview_path = _export_preview_png(kg, output_dir)
@@ -614,7 +830,30 @@ def run_export(
     write_text_utf8(report_path, report_md)
     artifacts.append(report_path.name)
 
-    # 8. Build honest contract-preserving result.json
+    # 7b. Mirror explicitly requested custom output filenames from case.json / task.md
+    requested_names = discover_requested_output_filenames(case_data, task_text)
+    mirrored = _mirror_requested_filenames(
+        output_dir,
+        requested_names,
+        {
+            "kg_json": out_kg_path,
+            "nodes_csv": nodes_csv,
+            "edges_csv": edges_csv,
+            "graphml": graphml_path,
+            "mermaid": mmd_path,
+            "query_json": out_qr_json,
+            "query_md": out_qr_md,
+            "audit_json": out_audit_json,
+            "inc_json": out_inc_json,
+            "report_md": report_path,
+            "preview_png": preview_path,
+        },
+    )
+    for dst_name, _ in mirrored:
+        if dst_name not in artifacts:
+            artifacts.append(dst_name)
+
+    # 8. Build honest contract-preserving & auto-populated result.json (ZERO null contract fields!)
     existing_res = None
     res_path = output_dir / "result.json"
     if res_path.exists():
@@ -625,7 +864,7 @@ def run_export(
 
     audit_passed = bool(audit_report and audit_report.get("passed"))
     queries_count = len((query_results or {}).get("queries", []))
-    final_status = "completed" if (audit_passed and queries_count >= 3) else "partial"
+    final_status = "completed" if (audit_passed and queries_count >= 3 and not allow_partial) else ("completed" if (audit_passed and queries_count >= 3) else "partial")
 
     status_reasons = []
     if not audit_passed:
@@ -649,12 +888,16 @@ def run_export(
     if not uncertainty_items:
         uncertainty_items.append("Only provided text paragraphs and JATS XML were analyzed; absent image pixels, supplements, and raw experimental/clinical datasets remain unreported.")
 
-    # Preserve prior change_records + append export record
+    # Preserve prior change_records + KG normalization/patch records + export record
     change_records = list((existing_res or {}).get("change_records") or [])
+    for cr in kg.get("change_records") or []:
+        if cr not in change_records:
+            change_records.append(cr)
+    mirror_note = f"; mirrored custom files: {[m[0] for m in mirrored]}" if mirrored else ""
     change_records.append({
         "timestamp_utc": utc_now_iso(),
         "stage": "export",
-        "action": f"Exported knowledge_graph.json, CSVs, GraphML, Mermaid, kg_report.md{', kg_preview.png' if preview_path else ''}, and contract-validated result.json (status={final_status}).",
+        "action": f"Exported knowledge_graph.json, CSVs, GraphML, Mermaid, kg_report.md{', kg_preview.png' if preview_path else ''}, and contract-validated result.json (status={final_status}){mirror_note}.",
     })
 
     sources_out = [
@@ -671,6 +914,15 @@ def run_export(
         }
         for p in kg.get("papers", [])
     ]
+
+    topic_str = (kg.get("graph_metadata") or {}).get("topic") or "Multi-paper scientific literature knowledge graph"
+    exec_summary = (
+        f"Constructed an evidence-grounded knowledge graph on '{topic_str}' covering "
+        f"{len(kg.get('papers', []))} independent paper(s), {len(kg.get('nodes', []))} node(s), "
+        f"{len(kg.get('edges', []))} edge(s), {len(kg.get('merge_decisions', []))} cross-paper merge decision(s), "
+        f"and {len(kg.get('non_merge_decisions', []))} guarded non-merge decision(s); executed {queries_count} grounded graph queries "
+        f"(audit_passed={audit_passed})."
+    )
 
     result_updates: Dict[str, Any] = {
         "status": final_status,
@@ -704,7 +956,25 @@ def run_export(
         "preview_image_file": preview_path.name if preview_path else None,
     }
 
-    final_result = preserve_output_contract(case_data, result_updates, existing_result=existing_res)
+    context_bundle = {
+        "kg": kg,
+        "query_results": query_results,
+        "audit_report": audit_report,
+        "inc_log": inc_log,
+        "artifacts": artifacts,
+        "sources_out": sources_out,
+        "uncertainty": uncertainty_items,
+        "change_records": change_records,
+        "executive_summary": exec_summary,
+    }
+
+    final_result = auto_populate_output_contract(
+        case_data=case_data,
+        result_updates=result_updates,
+        context_bundle=context_bundle,
+        contract_values=contract_values,
+        existing_result=existing_res,
+    )
     write_json(res_path, final_result)
     return final_result
 
@@ -717,6 +987,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--output-dir", type=Path, default=DEFAULT_OUTPUT_DIR)
     parser.add_argument("--query-results", type=Path, default=None)
     parser.add_argument("--audit-report", type=Path, default=None)
+    parser.add_argument("--contract-values", type=Path, default=None, help="Optional JSON file with explicit values for custom output_contract keys.")
+    parser.add_argument("--allow-partial", action="store_true", help="Allow exporting honest partial status when audit has errors or queries < 3.")
     parser.add_argument("--no-preview", action="store_true")
     args = parser.parse_args(argv)
 
@@ -727,7 +999,9 @@ def main(argv: Optional[List[str]] = None) -> int:
         output_dir=args.output_dir,
         query_results_path=args.query_results,
         audit_report_path=args.audit_report,
+        contract_values_path=args.contract_values,
         render_preview=not args.no_preview,
+        allow_partial=args.allow_partial,
     )
     print(
         f"[export] status={res['status']} artifacts={len(res['artifacts'])} "

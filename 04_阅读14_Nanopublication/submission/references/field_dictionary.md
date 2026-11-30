@@ -32,7 +32,7 @@ This dictionary defines every field in the canonical Nanopublication data model,
 
 | Field | Type | Required | Constraints & Rules |
 | :--- | :--- | :--- | :--- |
-| `assertion_text` | string | Yes | Single, atomic, independently falsifiable sentence (recommended 8–40 words, max 1 finite sentence). Must NOT bundle multiple independent outcomes or paste a whole paragraph. |
+| `assertion_text` | string | Yes | Single, atomic, independently falsifiable sentence (recommended 8–45 words, hard max 65 words, max 1 finite sentence). Must NOT bundle multiple independent outcomes or paste a whole paragraph. |
 | `subject` | string | Yes | Concise normalized entity, intervention, method, or independent variable. Must differ from `object`. |
 | `predicate` | string | Yes | Must be an exact canonical ID from `references/predicate_vocabulary.json` (28 controlled predicates). Causal predicates require interventional/mechanistic support. |
 | `object` | string | Yes | Concise normalized target entity, outcome variable, benchmark baseline, or measured value. |

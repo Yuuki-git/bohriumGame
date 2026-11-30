@@ -32,6 +32,7 @@ from common import (
     write_text_atomic,
 )
 from analyze_manuscript_citations import (
+    APPENDIX_HEADING_RE,
     REF_HEADING_RE,
     extract_citations_from_text,
     load_manuscript_blocks,
@@ -76,12 +77,12 @@ def _fmt_author_gbt(a: Dict[str, Any]) -> str:
     return f"{fam} {init}".strip() if init else fam
 
 
-def _fmt_authors_gbt(authors: Sequence[Dict[str, Any]], is_zh: bool) -> str:
+def _fmt_authors_gbt(authors: Sequence[Dict[str, Any]], is_zh: bool, with_dot_on_etal: bool = False) -> str:
     if not authors:
         return "佚名" if is_zh else "ANONYMOUS"
     shown = [_fmt_author_gbt(a) for a in authors[:3]]
     if len(authors) > 3:
-        shown.append("等" if is_zh else "et al")
+        shown.append("等" if is_zh else ("et al." if with_dot_on_etal else "et al"))
     return ", ".join(shown)
 
 
@@ -192,8 +193,11 @@ def format_reference_entry(
 
     # --- GB/T 7714-2015 (Sequential Numeric & Author-Year) ---
     if style in ("gbt7714_numeric", "gbt7714_author_year"):
-        authors_str = _fmt_authors_gbt(v.get("authors") or [], is_zh=is_zh)
+        authors_str = _fmt_authors_gbt(v.get("authors") or [], is_zh=is_zh, with_dot_on_etal=(style == "gbt7714_author_year"))
+        raw_type_l = str(v.get("raw_type") or "").strip().lower()
         code = GBT_TYPE_CODE.get(rtype, "Z")
+        if rtype == "journal_article" and (raw_type_l == "j/ol" or (url and not vol and not pages)):
+            code = "J/OL"
         prefix = f"[{number}] " if (style == "gbt7714_numeric" and number is not None) else ""
         head = f"{authors_str}, {year_str}. " if style == "gbt7714_author_year" else f"{authors_str}. "
 
@@ -205,7 +209,9 @@ def format_reference_entry(
                 loc = ", ".join(p for p in [venue, year_str, vol_issue] if p)
             if pages:
                 loc = f"{loc}: {pages}" if loc else pages
-            body = f"{head}{title}[{code}]. {loc}."
+            body = f"{head}{title}[{code}]. {loc}." if loc else f"{head}{title}[{code}]."
+            if code == "J/OL" and url:
+                body += f" {url}."
             if doi:
                 body += f" DOI: {doi}."
         elif rtype == "conference_paper":
@@ -218,7 +224,16 @@ def format_reference_entry(
             body = f"{head}{title}[{code}]{venue_seg}. {tail}." if tail else f"{head}{title}[{code}]{venue_seg}."
             if doi:
                 body += f" DOI: {doi}."
-        elif rtype in ("book", "book_chapter"):
+        elif rtype == "book_chapter":
+            pub_part = ": ".join(p for p in [place, publisher] if p)
+            tail = ", ".join(p for p in [pub_part, year_str if style != "gbt7714_author_year" else ""] if p)
+            if pages:
+                tail = f"{tail}: {pages}" if tail else pages
+            venue_seg = f"//{venue}" if venue else ""
+            body = f"{head}{title}[{code}]{venue_seg}. {tail}." if tail else f"{head}{title}[{code}]{venue_seg}."
+            if doi:
+                body += f" DOI: {doi}."
+        elif rtype == "book":
             pub_part = ": ".join(p for p in [place, publisher] if p)
             tail = ", ".join(p for p in [pub_part, year_str if style != "gbt7714_author_year" else ""] if p)
             if pages:
@@ -231,6 +246,13 @@ def format_reference_entry(
             loc = ": ".join(p for p in [place, inst] if p)
             tail = ", ".join(p for p in [loc, year_str if style != "gbt7714_author_year" else ""] if p)
             body = f"{head}{title}[{code}]. {tail}." if tail else f"{head}{title}[{code}]."
+        elif rtype in ("report", "standard", "patent"):
+            inst = publisher or venue
+            loc = ": ".join(p for p in [place, inst] if p)
+            tail = ", ".join(p for p in [loc, year_str if style != "gbt7714_author_year" else ""] if p)
+            body = f"{head}{title}[{code}]. {tail}." if tail else f"{head}{title}[{code}]."
+            if doi:
+                body += f" DOI: {doi}."
         elif rtype in ("preprint", "webpage"):
             locator = f"https://arxiv.org/abs/{arxiv_id}" if (arxiv_id and not url) else (url or (f"https://doi.org/{doi}" if doi else ""))
             date_tag = f"({year_str})" if style != "gbt7714_author_year" else ""
@@ -743,17 +765,24 @@ def _write_synced_docx(
 
     # Locate original References heading index in DOCX so we can remove old ref lines cleanly
     ref_start_idx: Optional[int] = None
+    ref_end_idx: Optional[int] = None
     for idx, p in enumerate(doc.paragraphs):
-        if REF_HEADING_RE.match(p.text.strip()):
+        st = p.text.strip()
+        if ref_start_idx is None and REF_HEADING_RE.match(st):
             ref_start_idx = idx
-            break
+            continue
+        if ref_start_idx is not None and ref_end_idx is None:
+            style_l = (p.style.name if p.style else "").lower()
+            if APPENDIX_HEADING_RE.match(st) and ("heading" in style_l or st.startswith("附录") or st.lower().startswith("appendix")):
+                ref_end_idx = idx
         if idx in by_idx:
             p.clear()
             _add_formatted_runs_docx(p, by_idx[idx])
 
-    # Remove old references section paragraphs from the end down to ref_start_idx
+    # Remove old references section paragraphs cleanly (preserving any appendix paragraphs after refs)
     if ref_start_idx is not None:
-        for p in list(doc.paragraphs[ref_start_idx:]):
+        slice_end = ref_end_idx if ref_end_idx is not None else len(doc.paragraphs)
+        for p in list(doc.paragraphs[ref_start_idx:slice_end]):
             el = p._element
             el.getparent().remove(el)
 
@@ -771,6 +800,102 @@ def _write_synced_docx(
 # Main Synchronization Pipeline
 # ---------------------------------------------------------------------------
 
+def _sync_bibliography_only(
+    work_dir: Path,
+    manifest: Dict[str, Any],
+    canonical_records: List[Dict[str, Any]],
+    plan: Dict[str, Any],
+    style_override: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Handle pure bibliography deduplication, verification, and style formatting when no manuscript is present."""
+    target_style = style_override or plan.get("target_style") or manifest.get("target_style") or "gbt7714_numeric"
+    is_author_year = target_style in ("apa7", "gbt7714_author_year")
+    prefer_zh = target_style.startswith("gbt7714") or any(is_chinese_record(r) for r in canonical_records)
+
+    exclude_cids: Set[str] = set()
+    for op in plan.get("operations") or []:
+        if (op.get("op") or "").lower() == "delete" and op.get("canonical_id"):
+            exclude_cids.add(op["canonical_id"])
+    if plan.get("exclude_fabricated"):
+        for r in canonical_records:
+            if r.get("verification_status") == "suspected_fabricated":
+                exclude_cids.add(r["canonical_id"])
+
+    selected = [r for r in canonical_records if r["canonical_id"] not in exclude_cids]
+
+    if is_author_year:
+        def ay_sort_key(rec: Dict[str, Any]) -> Tuple[int, str, int, str]:
+            v = _select_record_lang_view(rec, target_style, prefer_zh=prefer_zh)
+            lang_group = 0 if (target_style == "gbt7714_author_year" and is_chinese_record(v)) else 1
+            first_a = surname_to_latin_key(v["authors"][0]) if v.get("authors") else "zzz"
+            yr = v.get("year") or 9999
+            return (lang_group, first_a, yr, normalize_title(v.get("title") or ""))
+
+        selected.sort(key=ay_sort_key)
+
+    cid_to_year_suffix: Dict[str, str] = {r["canonical_id"]: "" for r in selected}
+    if is_author_year:
+        groups: Dict[str, List[str]] = {}
+        for r in selected:
+            lbl = _author_year_label(r, target_style, "", prefer_zh=prefer_zh)
+            groups.setdefault(lbl, []).append(r["canonical_id"])
+        for cids in groups.values():
+            if len(cids) > 1:
+                for idx, cid in enumerate(cids):
+                    cid_to_year_suffix[cid] = chr(ord("a") + idx)
+
+    formatted_refs = [
+        format_reference_entry(
+            rec,
+            style=target_style,
+            number=None if is_author_year else idx,
+            year_suffix=cid_to_year_suffix.get(rec["canonical_id"], ""),
+            prefer_zh_bilingual=prefer_zh,
+        )
+        for idx, rec in enumerate(selected, 1)
+    ]
+
+    ref_heading = plan.get("references_heading") or ("参考文献" if target_style.startswith("gbt7714") else "References")
+    refs_md = f"# {ref_heading}\n\n" + "\n\n".join(formatted_refs) + ("\n" if formatted_refs else "")
+    write_text_atomic(work_dir / "references_formatted.md", refs_md)
+    write_text_atomic(work_dir / "references_canonical.bib", export_bibtex(selected))
+    write_text_atomic(work_dir / "references_canonical.ris", export_ris(selected))
+    write_json_atomic(work_dir / "references_canonical.csl.json", export_csl_json(selected))
+
+    entries = [
+        {
+            "canonical_id": rec["canonical_id"],
+            "citekey": rec["citekey"],
+            "new_number": None if is_author_year else idx,
+            "year_suffix": cid_to_year_suffix.get(rec["canonical_id"], ""),
+            "old_keys": rec.get("alias_keys", [])[:3],
+            "first_appearance_block": "",
+            "cite_count": 0,
+            "change_type": "merged_from_duplicate" if len(rec.get("merged_raw_ids", [])) > 1 else "formatted",
+            "title": rec.get("title", ""),
+        }
+        for idx, rec in enumerate(selected, 1)
+    ]
+
+    renumbering_map = {
+        "schema_version": "2.0",
+        "mode": "bibliography_only",
+        "generated_at": utc_now_iso(),
+        "source_manuscript": None,
+        "synced_manuscript": None,
+        "target_style": target_style,
+        "notation_mode": "standalone_bibliography",
+        "total_cited_references": len(selected),
+        "total_in_text_citations": 0,
+        "entries": entries,
+        "removed_old_references": [],
+        "applied_operations": [],
+        "unresolved_leftovers": [],
+    }
+    write_json_atomic(work_dir / "renumbering_map.json", renumbering_map)
+    return renumbering_map
+
+
 def sync_and_format(
     work_dir: Path,
     style_override: Optional[str] = None,
@@ -779,11 +904,15 @@ def sync_and_format(
 ) -> Dict[str, Any]:
     work_dir = work_dir.resolve()
     manifest = read_json(work_dir / "manifest.json") if (work_dir / "manifest.json").exists() else {}
-    canon_data = read_json(work_dir / "library_canonical.json")
+    canon_data = read_json(work_dir / "library_canonical.json") if (work_dir / "library_canonical.json").exists() else {"records": []}
     canonical_records: List[Dict[str, Any]] = canon_data.get("records", [])
     plan = read_json(work_dir / "citation_plan.json") if (work_dir / "citation_plan.json").exists() else {}
 
-    manuscript_path = Path(manuscript_override or plan.get("manuscript_file") or manifest["primary_manuscript"]["path"]).resolve()
+    ms_candidate = manuscript_override or plan.get("manuscript_file") or (manifest.get("primary_manuscript") or {}).get("path")
+    if not ms_candidate:
+        return _sync_bibliography_only(work_dir, manifest, canonical_records, plan, style_override=style_override)
+
+    manuscript_path = Path(ms_candidate).resolve()
     loaded = load_manuscript_blocks(manuscript_path)
     blocks: List[Dict[str, Any]] = loaded["blocks"]
 

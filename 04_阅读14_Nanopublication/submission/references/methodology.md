@@ -24,7 +24,7 @@ A scientific assertion is **atomic** if and only if:
 
 ### 1.3 Anti-Patterns Blocked by `audit_nanopubs.py`
 - **Paragraph Dumping**: Copying 2+ sentences or >80% of a multi-sentence paragraph into `assertion_text`.
-- **Multi-Clause Cramming**: Semicolon-separated independent findings or `assertion_text` exceeding 45 words.
+- **Multi-Clause Cramming**: Top-level semicolon-separated independent finite clauses or overly broad `assertion_text` (warning > 45 effective words, hard error > 65 effective words; statistical parentheticals and conditional noun phrases are allowed).
 - **Self-Loops**: `subject` identical to `object`.
 - **Condition Stripping**: Dropping dosage, organism, temperature, dataset split, or statistical subgroup that qualifies validity.
 

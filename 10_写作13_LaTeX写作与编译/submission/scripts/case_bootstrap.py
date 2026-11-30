@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
-"""Stage 1 Bootstrap: stage input files, snapshot baseline, probe TeX tools, and checkpoint result.json."""
+"""Stage 1 Bootstrap: stage input files, snapshot baseline, probe TeX tools & CJK fonts, and checkpoint result.json."""
 
 import sys
 
 sys.dont_write_bytecode = True
 
 import argparse
+import re
 import shutil
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Set
 
 from common import (
     DEFAULT_INPUT_DIR,
@@ -25,6 +26,51 @@ from common import (
     write_json,
 )
 
+MATERIAL_DRAFT_EXTS: Set[str] = {".md", ".txt", ".json", ".docx", ".csv", ".tsv", ".yaml", ".yml"}
+LATEX_ASSET_EXTS: Set[str] = {".tex", ".cls", ".sty", ".bst", ".bib", ".png", ".jpg", ".jpeg", ".pdf", ".eps", ".svg"}
+
+
+def extract_requested_outputs(case_data: Dict[str, Any], task_text: str) -> List[str]:
+    """Identify explicit output filenames mentioned in case.json output_contract or task.md."""
+    found: List[str] = []
+    seen: Set[str] = set()
+
+    def _add(val: str) -> None:
+        v = val.strip().strip("`\"'").replace("\\", "/")
+        for prefix in ("/app/output/", "app/output/", "output/", "./"):
+            if v.startswith(prefix):
+                v = v[len(prefix) :]
+        if not v or ".." in v or v.startswith("/") or v in {"result.json"}:
+            return
+        if re.fullmatch(r"[A-Za-z0-9_./\-]+\.(?:pdf|tex|bib|md|json|sh|cls|sty)", v, re.IGNORECASE):
+            if v not in seen:
+                seen.add(v)
+                found.append(v)
+
+    def _walk_obj(obj: Any) -> None:
+        if isinstance(obj, str):
+            _add(obj)
+        elif isinstance(obj, list):
+            for item in obj:
+                _walk_obj(item)
+        elif isinstance(obj, dict):
+            for k, v in obj.items():
+                if k in {"case_id", "id", "task_mode", "mode", "engine"}:
+                    continue
+                _walk_obj(v)
+
+    for top_key in ("output_contract", "expected_outputs", "output_files", "deliverables"):
+        if top_key in case_data:
+            _walk_obj(case_data[top_key])
+
+    # Extract explicit /app/output/<filename> or output/<filename> paths from task.md
+    for m in re.finditer(
+        r"(?:/app/output/|(?<![A-Za-z0-9_/])output/)([A-Za-z0-9_./\-]+\.(?:pdf|tex|bib|md|json))",
+        task_text,
+    ):
+        _add(m.group(1))
+    return found
+
 
 def detect_task_mode(
     project_files: List[Path],
@@ -38,7 +84,11 @@ def detect_task_mode(
 
     tex_files = [p for p in project_files if p.suffix.lower() == ".tex"]
     cls_files = [p for p in project_files if p.suffix.lower() == ".cls"]
-    draft_files = [p for p in (project_files + material_files) if p.suffix.lower() in {".md", ".txt"}]
+    draft_files = [
+        p
+        for p in (project_files + material_files)
+        if p.suffix.lower() in MATERIAL_DRAFT_EXTS and p.name not in {"case.json", "task.md"}
+    ]
 
     has_docclass = False
     tex_total_lines = 0
@@ -49,15 +99,65 @@ def detect_task_mode(
             has_docclass = True
 
     t_low = task_text.lower()
-    if draft_files and (cls_files or "template" in t_low or "模板" in task_text or "迁入" in task_text or "migrate" in t_low):
-        if not has_docclass or tex_total_lines < 80 or "skeleton" in t_low or "draft" in t_low:
+    if draft_files and (
+        cls_files
+        or "template" in t_low
+        or "模板" in task_text
+        or "迁入" in task_text
+        or "迁移" in task_text
+        or "migrate" in t_low
+        or "convert" in t_low
+    ):
+        if not has_docclass or tex_total_lines < 90 or "skeleton" in t_low or "draft" in t_low or "模板" in task_text:
             return "migrate_to_template"
         return "hybrid"
     if not tex_files and draft_files:
         return "author_from_materials"
-    if has_docclass and ("fix" in t_low or "compile" in t_low or "编译" in task_text or "报错" in task_text or "修复" in task_text or not draft_files):
+    if has_docclass and (
+        "fix" in t_low
+        or "compile" in t_low
+        or "debug" in t_low
+        or "编译" in task_text
+        or "报错" in task_text
+        or "修复" in task_text
+        or not draft_files
+    ):
         return "fix_broken_latex"
     return "hybrid" if draft_files and tex_files else "fix_broken_latex"
+
+
+def _select_unwrappable_subproject(input_dir: Path) -> Optional[Path]:
+    """Unwrap input/<subdir> ONLY when it holds the sole LaTeX project without sibling asset dirs."""
+    if not input_dir.exists():
+        return None
+    root_tex = list(input_dir.glob("*.tex"))
+    if root_tex:
+        return None
+
+    for candidate_name in ("project", "latex", "src", "manuscript"):
+        cand = input_dir / candidate_name
+        if not cand.is_dir():
+            continue
+        if not list(cand.rglob("*.tex")):
+            continue
+        # Do NOT unwrap if sibling files/dirs outside cand contain .cls/.sty/.bib/figures/other .tex
+        has_sibling_assets = False
+        for item in input_dir.iterdir():
+            if item == cand or item.name in {"case.json", "task.md"}:
+                continue
+            if item.is_file() and item.suffix.lower() in LATEX_ASSET_EXTS:
+                has_sibling_assets = True
+                break
+            if item.is_dir():
+                for child in item.rglob("*"):
+                    if child.is_file() and child.suffix.lower() in LATEX_ASSET_EXTS:
+                        has_sibling_assets = True
+                        break
+            if has_sibling_assets:
+                break
+        if not has_sibling_assets:
+            return cand
+    return None
 
 
 def bootstrap_case(
@@ -93,15 +193,7 @@ def bootstrap_case(
     if task_md_path.exists():
         task_text, _ = read_text_safe(task_md_path)
 
-    # Determine source root inside input_dir
-    sub_project = None
-    for candidate_name in ("project", "latex", "src", "manuscript"):
-        cand = input_dir / candidate_name
-        if cand.is_dir():
-            root_tex = [p for p in input_dir.glob("*.tex")]
-            if not root_tex:
-                sub_project = cand
-                break
+    sub_project = _select_unwrappable_subproject(input_dir)
 
     if not snapshot_dir.exists():
         snapshot_dir.mkdir(parents=True, exist_ok=True)
@@ -131,7 +223,6 @@ def bootstrap_case(
                 dst.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(src, dst)
 
-        # Copy sibling materials if sub_project was unwrapped
         if sub_project is not None and input_dir.exists():
             for src in sorted(input_dir.rglob("*")):
                 if not src.is_file():
@@ -162,15 +253,17 @@ def bootstrap_case(
                     }
                 )
 
-    toolchain = probe_toolchain(simulate_no_compiler=simulate_no_compiler)
+    toolchain = probe_toolchain(simulate_no_compiler=simulate_no_compiler, work_dir=work_dir)
     task_mode = detect_task_mode(project_files, material_files, case_data, task_text)
     case_id = str(case_data.get("case_id") or case_data.get("id") or "case_default")
+    requested_outputs = extract_requested_outputs(case_data, task_text)
 
     manifest: Dict[str, Any] = {
-        "schema_version": "1.0",
+        "schema_version": "2.0",
         "bootstrapped_at": utc_now_iso(),
         "case_id": case_id,
         "task_mode": task_mode,
+        "requested_outputs": requested_outputs,
         "paths": {
             "input_dir": input_dir.as_posix(),
             "work_dir": work_dir.as_posix(),
@@ -182,7 +275,7 @@ def bootstrap_case(
         },
         "has_case_json": case_json_path.exists(),
         "has_task_md": task_md_path.exists(),
-        "task_excerpt": task_text[:1000],
+        "task_excerpt": task_text[:1200],
         "input_inventory": input_inventory,
         "project_file_count": len(project_files),
         "toolchain": toolchain,
@@ -220,6 +313,8 @@ def bootstrap_case(
             "lualatex": toolchain["tools"]["lualatex"]["available"],
             "bibtex": toolchain["tools"]["bibtex"]["available"],
             "biber": toolchain["tools"]["biber"]["available"],
+            "fandol_available": toolchain["fonts"].get("fandol_available", False),
+            "recommended_ctex_fontset": toolchain["fonts"].get("cjk_font_plan", {}).get("recommended_ctex_fontset"),
         },
     }
     result_obj = preserve_output_contract(case_data, early_payload)
@@ -243,9 +338,11 @@ def main(argv: Optional[List[str]] = None) -> int:
         simulate_no_compiler=args.simulate_no_compiler,
         force_reset=args.force_reset,
     )
+    fplan = manifest["toolchain"]["fonts"].get("cjk_font_plan", {})
     print(
         f"[bootstrap] case_id={manifest['case_id']} mode={manifest['task_mode']} "
-        f"files={manifest['project_file_count']} compiler={manifest['toolchain']['compiler_available']}"
+        f"files={manifest['project_file_count']} compiler={manifest['toolchain']['compiler_available']} "
+        f"ctex_fontset={fplan.get('recommended_ctex_fontset')}"
     )
     return 0
 

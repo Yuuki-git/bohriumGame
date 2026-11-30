@@ -540,7 +540,11 @@ def test_latex_and_docx_and_convert_bib() -> None:
         run_cli(["export", "--work-dir", str(tex_work), "--output-dir", str(tex_out)])
         assert (tex_out / "manuscript_synced.tex").exists()
         assert (tex_out / "references_canonical.bib").exists()
-        print("  [OK] LaTeX .tex canonical \\cite{} deduplication + synced .bib PASSED strict audit!")
+        tex_res = json.loads((tex_out / "result.json").read_text(encoding="utf-8"))
+        assert tex_res["preview_info"] is not None and tex_res["preview_info"]["rendered"] is True, f"LaTeX preview not rendered: {tex_res.get('preview_info')}"
+        assert (tex_out / tex_res["preview_info"]["pdf"]).exists()
+        assert len(tex_res["preview_info"]["pngs"]) >= 1
+        print(f"  [OK] LaTeX .tex canonical \\cite{{}} dedup + real PDF/PNG preview ({tex_res['preview_info']['renderer']}) PASSED strict audit!")
 
         # --- 2B: Word .docx workflow (with real preview rendering!) ---
         import docx  # type: ignore
@@ -590,8 +594,312 @@ def test_latex_and_docx_and_convert_bib() -> None:
         print("  [OK] Standalone convert-bib CLI mode PASSED!")
 
 
+def test_no_bib_embedded_and_inline_case_json() -> None:
+    print("[TEST 3] No-external-.bib embedded raw refs (CN+EN) & pure inline case.json + custom output_contract...")
+    with tempfile.TemporaryDirectory(prefix="cite_v2_inline_") as tmp:
+        root = Path(tmp)
+
+        # --- 3A: Manuscript ONLY (NO external .bib!) with messy raw CN+EN references + duplicate + out-of-order ---
+        nb_in = root / "nobib_in"
+        nb_work = root / "nobib_work"
+        nb_out = root / "nobib_out"
+        nb_in.mkdir()
+        (nb_in / "case.json").write_text(
+            json.dumps({"case_id": "no-bib-raw-01", "target_style": "gbt7714_numeric"}, ensure_ascii=False),
+            encoding="utf-8",
+        )
+        (nb_in / "task.md").write_text(
+            "请整理稿件内的参考文献：去重、按正文首次出现顺序重排、按 GB/T 7714-2015 规范格式化。\n",
+            encoding="utf-8",
+        )
+        # Mix GB/T [J] uppercase Western surname + plain-text APA (no italics!) + [C]// + [M] + [EB/OL] + wrapped multi-line + duplicate!
+        (nb_in / "draft.md").write_text(
+            "# 无外部Bib文件的稿件测试\n\n"
+            "## 1. 引言\n\n"
+            "神经网络代理模型加速了蛋白质结构预测 [2]，而图注意力势函数在分子动力学模拟中表现优异 [1, 4]。"
+            "中文综述对多尺度计算方法进行了系统梳理 [3]，相关会议工作探讨了周期性界面基准 [5]，专著总结了理论基础 [6]，预印本提出了扩散模型 [7]。\n\n"
+            "## 参考文献\n\n"
+            "[1] SMITH J A, LEE K, BROWN A, DAVIS R. Graph Attention Potentials for Molecular Dynamics[J]. "
+            "Journal of Chemical Theory and Computation, 2022, 18(4): 2210-2224.\n"
+            "DOI: 10.1021/acs.jctc.2c00111.\n\n"
+            "[2] Doe, A., & Park, B. (2022). Neural Surrogates for Protein Folding. Nature, 605(7910), 123–129. https://doi.org/10.1038/s41586-022-04801-1\n\n"
+            "[3] 张三, 李四, 王五, 赵六. 多尺度计算材料学研究进展[J]. 计算机学报, 2023, 46(2): 301-315. DOI: 10.11897/SP.J.1016.2023.00301.\n\n"
+            "[4] Smith, J. A., Lee, K., Brown, A., & Davis, R. (2022). Graph Attention Potentials for Molecular Dynamics. "
+            "Journal of Chemical Theory and Computation, 18(4), 2210-2224. https://doi.org/10.1021/acs.jctc.2c00111\n\n"
+            "[5] Patel R, Kim J. Benchmarking Force Fields on Periodic Interfaces[C]//Proceedings of ICLR. New York: OpenReview, 2021: 112-125.\n\n"
+            "[6] Frenkel D, Smit B. Understanding Molecular Simulation[M]. San Diego: Academic Press, 2002: 1-638.\n\n"
+            "[7] Chen M, Wang H. Equivariant Diffusion Models[EB/OL]. arXiv:2304.09876. (2023). https://arxiv.org/abs/2304.09876.\n",
+            encoding="utf-8",
+        )
+
+        run_cli(["auto-sync", "--input-dir", str(nb_in), "--work-dir", str(nb_work), "--output-dir", str(nb_out), "--strict"])
+        synced = (nb_out / "manuscript_synced.md").read_text(encoding="utf-8")
+        # Verify duplicate [1] and [4] collapsed (7 -> 6 unique refs!)
+        renum = json.loads((nb_out / "renumbering_map.json").read_text(encoding="utf-8"))
+        assert renum["total_cited_references"] == 6, f"Expected 6 deduplicated refs, got {renum['total_cited_references']}"
+        # Verify Western author "SMITH J A" was NOT mangled into "A S J"!!
+        assert "SMITH J A, LEE K, BROWN A, et al." in synced, f"GB/T 7714 Western author mangled:\n{synced}"
+        assert "A S J" not in synced, f"Surname/initials reversal bug detected!\n{synced}"
+        # Verify plain-text APA entry got parsed cleanly into GB/T 7714 with volume 605(7910): 123-129 and DOE A, PARK B!
+        assert "DOE A, PARK B." in synced and "605(7910): 123-129" in synced, f"Plain-text APA parsing failed:\n{synced}"
+        assert "张三, 李四, 王五, 等." in synced, f"Chinese 3-author '等' missing:\n{synced}"
+        assert "[C]//Proceedings of ICLR" in synced and "[M]." in synced and "[EB/OL]." in synced
+        print("  [OK] No-external-.bib manuscript (messy CN+EN GB/T/APA/wrapped lines + dedup + GB/T 7714) PASSED strict audit!")
+
+        # --- 3B: Pure inline case.json (NO standalone .md/.bib files!) + complex output_contract + requested output filenames ---
+        in_dir = root / "inline_in"
+        in_work = root / "inline_work"
+        in_out = root / "inline_out"
+        in_dir.mkdir()
+        inline_case = {
+            "case_id": "inline-contract-v2",
+            "target_style": "gbt7714_numeric",
+            "manuscript_text": (
+                "# 内嵌稿件测试\n\n"
+                "## 引言\n\n"
+                "研究表明图神经网络提升了分子模拟效率 [1]，且扩散模型在晶体生成中有效 [2]。\n"
+            ),
+            "references": [
+                {
+                    "id": "k1",
+                    "type": "article-journal",
+                    "title": "Graph Potentials for Molecular Simulation",
+                    "author": [{"family": "Smith", "given": "John A."}],
+                    "container-title": "JCTC",
+                    "issued": {"date-parts": [[2022]]},
+                    "volume": "18",
+                    "issue": "4",
+                    "page": "100-115",
+                    "DOI": "10.1021/acs.jctc.2c00111",
+                    "abstract": "Graph neural potentials improve molecular simulation efficiency.",
+                },
+                {
+                    "id": "k2",
+                    "type": "article-journal",
+                    "title": "Crystal Diffusion Models",
+                    "author": [{"family": "Chen", "given": "Mei"}],
+                    "container-title": "Nature Machine Intelligence",
+                    "issued": {"date-parts": [[2024]]},
+                    "volume": "6",
+                    "page": "180-192",
+                    "DOI": "10.1038/s42256-024-00801-2",
+                    "abstract": "Diffusion models are effective for inorganic crystal generation.",
+                },
+            ],
+            "output_files": ["revised_manuscript.md", "clean_library.bib", "verification_summary.md"],
+            "output_contract": {
+                "contract_version": "2026.2",
+                "references": None,
+                "bibliography": None,
+                "dedup_decisions": None,
+                "renumbering_map": None,
+                "claim_alignments": None,
+                "verification_report": None,
+                "revised_manuscript": None,
+                "issues": None,
+                "custom_override_field": None,
+                "properties": {
+                    "formatted_bibliography": {"type": "string"},
+                    "cited_references": {"type": "array"},
+                },
+            },
+        }
+        (in_dir / "case.json").write_text(json.dumps(inline_case, ensure_ascii=False, indent=2), encoding="utf-8")
+        (in_dir / "task.md").write_text("输出 `/app/output/revised_manuscript.md` 与 `/app/output/clean_library.bib`。\n", encoding="utf-8")
+        cv_file = root / "cv.json"
+        cv_file.write_text(json.dumps({"custom_override_field": "explicit_scholarly_verdict_ok"}), encoding="utf-8")
+
+        run_cli([
+            "auto-sync",
+            "--input-dir", str(in_dir),
+            "--work-dir", str(in_work),
+            "--output-dir", str(in_out),
+            "--contract-values", str(cv_file),
+            "--strict",
+        ])
+        res = json.loads((in_out / "result.json").read_text(encoding="utf-8"))
+        assert res["status"] == "completed"
+        assert res["contract_version"] == "2026.2"
+        # Verify ZERO None stubs on populated contract keys!
+        for k in ("references", "bibliography", "dedup_decisions", "renumbering_map", "claim_alignments", "verification_report", "revised_manuscript", "issues", "formatted_bibliography", "cited_references"):
+            assert res.get(k) is not None, f"Contract field '{k}' was left None!"
+        assert isinstance(res["references"], list) and len(res["references"]) == 2
+        assert isinstance(res["cited_references"], list) and len(res["cited_references"]) == 2
+        assert isinstance(res["formatted_bibliography"], str) and "[J]." in res["formatted_bibliography"]
+        assert res["custom_override_field"] == "explicit_scholarly_verdict_ok"
+        # Verify explicit requested filenames mirrored under output_dir!
+        for mf in ("revised_manuscript.md", "clean_library.bib", "verification_summary.md"):
+            assert (in_out / mf).exists(), f"Requested output filename not mirrored: {mf}"
+        print("  [OK] Inline case.json ingestion + zero-null output_contract auto-population + --contract-values + filename mirroring PASSED!")
+
+
+def test_pubmed_nbib_anomalies_and_bib_only_mode() -> None:
+    print("[TEST 4] PubMed .nbib + multi-format bibliography-only mode + metadata anomaly detection...")
+    with tempfile.TemporaryDirectory(prefix="cite_v2_nbib_") as tmp:
+        root = Path(tmp)
+        in_dir = root / "nbib_in"
+        work_dir = root / "nbib_work"
+        out_dir = root / "nbib_out"
+        in_dir.mkdir()
+
+        (in_dir / "case.json").write_text(
+            json.dumps({
+                "case_id": "pubmed-anomaly-audit-01",
+                "target_style": "gbt7714_numeric",
+                "output_contract": {"verification_report": None, "references": None, "issues": None},
+            }, ensure_ascii=False),
+            encoding="utf-8",
+        )
+        (in_dir / "task.md").write_text("核验多格式文献库（含 PubMed .nbib）元数据异常、去重并输出 GB/T 7714—2015。\n", encoding="utf-8")
+
+        # PubMed MEDLINE .nbib (2 records: 1 duplicates .bib via DOI, 1 has inverted pages 120-105!)
+        nbib_text = (
+            "PMID- 36123456\n"
+            "TI  - Graph Attention Potentials for Molecular\n"
+            "      Dynamics Simulations.\n"
+            "FAU - Smith, John A\n"
+            "AU  - Smith JA\n"
+            "FAU - Lee, Kevin\n"
+            "AU  - Lee K\n"
+            "JT  - Journal of Chemical Theory and Computation\n"
+            "DP  - 2022 Apr\n"
+            "VI  - 18\n"
+            "IP  - 4\n"
+            "PG  - 2210-2224\n"
+            "AID - 10.1021/acs.jctc.2c00111 [doi]\n"
+            "AB  - Graph attention neural potentials accelerate molecular dynamics.\n"
+            "LA  - eng\n"
+            "PT  - Journal Article\n\n"
+            "PMID- 37999999\n"
+            "TI  - Inverted Pagination Clinical Trial Study.\n"
+            "FAU - Brown, Alice\n"
+            "AU  - Brown A\n"
+            "FAU - Brown, Alice\n"
+            "AU  - Brown A\n"
+            "JT  - Nature Medicine\n"
+            "DP  - 2018 Jan\n"
+            "VI  - 29\n"
+            "IP  - 1\n"
+            "PG  - 120-105\n"
+            "AID - 10.1038/s41591-023-02100-1 [doi]\n"
+            "LA  - eng\n"
+            "PT  - Journal Article\n"
+        )
+        (in_dir / "pubmed_export.nbib").write_text(nbib_text, encoding="utf-8")
+
+        # BibTeX with:
+        #  - DOI duplicate of PMID 36123456 BUT conflicting pages (2210-2299) and reversed author order (Lee, Smith)!
+        #  - arXiv preprint claiming year 2019 with arXiv:2304.12345 (year-arXiv mismatch!)
+        #  - Homonymous authors Zhang, Wei 2022 vs 2023 (distinct DOIs -> must NOT merge!)
+        bib_text = (
+            "@article{smith_conflict,\n"
+            "  author = {Lee, Kevin and Smith, John A.},\n"
+            "  title = {Graph Attention Potentials for Molecular Dynamics Simulations},\n"
+            "  journal = {Journal of Chemical Theory and Computation},\n"
+            "  year = {2022},\n"
+            "  volume = {18},\n"
+            "  number = {4},\n"
+            "  pages = {2210--2299},\n"
+            "  doi = {10.1021/acs.jctc.2c00111}\n"
+            "}\n\n"
+            "@misc{arxiv_mismatch,\n"
+            "  author = {Wang, Lin},\n"
+            "  title = {Preprint Year Conflict Check},\n"
+            "  eprint = {2304.12345},\n"
+            "  archivePrefix = {arXiv},\n"
+            "  year = {2019}\n"
+            "}\n\n"
+            "@article{zhang_a,\n"
+            "  author = {Zhang, Wei},\n"
+            "  title = {Electrocatalysis Model A},\n"
+            "  journal = {ACS Catalysis},\n"
+            "  year = {2022},\n"
+            "  volume = {12},\n"
+            "  pages = {100--110},\n"
+            "  doi = {10.1021/acscatal.2c00100}\n"
+            "}\n\n"
+            "@article{zhang_b,\n"
+            "  author = {Zhang, Wei},\n"
+            "  title = {Solid Electrolyte Study B},\n"
+            "  journal = {Journal of Power Sources},\n"
+            "  year = {2023},\n"
+            "  volume = {550},\n"
+            "  pages = {232100},\n"
+            "  doi = {10.1016/j.jpowsour.2023.232100}\n"
+            "}\n"
+        )
+        (in_dir / "extra.bib").write_text(bib_text, encoding="utf-8")
+
+        # Run full pipeline in bibliography_only mode (zero manuscript files!)
+        run_cli(["prepare", "--input-dir", str(in_dir), "--work-dir", str(work_dir), "--output-dir", str(out_dir)])
+        run_cli(["verify-library", "--work-dir", str(work_dir), "--output-dir", str(out_dir)])
+        run_cli(["sync", "--work-dir", str(work_dir)])
+        run_cli(["audit", "--work-dir", str(work_dir), "--strict"])
+        run_cli(["export", "--work-dir", str(work_dir), "--output-dir", str(out_dir)])
+
+        meta = json.loads((out_dir / "metadata_audit.json").read_text(encoding="utf-8"))
+        dedup = json.loads((out_dir / "dedup_decisions.json").read_text(encoding="utf-8"))
+        all_issue_codes = {iss["code"] for rec in meta["records"] for iss in rec.get("issues", [])}
+
+        # Verify PubMed .nbib + .bib merged (6 raw -> 5 canonical) and homonymous Zhang, Wei protected!
+        assert dedup["summary"]["raw_records"] == 6, f"Expected 6 raw records, got {dedup['summary']['raw_records']}"
+        assert dedup["summary"]["canonical_records"] == 5, f"Expected 5 canonical records, got {dedup['summary']['canonical_records']}"
+        assert dedup["summary"]["rejected_near_duplicates_count"] >= 1
+
+        # Verify ALL injected anomalies were caught deterministically!
+        for code in (
+            "invalid_page_range",
+            "doi_year_mismatch",
+            "duplicate_author_in_entry",
+            "arxiv_year_mismatch",
+            "cross_source_pages_conflict",
+            "cross_source_author_order_conflict",
+        ):
+            assert code in all_issue_codes, f"Anomaly detector missed '{code}'! Detected: {sorted(all_issue_codes)}"
+
+        assert (out_dir / "verification_report.md").exists()
+        res = json.loads((out_dir / "result.json").read_text(encoding="utf-8"))
+        assert res["status"] == "completed"
+        assert res["verification_report"] is not None and len(res["issues"]) >= 5
+        print(f"  [OK] PubMed .nbib + bibliography-only mode + {len(all_issue_codes)} anomaly codes PASSED 100%!")
+
+
+def test_plan_edit_cli_helper() -> None:
+    print("[TEST 5] Zero-JSON-error plan-edit CLI helper...")
+    with tempfile.TemporaryDirectory(prefix="cite_v2_planedit_") as tmp:
+        root = Path(tmp)
+        in_dir = root / "in"
+        work_dir = root / "work"
+        out_dir = root / "out"
+        build_synthetic_case(in_dir)
+
+        run_cli(["prepare", "--input-dir", str(in_dir), "--work-dir", str(work_dir), "--output-dir", str(out_dir)])
+        analysis = json.loads((work_dir / "manuscript_analysis.json").read_text(encoding="utf-8"))
+        canon = json.loads((work_dir / "library_canonical.json").read_text(encoding="utf-8"))
+        intro_b = next(b for b in analysis["blocks"] if "94.6%" in b["text"])
+        zhang_cat = next(r for r in canon["records"] if r["doi"] == "10.1021/acscatal.2c00555")
+
+        # Use plan-edit CLI (ZERO manual JSON editing!)
+        run_cli([
+            "plan-edit",
+            "--work-dir", str(work_dir),
+            "--insert-block", intro_b["block_id"],
+            "--after", "94.6%的选择性筛选准确率",
+            "--refs", zhang_cat["canonical_id"],
+            "--reason", "Anchor catalysis selectivity benchmark",
+            "--auto-clean-dangling",
+            "--remove-fabricated",
+        ])
+        run_cli(["sync", "--work-dir", str(work_dir)])
+        run_cli(["audit", "--work-dir", str(work_dir), "--strict"])
+        run_cli(["export", "--work-dir", str(work_dir), "--output-dir", str(out_dir)])
+        synced = (out_dir / "manuscript_synced.md").read_text(encoding="utf-8")
+        assert "[99]" not in synced and "94.6%的选择性筛选准确率[3]" in synced
+        print("  [OK] plan-edit CLI helper (insert + auto-clean-dangling + remove-fabricated) PASSED strict audit!")
+
+
 def test_harbor_submission_compliance() -> None:
-    print("[TEST 3] Strict Harbor submission compliance audit on submission/ ...")
+    print("[TEST 6] Strict Harbor submission compliance & extension-allowlist audit on submission/ ...")
     assert SUBMISSION_DIR.exists(), "submission/ directory missing"
 
     skill_md = SUBMISSION_DIR / "SKILL.md"
@@ -603,6 +911,7 @@ def test_harbor_submission_compliance() -> None:
     assert re.search(r"^name:\s*reference-citation-management\s*$", fm, re.M), "Invalid name in SKILL.md frontmatter"
     assert re.search(r"^description:\s*.{40,}", fm, re.M), "Missing or too-short description in SKILL.md frontmatter"
 
+    allowed_exts = {".md", ".py", ".json", ".txt", ".yaml", ".yml", ".bib", ".tex", ".csv"}
     forbidden_substrings = ("d:\\GAME", "d:/GAME", "D:\\GAME", "D:/GAME", "C:\\Users", "/app/submission")
     all_files: List[Path] = []
     total_bytes = 0
@@ -613,6 +922,7 @@ def test_harbor_submission_compliance() -> None:
             assert p.name != "__pycache__", f"__pycache__ forbidden in submission/: {p}"
             continue
         assert p.suffix != ".pyc", f".pyc forbidden in submission/: {p}"
+        assert p.suffix.lower() in allowed_exts, f"Disallowed file extension in submission/: {p}"
         all_files.append(p)
         sz = p.stat().st_size
         total_bytes += sz
@@ -636,13 +946,16 @@ def test_harbor_submission_compliance() -> None:
 
     print(
         f"  [OK] Harbor compliance 100% PASSED: {len(all_files)} UTF-8 text files "
-        f"(<=50), {total_bytes / 1024:.1f} KB total (<=2048 KB), 0 symlinks, 0 __pycache__, 0 hardcoded paths!"
+        f"(<=50), {total_bytes / 1024:.1f} KB total (<=2048 KB), allowlisted extensions only, 0 symlinks, 0 __pycache__, 0 hardcoded paths!"
     )
 
 
 def main() -> int:
     test_full_lifecycle_and_fault_injection()
     test_latex_and_docx_and_convert_bib()
+    test_no_bib_embedded_and_inline_case_json()
+    test_pubmed_nbib_anomalies_and_bib_only_mode()
+    test_plan_edit_cli_helper()
     test_harbor_submission_compliance()
     print("\nALL TESTS PASSED 100%!")
     return 0

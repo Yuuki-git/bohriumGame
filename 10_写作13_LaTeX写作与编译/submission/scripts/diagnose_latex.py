@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Deep Multi-Error LaTeX Diagnostics: full TeX file-stack .log/.blg/.fls parser + cascade separator."""
+"""Deep Multi-Error LaTeX Diagnostics (V2): full file-stack .log/.blg/.fls + glyph/layout QA + cascade separator."""
 
 import sys
 
@@ -14,6 +14,7 @@ from common import (
     DEFAULT_WORK_DIR,
     read_json,
     read_text_safe,
+    recommend_cjk_substitute,
     rel_posix,
     utc_now_iso,
     write_json,
@@ -23,7 +24,7 @@ ROOT_CAUSE_DESCRIPTIONS: Dict[str, str] = {
     "E01_MISSING_CLASS_OR_STY": "Missing document class (.cls) or style package (.sty)",
     "E02_PACKAGE_OPTION_CLASH": "Incompatible duplicate package loading / option clash",
     "E03_PACKAGE_LOAD_ORDER_OR_CONFLICT": "Invalid package load order or macro redefinition conflict",
-    "E04_ENGINE_OR_FONT_MISMATCH": "TeX engine mismatch (CJK/fontspec) or missing system font",
+    "E04_ENGINE_OR_FONT_MISMATCH": "TeX engine mismatch (CJK/fontspec), missing font, or missing glyph",
     "E05_UNDEFINED_CONTROL_SEQUENCE": "Undefined macro / control sequence",
     "E06_ILLEGAL_NESTED_OR_MATH_MODE": "Illegal math-mode transition, nested display math, or delimiter mismatch",
     "E07_TABULAR_ALIGNMENT_OR_COLSPEC": "Tabular alignment tab (&) overflow or column-spec error",
@@ -32,7 +33,7 @@ ROOT_CAUSE_DESCRIPTIONS: Dict[str, str] = {
     "E10_FLOAT_LABEL_CAPTION_ORDER": "\\label placed before \\caption inside float (broken cross-reference target)",
     "E11_BIBLIOGRAPHY_SYNTAX_OR_ENGINE": "BibTeX/Biber database syntax error or engine mismatch",
     "E12_UNRESOLVED_CITATION_OR_REF": "Undefined citation key or cross-reference label",
-    "E13_LAYOUT_OVERFLOW_OR_RESIZE_ABUSE": "Overfull box overflow, oversized float, or extreme \\resizebox shrinking",
+    "E13_LAYOUT_OVERFLOW_OR_RESIZE_ABUSE": "Overfull box overflow, PDF margin clipping, blank page, or extreme \\resizebox",
     "E14_CONVERGENCE_RERUN_NEEDED": "Cross-reference or bibliography labels require an additional TeX pass",
 }
 
@@ -49,20 +50,36 @@ UNDEF_CITE_RE = re.compile(
     r"(?:LaTeX|Package natbib) Warning: Citation [`']([^']+)' on page (\d+) undefined(?: on input line (\d+))?"
 )
 BIBLATEX_CITE_UNDEF_RE = re.compile(r"LaTeX Warning: Citation '([^']+)' on page (\d+) undefined")
-OVERFULL_HBOX_RE = re.compile(
+MULTIPLY_DEF_LBL_RE = re.compile(r"LaTeX Warning: Label [`']([^']+)' multiply defined")
+
+OVERFULL_HBOX_PARA_RE = re.compile(
     r"Overfull \\hbox \(([0-9.]+)pt too wide\) in (?:paragraph|alignment) at lines (\d+)--(\d+)"
+)
+OVERFULL_HBOX_LINE_RE = re.compile(
+    r"Overfull \\hbox \(([0-9.]+)pt too wide\) detected at line (\d+)"
+)
+OVERFULL_HBOX_OUT_RE = re.compile(
+    r"Overfull \\hbox \(([0-9.]+)pt too wide\) has occurred while \\output is active"
 )
 OVERFULL_VBOX_RE = re.compile(r"Overfull \\vbox \(([0-9.]+)pt too high\)")
 FLOAT_TOO_LARGE_RE = re.compile(r"LaTeX Warning: Float too large for page by ([0-9.]+)pt(?: on input line (\d+))?")
+MISSING_CHAR_RE = re.compile(r"Missing character: There is no (.+?) in font ([^!\n]+)!?")
+FONT_NOT_FOUND_RE = re.compile(
+    r'(?:The font|Font)\s+"?([^"\n]+?)"?\s+(?:cannot be found|not found|not loadable)',
+    re.IGNORECASE,
+)
 
 RERUN_PATTERNS = [
     re.compile(r"Label\(s\) may have changed\. Rerun to get cross-references right", re.IGNORECASE),
-    re.compile(r"Rerun to get (?:cross-references|citations|the bars|outlines) (?:right|correct)", re.IGNORECASE),
+    re.compile(r"Rerun to get (?:cross-references|citations|the bars|outlines|page numbers) (?:right|correct)", re.IGNORECASE),
     re.compile(r"Package rerunfilecheck Warning: File .* has changed", re.IGNORECASE),
     re.compile(r"Table widths have changed\. Rerun LaTeX", re.IGNORECASE),
     re.compile(r"Please \(re\)run Biber on the file", re.IGNORECASE),
     re.compile(r"Citation\(s\) may have changed", re.IGNORECASE),
+    re.compile(r"Rerun LaTeX\.", re.IGNORECASE),
 ]
+
+BIBER_RERUN_RE = re.compile(r"Please \(re\)run Biber on the file", re.IGNORECASE)
 
 
 def _normalize_reported_path(raw_path: str, project_files_set: Set[str], tex_workdir_rel: str) -> Optional[str]:
@@ -75,17 +92,20 @@ def _normalize_reported_path(raw_path: str, project_files_set: Set[str], tex_wor
         pref = f"{tex_workdir_rel.rstrip('/')}/{p}"
         if pref in project_files_set:
             return pref
-    # Check suffix match against known project relative paths
     for known in project_files_set:
         if p.endswith("/" + known) or p == known:
             return known
     return None
 
 
-def classify_tex_error(msg: str, context_lines: List[str]) -> Tuple[str, str, Optional[str]]:
+def classify_tex_error(
+    msg: str,
+    context_lines: List[str],
+    toolchain: Optional[Dict[str, Any]] = None,
+) -> Tuple[str, str, Optional[str]]:
     """Map raw TeX error message + context into (code, suggested_fix, extracted_detail)."""
     m_low = msg.lower()
-    joined_ctx = "\n".join(context_lines)
+    joined_ctx = "\n".join([msg] + context_lines)
 
     # E01: Missing .cls or .sty or file
     m_not_found = re.search(r"File [`']([^']+)' not found", msg)
@@ -94,12 +114,12 @@ def classify_tex_error(msg: str, context_lines: List[str]) -> Tuple[str, str, Op
         if fname.endswith((".cls", ".sty", ".bst", ".def", ".clo")):
             return (
                 "E01_MISSING_CLASS_OR_STY",
-                f"Verify spelling of '{fname}', supply it in the project root, or replace with a standard TeX Live package.",
+                f"Verify spelling of '{fname}', supply it in the project directory, or replace with a standard TeX Live package.",
                 fname,
             )
         return (
             "E09_MISSING_SUBFILE_OR_GRAPHIC",
-            f"Check relative path and extension for '{fname}' from the main .tex directory.",
+            f"Check relative path, \\graphicspath, and extension for '{fname}' from the main .tex directory.",
             fname,
         )
 
@@ -109,37 +129,48 @@ def classify_tex_error(msg: str, context_lines: List[str]) -> Tuple[str, str, Op
         pkg = m_clash.group(1).strip(".")
         return (
             "E02_PACKAGE_OPTION_CLASH",
-            f"Consolidate '\\usepackage[...]' options for '{pkg}' or place '\\PassOptionsToPackage{{...}}{{{pkg}}}' before any package/style that loads '{pkg}'.",
+            f"Consolidate '\\usepackage[...]' options for '{pkg}' or place '\\PassOptionsToPackage{{...}}{{{pkg}}}' before any package/style that loads '{pkg}' (or run `autofix`).",
             pkg,
         )
 
     # E03: Command already defined / package conflict
-    if "already defined" in m_low or "cleveref" in m_low and "hyperref" in m_low:
+    if "already defined" in m_low or ("cleveref" in m_low and "hyperref" in m_low):
         return (
             "E03_PACKAGE_LOAD_ORDER_OR_CONFLICT",
             "Resolve conflicting macro definitions or fix package load order (load 'hyperref' before 'cleveref'; avoid loading 'algorithm2e' with 'algpseudocode').",
             None,
         )
 
-    # E04: Engine or font mismatch
-    if any(
+    # E04: Engine or font mismatch (including fontspec font-not-found!)
+    m_fnf = FONT_NOT_FOUND_RE.search(joined_ctx)
+    if m_fnf or any(
         kw in m_low
         for kw in (
             "requires xetex",
             "requires luatex",
             "critical package ctex error",
             "critical package fontspec error",
+            "package fontspec error",
+            "package ctex error",
+            "fontset",
             "unicode character",
             "font ",
             "metric (tfm) file",
             "cannot-use-pdftex",
         )
     ):
-        return (
-            "E04_ENGINE_OR_FONT_MISMATCH",
-            "Compile with 'xelatex' (or 'lualatex') for CJK/fontspec/UTF-8 documents, or substitute a verified installed font from 'fc-list'.",
-            None,
-        )
+        missing_font = m_fnf.group(1).strip() if m_fnf else None
+        sub = recommend_cjk_substitute(missing_font, toolchain) if (missing_font and toolchain) else None
+        if missing_font and sub:
+            fix = (
+                f"Font '{missing_font}' is unavailable on this host. Substitute verified installed font '{sub}' "
+                f"(or use 'fontset=fandol' for ctex), or run `autofix`."
+            )
+        elif missing_font:
+            fix = f"Font '{missing_font}' is unavailable on this host; replace with an installed font from manifest.json['toolchain']['fonts']."
+        else:
+            fix = "Compile with 'xelatex' (or 'lualatex') for CJK/fontspec/UTF-8 documents, or substitute a verified installed font from 'fc-list'."
+        return ("E04_ENGINE_OR_FONT_MISMATCH", fix, missing_font)
 
     # E05: Undefined control sequence
     if "undefined control sequence" in m_low:
@@ -177,7 +208,7 @@ def classify_tex_error(msg: str, context_lines: List[str]) -> Tuple[str, str, Op
         if "align" in m_low or "nesting of equation" in m_low or "allowed only in paragraph mode" in m_low:
             return (
                 "E06_ILLEGAL_NESTED_OR_MATH_MODE",
-                "Do not nest 'align'/'gather' inside 'equation'; use 'aligned' or 'split' inside 'equation', or standalone 'align'.",
+                "Do not nest 'align'/'gather' inside 'equation'; use 'aligned' or 'split' inside 'equation', or standalone 'align' (or run `autofix`).",
                 None,
             )
         return (
@@ -242,6 +273,7 @@ def parse_tex_log(
     project_files_set: Set[str],
     tex_workdir_rel: str = ".",
     default_main: str = "main.tex",
+    toolchain: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Parse an entire TeX .log file without stopping at the first error."""
     if not log_path.exists():
@@ -250,10 +282,13 @@ def parse_tex_log(
             "errors": [],
             "undefined_references": [],
             "undefined_citations": [],
+            "multiply_defined_labels": [],
+            "missing_characters": [],
             "overfull_hboxes": [],
             "overfull_vboxes": [],
             "float_overflows": [],
             "rerun_needed": False,
+            "biber_rerun_needed": False,
             "rerun_reasons": [],
             "loaded_packages": [],
             "documentclass_version": None,
@@ -264,8 +299,7 @@ def parse_tex_log(
     lines = text.split("\n")
     n_lines = len(lines)
 
-    # Track TeX (./subfile.tex ... ) stack safely using inner non-file paren counters
-    file_stack: List[List[Any]] = [[default_main, 0]]  # [project_rel_or_ext, non_file_open_parens]
+    file_stack: List[List[Any]] = [[default_main, 0]]
 
     def current_project_file() -> str:
         for entry in reversed(file_stack):
@@ -274,7 +308,6 @@ def parse_tex_log(
         return default_main
 
     def update_file_stack_from_line(ln: str) -> None:
-        # Ignore snippet/context lines starting with 'l.<num>' so unmatched math parens in user code don't skew stack
         if L_NUM_RE.match(ln):
             return
         i = 0
@@ -306,10 +339,13 @@ def parse_tex_log(
     errors: List[Dict[str, Any]] = []
     undef_refs: List[Dict[str, Any]] = []
     undef_cites: List[Dict[str, Any]] = []
+    mult_labels: List[str] = []
+    missing_chars: List[Dict[str, Any]] = []
     overfull_hboxes: List[Dict[str, Any]] = []
     overfull_vboxes: List[Dict[str, Any]] = []
     float_overflows: List[Dict[str, Any]] = []
     rerun_reasons: List[str] = []
+    biber_rerun_needed = False
     loaded_packages: List[Dict[str, str]] = []
     seen_pkgs: Set[str] = set()
     docclass_ver: Optional[str] = None
@@ -320,7 +356,6 @@ def parse_tex_log(
         ln = lines[idx]
         cur_file_before = current_project_file()
 
-        # Package & class versions
         if ln.startswith("Document Class:"):
             docclass_ver = ln[len("Document Class:") :].strip()
         elif ln.startswith("Package:"):
@@ -330,13 +365,13 @@ def parse_tex_log(
                 seen_pkgs.add(parts[0])
                 loaded_packages.append({"name": parts[0], "version": parts[1] if len(parts) > 1 else ""})
 
-        # Check rerun patterns
+        if BIBER_RERUN_RE.search(ln):
+            biber_rerun_needed = True
         for rp in RERUN_PATTERNS:
             if rp.search(ln):
                 if ln.strip() not in rerun_reasons:
                     rerun_reasons.append(ln.strip())
 
-        # Undefined refs & cites
         m_ur = UNDEF_REF_RE.search(ln)
         if m_ur:
             undef_refs.append(
@@ -369,18 +404,60 @@ def parse_tex_log(
                     }
                 )
 
-        # Overfull boxes & float overflows
-        m_oh = OVERFULL_HBOX_RE.search(ln)
-        if m_oh:
-            overfull_hboxes.append(
+        m_ml = MULTIPLY_DEF_LBL_RE.search(ln)
+        if m_ml and m_ml.group(1) not in mult_labels:
+            mult_labels.append(m_ml.group(1))
+
+        # Silent missing-glyph detection (causes blank space or tofu box even with exit 0!)
+        m_mc = MISSING_CHAR_RE.search(ln)
+        if m_mc:
+            missing_chars.append(
                 {
-                    "pt": float(m_oh.group(1)),
-                    "line_start": int(m_oh.group(2)),
-                    "line_end": int(m_oh.group(3)),
+                    "char": m_mc.group(1).strip(),
+                    "font": m_mc.group(2).strip(),
                     "file": cur_file_before,
                     "raw": ln.strip(),
                 }
             )
+
+        # Overfull \hbox (all 3 TeX formats!)
+        m_oh_p = OVERFULL_HBOX_PARA_RE.search(ln)
+        if m_oh_p:
+            overfull_hboxes.append(
+                {
+                    "pt": float(m_oh_p.group(1)),
+                    "line_start": int(m_oh_p.group(2)),
+                    "line_end": int(m_oh_p.group(3)),
+                    "file": cur_file_before,
+                    "raw": ln.strip(),
+                }
+            )
+        else:
+            m_oh_l = OVERFULL_HBOX_LINE_RE.search(ln)
+            if m_oh_l:
+                lno = int(m_oh_l.group(2))
+                overfull_hboxes.append(
+                    {
+                        "pt": float(m_oh_l.group(1)),
+                        "line_start": lno,
+                        "line_end": lno,
+                        "file": cur_file_before,
+                        "raw": ln.strip(),
+                    }
+                )
+            else:
+                m_oh_o = OVERFULL_HBOX_OUT_RE.search(ln)
+                if m_oh_o:
+                    overfull_hboxes.append(
+                        {
+                            "pt": float(m_oh_o.group(1)),
+                            "line_start": 1,
+                            "line_end": 1,
+                            "file": cur_file_before,
+                            "raw": ln.strip(),
+                        }
+                    )
+
         m_ov = OVERFULL_VBOX_RE.search(ln)
         if m_ov:
             overfull_vboxes.append({"pt": float(m_ov.group(1)), "file": cur_file_before, "raw": ln.strip()})
@@ -395,12 +472,11 @@ def parse_tex_log(
                 }
             )
 
-        # File:line: error OR ! error
         m_fle = FILE_LINE_ERR_RE.match(ln)
         m_bang = BANG_ERR_RE.match(ln) if not m_fle else None
 
         if m_fle or m_bang:
-            ctx = lines[idx + 1 : min(n_lines, idx + 9)]
+            ctx = lines[idx + 1 : min(n_lines, idx + 10)]
             if m_fle:
                 raw_f = m_fle.group("file")
                 err_line = int(m_fle.group("line"))
@@ -423,7 +499,7 @@ def parse_tex_log(
                     snippet = lm.group("snippet").strip()
                     break
 
-            code, fix, detail = classify_tex_error(err_msg, ctx)
+            code, fix, detail = classify_tex_error(err_msg, ctx, toolchain=toolchain)
             is_fatal_noise = any(
                 noise in err_msg.lower()
                 for noise in ("emergency stop", "fatal error occurred, no output pdf file produced")
@@ -436,7 +512,7 @@ def parse_tex_log(
                     "file": target_file,
                     "line": err_line,
                     "snippet": snippet[:140] or err_msg[:140],
-                    "message": err_msg + (f" (macro: {detail})" if detail and detail not in err_msg else ""),
+                    "message": err_msg + (f" (detail: {detail})" if detail and detail not in err_msg else ""),
                     "suggested_fix": fix,
                     "macro_origin": macro_origin,
                     "is_fatal_tail": is_fatal_noise,
@@ -454,27 +530,50 @@ def parse_tex_log(
         "errors": errors,
         "undefined_references": undef_refs,
         "undefined_citations": undef_cites,
+        "multiply_defined_labels": mult_labels,
+        "missing_characters": missing_chars,
         "overfull_hboxes": overfull_hboxes,
         "overfull_vboxes": overfull_vboxes,
         "float_overflows": float_overflows,
         "rerun_needed": len(rerun_reasons) > 0,
+        "biber_rerun_needed": biber_rerun_needed,
         "rerun_reasons": rerun_reasons,
     }
 
 
 def parse_blg_log(blg_path: Path, default_bib: str = "refs.bib") -> Dict[str, Any]:
-    """Parse BibTeX or Biber .blg log for missing entries and database syntax errors."""
+    """Parse BibTeX or Biber .blg log distinguishing fatal errors vs harmless metadata warnings."""
     if not blg_path.exists():
-        return {"exists": False, "diagnostics": [], "missing_entries": [], "version": None}
+        return {
+            "exists": False,
+            "diagnostics": [],
+            "missing_entries": [],
+            "warnings": [],
+            "error_count": 0,
+            "warning_count": 0,
+            "version": None,
+        }
 
     text, _ = read_text_safe(blg_path)
     lines = text.split("\n")
     version = lines[0].strip() if lines else None
     diags: List[Dict[str, Any]] = []
     missing_entries: List[str] = []
+    warnings: List[str] = []
+    reported_errors = 0
+    reported_warnings = 0
 
     for idx, ln in enumerate(lines):
-        # BibTeX missing entry
+        m_err_sum = re.search(r"\(There (?:was|were) (\d+) error message", ln)
+        if m_err_sum:
+            reported_errors = max(reported_errors, int(m_err_sum.group(1)))
+            continue
+        m_warn_sum = re.search(r"\(There (?:was|were) (\d+) warning", ln)
+        if m_warn_sum:
+            reported_warnings = max(reported_warnings, int(m_warn_sum.group(1)))
+            continue
+
+        # Missing citekey in BibTeX or Biber
         m_miss = re.search(r'Warning--I didn\'t find a database entry for "([^"]+)"', ln)
         if not m_miss:
             m_miss = re.search(r"WARN - I didn't find a database entry for '([^']+)'", ln)
@@ -496,13 +595,19 @@ def parse_blg_log(blg_path: Path, default_bib: str = "refs.bib") -> Dict[str, An
             )
             continue
 
-        # BibTeX syntax error: "...---line 14 of file refs.bib"
+        # Harmless BibTeX metadata warning (e.g., empty pages / empty journal)
+        if ln.startswith("Warning--"):
+            warnings.append(ln.strip())
+            continue
+
+        # BibTeX syntax error
         m_syn = re.search(r"^(.*?)---line (\d+) of file (\S+)", ln)
         if m_syn:
             prev_line = lines[idx - 1].strip() if idx > 0 else ""
             reason = (m_syn.group(1).strip() or prev_line or "BibTeX syntax error").strip()
             bfile = Path(m_syn.group(3).strip()).name
             bline = int(m_syn.group(2))
+            reported_errors += 1
             diags.append(
                 {
                     "code": "E11_BIBLIOGRAPHY_SYNTAX_OR_ENGINE",
@@ -517,9 +622,10 @@ def parse_blg_log(blg_path: Path, default_bib: str = "refs.bib") -> Dict[str, An
             )
             continue
 
-        # Biber syntax error
+        # Biber syntax or fatal error
         m_biber = re.search(r"ERROR - BibTeX subsystem: .*?([^/\\,\s]+\.bib).*?line (\d+),\s*(.+)$", ln)
         if m_biber:
+            reported_errors += 1
             diags.append(
                 {
                     "code": "E11_BIBLIOGRAPHY_SYNTAX_OR_ENGINE",
@@ -532,11 +638,31 @@ def parse_blg_log(blg_path: Path, default_bib: str = "refs.bib") -> Dict[str, An
                     "suggested_fix": "Repair syntax in .bib entry near the reported line.",
                 }
             )
+            continue
+        if " ERROR - " in ln:
+            reported_errors += 1
+            diags.append(
+                {
+                    "code": "E11_BIBLIOGRAPHY_SYNTAX_OR_ENGINE",
+                    "severity": "error",
+                    "source": "bib_log",
+                    "file": default_bib,
+                    "line": 1,
+                    "snippet": ln.strip()[:120],
+                    "message": f"Biber error: {ln.strip()}",
+                    "suggested_fix": "Check .bib path in \\addbibresource{...} and .bib syntax.",
+                }
+            )
+        elif " WARN - " in ln:
+            warnings.append(ln.strip())
 
     return {
         "exists": True,
         "version": version,
         "missing_entries": missing_entries,
+        "warnings": warnings[:25],
+        "error_count": reported_errors,
+        "warning_count": max(reported_warnings, len(warnings)),
         "diagnostics": diags,
     }
 
@@ -560,20 +686,19 @@ def merge_and_separate_cascades(
     log_data: Dict[str, Any],
     blg_data: Dict[str, Any],
     static_hazards: List[Dict[str, Any]],
+    pdf_layout_qa: Optional[Dict[str, Any]] = None,
     max_overfull_pt: float = 15.0,
 ) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
-    """Combine static + .log + .blg diagnostics and separate primary causes from TeX cascade noise."""
+    """Combine static + .log + .blg + PDF layout QA diagnostics and separate primary causes from cascades."""
     combined: List[Dict[str, Any]] = []
     seen_keys: Set[Tuple[str, str, int]] = set()
 
-    # 1. Include static AST findings first (they carry exact structural AST root-cause precision!)
     for sh in static_hazards:
         sig = (sh["code"], sh["file"], int(sh["line"]))
         if sig not in seen_keys:
             seen_keys.add(sig)
             combined.append({**sh, "source": sh.get("source", "static_ast"), "is_fatal_tail": False})
 
-    # 2. Merge .log errors
     for le in log_data.get("errors", []):
         sig = (le["code"], le["file"], int(le["line"]))
         if sig in seen_keys:
@@ -581,9 +706,26 @@ def merge_and_separate_cascades(
         seen_keys.add(sig)
         combined.append(le)
 
-    # 3. Merge .blg diagnostics
+    # Missing characters from TeX log -> E04 (deduplicate by font)
+    missing_chars = log_data.get("missing_characters", [])
+    if missing_chars:
+        sample = missing_chars[:4]
+        chars_desc = ", ".join(f"{mc['char']} in {mc['font']}" for mc in sample)
+        combined.append(
+            {
+                "code": "E04_ENGINE_OR_FONT_MISMATCH",
+                "severity": "error",
+                "source": "tex_log",
+                "file": missing_chars[0]["file"],
+                "line": 1,
+                "snippet": missing_chars[0]["raw"][:120],
+                "message": f"TeX log reported {len(missing_chars)} missing glyph(s) that render blank/tofu: {chars_desc}.",
+                "suggested_fix": "Use a Unicode/CJK font covering these glyphs (e.g. xelatex + FandolSong/Noto Serif CJK SC) or replace raw Unicode math symbols with LaTeX commands.",
+                "is_fatal_tail": False,
+            }
+        )
+
     for bd in blg_data.get("diagnostics", []):
-        # Avoid duplicating E12 if static AST already caught exact missing key
         if bd["code"] == "E12_UNRESOLVED_CITATION_OR_REF":
             if any(
                 c["code"] == "E12_UNRESOLVED_CITATION_OR_REF" and bd.get("snippet") and bd["snippet"] in c.get("snippet", "")
@@ -595,7 +737,6 @@ def merge_and_separate_cascades(
             seen_keys.add(sig)
             combined.append(bd)
 
-    # 4. Merge undefined references from .log
     for ur in log_data.get("undefined_references", []):
         sig = ("E12_UNRESOLVED_CITATION_OR_REF", ur["file"], int(ur["line"]))
         if sig not in seen_keys:
@@ -614,7 +755,6 @@ def merge_and_separate_cascades(
                 }
             )
 
-    # 5. Merge severe Overfull \hbox & float overflows
     for oh in log_data.get("overfull_hboxes", []):
         if oh["pt"] > max_overfull_pt:
             combined.append(
@@ -645,7 +785,26 @@ def merge_and_separate_cascades(
             }
         )
 
-    # 6. Merge rerun notices
+    # Surface critical PDF visual/geometric QA findings
+    if isinstance(pdf_layout_qa, dict):
+        for issue in pdf_layout_qa.get("issues", []):
+            kind = issue.get("kind", "")
+            sev = issue.get("severity", "warning")
+            code = "E04_ENGINE_OR_FONT_MISMATCH" if kind == "tofu_glyph" else "E13_LAYOUT_OVERFLOW_OR_RESIZE_ABUSE"
+            combined.append(
+                {
+                    "code": code,
+                    "severity": sev,
+                    "source": "pdf_visual_qa",
+                    "file": f"PDF:page_{issue.get('page', 1)}",
+                    "line": int(issue.get("page", 1)),
+                    "snippet": str(issue.get("snippet", ""))[:120],
+                    "message": str(issue.get("message", "")),
+                    "suggested_fix": str(issue.get("suggested_fix", "Inspect rendered PNG preview and adjust table/figure layout.")),
+                    "is_fatal_tail": False,
+                }
+            )
+
     if log_data.get("rerun_needed"):
         combined.append(
             {
@@ -661,11 +820,8 @@ def merge_and_separate_cascades(
             }
         )
 
-    # Assign stable diagnostic IDs and separate primary causes vs TeX cascade side-effects
     primaries: List[Dict[str, Any]] = []
     cascades: List[Dict[str, Any]] = []
-
-    # Locate structural math/env anchors from static AST so TeX's 4-5 noisy recovery errors on the same block are marked cascade
     math_anchors = [
         d for d in combined if d["source"] == "static_ast" and d["code"] == "E06_ILLEGAL_NESTED_OR_MATH_MODE"
     ]
@@ -710,6 +866,7 @@ def diagnose_project(
     blg_path: Optional[Path] = None,
     fls_path: Optional[Path] = None,
     max_overfull_pt: float = 15.0,
+    pdf_layout_qa: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     insp_path = work_dir / "project_inspection.json"
     if not insp_path.exists():
@@ -718,6 +875,17 @@ def diagnose_project(
         inspection = inspect_project(work_dir=work_dir)
     else:
         inspection = read_json(insp_path)
+
+    manifest_path = work_dir / "manifest.json"
+    toolchain = read_json(manifest_path).get("toolchain") if manifest_path.exists() else None
+
+    if pdf_layout_qa is None:
+        bm_path = work_dir / "build_manifest.json"
+        if bm_path.exists():
+            try:
+                pdf_layout_qa = read_json(bm_path).get("pdf_inspection", {}).get("layout_qa")
+            except Exception:
+                pdf_layout_qa = None
 
     project_dir = work_dir / "project"
     project_files_set: Set[str] = set()
@@ -736,7 +904,13 @@ def diagnose_project(
     eff_blg = blg_path or (logs_dir / f"{jobname}.blg")
     eff_fls = fls_path or (logs_dir / f"{jobname}.fls")
 
-    log_data = parse_tex_log(eff_log, project_files_set, tex_workdir_rel=tex_workdir_rel, default_main=main_tex)
+    log_data = parse_tex_log(
+        eff_log,
+        project_files_set,
+        tex_workdir_rel=tex_workdir_rel,
+        default_main=main_tex,
+        toolchain=toolchain,
+    )
     blg_data = parse_blg_log(eff_blg, default_bib=Path(default_bib).name)
     fls_inputs = parse_fls_recorder(eff_fls)
 
@@ -744,6 +918,7 @@ def diagnose_project(
         log_data=log_data,
         blg_data=blg_data,
         static_hazards=inspection.get("static_hazards", []),
+        pdf_layout_qa=pdf_layout_qa,
         max_overfull_pt=max_overfull_pt,
     )
 
@@ -757,7 +932,7 @@ def diagnose_project(
         by_file[d["file"]] = by_file.get(d["file"], 0) + 1
 
     report = {
-        "schema_version": "1.0",
+        "schema_version": "2.0",
         "diagnosed_at": utc_now_iso(),
         "main_tex": main_tex,
         "log_parsed": log_data["exists"],
@@ -775,6 +950,9 @@ def diagnose_project(
             "undefined_cite_count": len(
                 set(x["key"] for x in log_data["undefined_citations"]) | set(blg_data["missing_entries"])
             ),
+            "missing_char_count": len(log_data["missing_characters"]),
+            "bib_error_count": blg_data["error_count"],
+            "bib_warning_count": blg_data["warning_count"],
             "overfull_hbox_count": len(log_data["overfull_hboxes"]),
             "max_overfull_hbox_pt": max((x["pt"] for x in log_data["overfull_hboxes"]), default=0.0),
             "rerun_needed": log_data["rerun_needed"],
@@ -785,7 +963,10 @@ def diagnose_project(
         "cascade_diagnostics": cascades,
         "undefined_references": log_data["undefined_references"],
         "undefined_citations": log_data["undefined_citations"],
+        "multiply_defined_labels": log_data["multiply_defined_labels"],
+        "missing_characters": log_data["missing_characters"],
         "bib_missing_entries": blg_data["missing_entries"],
+        "bib_warnings": blg_data["warnings"],
         "overfull_hboxes": log_data["overfull_hboxes"],
         "rerun_reasons": log_data["rerun_reasons"],
     }
@@ -794,7 +975,7 @@ def diagnose_project(
 
 
 def main(argv: Optional[List[str]] = None) -> int:
-    parser = argparse.ArgumentParser(description="Parse TeX .log/.blg + static AST to pinpoint root-cause errors across subfiles.")
+    parser = argparse.ArgumentParser(description="Parse TeX .log/.blg + static AST + PDF QA to pinpoint root-cause errors.")
     parser.add_argument("--work-dir", type=Path, default=DEFAULT_WORK_DIR)
     parser.add_argument("--log", type=Path, default=None)
     parser.add_argument("--blg", type=Path, default=None)
@@ -810,7 +991,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     s = rep["summary"]
     print(
         f"[diagnose] primary_errors={s['primary_error_count']} warnings={s['primary_warning_count']} "
-        f"cascades={s['cascade_count']} undef_refs={s['undefined_ref_count']} undef_cites={s['undefined_cite_count']}"
+        f"cascades={s['cascade_count']} undef_refs={s['undefined_ref_count']} undef_cites={s['undefined_cite_count']} "
+        f"missing_chars={s['missing_char_count']}"
     )
     for d in rep["primary_diagnostics"][:15]:
         print(f"  - [{d['id']}][{d['code']}][{d['severity']}] {d['file']}:{d['line']} :: {d['message']}")

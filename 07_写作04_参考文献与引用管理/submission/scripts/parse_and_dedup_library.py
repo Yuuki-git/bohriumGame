@@ -21,10 +21,12 @@ from common import (
     PLACEHOLDER_PATTERNS,
     author_overlap_score,
     author_surname_set,
+    extract_doi_year,
     extract_pdf_text,
     extract_year,
     has_cjk,
     is_chinese_record,
+    is_preprint_doi,
     is_preprint_record,
     make_clean_citekey,
     normalize_arxiv,
@@ -41,7 +43,9 @@ from common import (
     surname_to_latin_key,
     title_similarity,
     utc_now_iso,
+    validate_arxiv_consistency,
     validate_doi_syntax,
+    validate_pages,
     write_json_atomic,
 )
 
@@ -796,13 +800,177 @@ def parse_csv_bib(text: str, source_file: str, delimiter: str = ",") -> List[Dic
     return records
 
 
+def parse_nbib(text: str, source_file: str) -> List[Dict[str, Any]]:
+    """Parse PubMed MEDLINE / .nbib tagged bibliographic format with 6-space multi-line continuations."""
+    records: List[Dict[str, Any]] = []
+    current: Optional[Dict[str, Any]] = None
+    fau_list: List[str] = []
+    au_list: List[str] = []
+    keywords: List[str] = []
+    pt_types: List[str] = []
+    jt_val = ""
+    ta_val = ""
+    last_tag = ""
+
+    def flush() -> None:
+        nonlocal current, fau_list, au_list, keywords, pt_types, jt_val, ta_val, last_tag
+        if current is None:
+            return
+        chosen_authors = fau_list if fau_list else au_list
+        current["authors_raw"] = "; ".join(chosen_authors)
+        current["authors"] = parse_authors_list(chosen_authors)
+        current["venue"] = jt_val or ta_val or current.get("venue") or ""
+        current["keywords"] = keywords
+        if not current.get("raw_type") and pt_types:
+            pt_joined = " ".join(pt_types).lower()
+            if "conference" in pt_joined or "congress" in pt_joined:
+                current["raw_type"] = "conference_paper"
+            elif "preprint" in pt_joined:
+                current["raw_type"] = "preprint"
+            else:
+                current["raw_type"] = "journal_article"
+        elif not current.get("raw_type"):
+            current["raw_type"] = "journal_article"
+        if current["title"] or current["authors"] or current["doi_raw"] or current["pmid"]:
+            records.append(_finalize_raw_record(current))
+        current = None
+        fau_list = []
+        au_list = []
+        keywords = []
+        pt_types = []
+        jt_val = ""
+        ta_val = ""
+        last_tag = ""
+
+    for line in text.splitlines():
+        if not line.strip():
+            flush()
+            continue
+        m = re.match(r"^([A-Z]{2,4})\s*-\s+(.*)$", line)
+        if m:
+            tag, val = m.group(1), m.group(2).strip()
+            last_tag = tag
+            if tag == "PMID":
+                flush()
+                current = _make_empty_raw(source_file, "nbib", original_key=f"PMID:{val}")
+                current["pmid"] = val
+                current["raw_fields"].setdefault("PMID", []).append(val)
+                continue
+            if current is None:
+                current = _make_empty_raw(source_file, "nbib")
+            current["raw_fields"].setdefault(tag, []).append(val)
+
+            if tag == "TI":
+                current["title"] = (current["title"] + " " + val).strip().rstrip(".")
+            elif tag == "TT":
+                current["alt_title"] = (current["alt_title"] + " " + val).strip().rstrip(".")
+            elif tag == "FAU":
+                fau_list.append(val)
+            elif tag == "AU":
+                au_list.append(val)
+            elif tag == "JT":
+                jt_val = val
+            elif tag == "TA":
+                ta_val = val
+            elif tag == "DP":
+                if current["year"] is None:
+                    current["year"] = extract_year(val)
+            elif tag == "VI":
+                current["volume"] = val
+            elif tag == "IP":
+                current["issue"] = val
+            elif tag == "PG":
+                current["pages"] = val
+            elif tag in ("AID", "LID"):
+                m_doi = re.match(r"^(10\.\d{4,9}/\S+?)\s*\[doi\]", val, re.I)
+                if m_doi and not current["doi_raw"]:
+                    current["doi_raw"] = m_doi.group(1)
+            elif tag == "AB":
+                current["abstract"] = (current["abstract"] + " " + val).strip()
+            elif tag in ("MH", "OT"):
+                kw = val.strip("* ")
+                if kw and kw not in keywords:
+                    keywords.append(kw)
+            elif tag == "LA":
+                if not current["language"]:
+                    current["language"] = "zh" if val.lower().startswith("chi") else ("en" if val.lower().startswith("eng") else val)
+            elif tag == "PT":
+                pt_types.append(val)
+            elif tag == "PB":
+                current["publisher"] = val
+            elif tag == "PL":
+                current["place"] = val
+            elif tag == "IS":
+                clean_is = val.split()[0]
+                if not current["issn"]:
+                    current["issn"] = clean_is
+        elif current is not None and line.startswith("   ") and last_tag:
+            cont = line.strip()
+            if last_tag == "TI":
+                current["title"] = (current["title"] + " " + cont).strip().rstrip(".")
+            elif last_tag == "TT":
+                current["alt_title"] = (current["alt_title"] + " " + cont).strip().rstrip(".")
+            elif last_tag == "AB":
+                current["abstract"] = (current["abstract"] + " " + cont).strip()
+            elif last_tag == "JT":
+                jt_val = (jt_val + " " + cont).strip()
+
+    flush()
+    return records
+
+
+def _split_authors_and_title(left: str) -> Tuple[str, str]:
+    """Heuristically split '<authors>. <title>' without breaking on Western initials (J. A.) or 'et al.'."""
+    s = left.strip()
+    if not s:
+        return "", ""
+
+    # 1. Explicit 'et al.' or '等.' / '等．' boundary
+    m_etal = re.search(r"((?:,\s*|\s+)(?:et\s+al\.?|等))\s*[.．。]\s+(.+)$", s, re.I)
+    if m_etal:
+        return s[: m_etal.end(1)].strip(), m_etal.group(2).strip()
+    m_etal_zh = re.search(r"(等)\s*[.．。]\s*(.+)$", s)
+    if m_etal_zh:
+        return s[: m_etal_zh.end(1)].strip(), m_etal_zh.group(2).strip()
+
+    # 2. Chinese authors ending in fullwidth dot / period
+    for sep in ("．", "。"):
+        idx = s.find(sep)
+        if 1 <= idx < len(s) - 2:
+            return s[:idx].strip(), s[idx + 1 :].strip()
+
+    # 3. Scan every '. ' boundary and skip dots belonging to Western initials or author-list continuations
+    for m in re.finditer(r"\.\s+", s):
+        pos = m.start()
+        before = s[:pos].strip()
+        after = s[m.end() :].strip()
+        if not before or not after:
+            continue
+        # If the dot is immediately after a single-letter initial (e.g. "J.")
+        # check whether what follows is another initial, "&", "and", "et al", or another "Surname, I."
+        if re.search(r"(?:^|[\s,\-])([A-Z])$", before):
+            if re.match(r"^(?:[A-Z]\.|&|and\b|et\s+al\b|[A-Z][a-z\-']+,\s*[A-Z]\.)", after):
+                continue
+        # If what follows starts with lowercase (unlikely title start unless abbreviation), keep scanning
+        if re.match(r"^(?:et\s+al\b|and\b|&)", after, re.I):
+            continue
+        return before, after
+
+    # 4. Chinese period-less dot without space (e.g., "张三, 李四.基于深度学习...")
+    m_nodot = re.match(r"^([\u4e00-\u9fff,，、\s]+?)\.\s*([\u4e00-\u9fffA-Za-z].+)$", s)
+    if m_nodot:
+        return m_nodot.group(1).strip(), m_nodot.group(2).strip()
+
+    return "", s
+
+
 def parse_formatted_reference_line(line: str, source_file: str, idx: int) -> Optional[Dict[str, Any]]:
-    """Parse a single formatted reference line (GB/T 7714, APA, IEEE, Nature, Vancouver)."""
-    raw = line.strip()
+    """Parse a single unstructured/formatted reference string (GB/T 7714, APA, IEEE, Nature, Vancouver, Chinese)."""
+    raw = normalize_whitespace(line or "")
     if not raw or len(raw) < 12:
         return None
 
-    # Strip leading numbering [1] or 1. or (1)
+    # Strip leading numbering [1] or 1. or (1) or ①
     orig_num = ""
     m_num = re.match(r"^(?:\[(\d+)\]|(\d+)\.|\((\d+)\))\s+(.*)$", raw)
     body = raw
@@ -813,15 +981,16 @@ def parse_formatted_reference_line(line: str, source_file: str, idx: int) -> Opt
     rec = _make_empty_raw(source_file, "formatted_list", original_key=orig_num or f"line_{idx}")
     rec["raw_fields"] = {"raw_line": raw, "original_number": int(orig_num) if orig_num.isdigit() else None}
 
-    # Extract DOI
-    m_doi = re.search(r"(?:https?://(?:dx\.)?doi\.org/|doi\s*:\s*)(10\.\d{4,9}/\S+)", body, re.I)
+    # Extract DOI (handles https://doi.org/..., DOI: ..., doi:...)
+    m_doi = re.search(r"(?:https?://(?:dx\.)?doi\.org/|doi\s*[:：]\s*)(10\.\d{4,9}/\S+)", body, re.I)
     if m_doi:
         rec["doi_raw"] = m_doi.group(1).rstrip(".,;)")
-        body_no_doi = body[: m_doi.start()].strip()
+        body_no_doi = (body[: m_doi.start()] + " " + body[m_doi.end() :]).strip()
+        body_no_doi = re.sub(r"\s+", " ", body_no_doi).rstrip(" .;,")
     else:
         body_no_doi = body
 
-    # Extract URL
+    # Extract URL (non-DOI URL)
     m_url = re.search(r"(https?://\S+)", body_no_doi)
     if m_url:
         rec["url"] = m_url.group(1).rstrip(".,;)")
@@ -831,63 +1000,137 @@ def parse_formatted_reference_line(line: str, source_file: str, idx: int) -> Opt
     if m_arxiv:
         rec["arxiv_id"] = m_arxiv.group(1)
 
-    # Pattern 1: GB/T 7714 (contains [J], [C], [M], [D], [R], [S], [P], [EB/OL], [J/OL])
-    m_gbt = re.search(r"\[(J/OL|C/OL|M/OL|D/OL|EB/OL|J|C|M|D|R|S|P|N|Z)\]", body_no_doi)
+    # Extract PMID if present
+    m_pmid = re.search(r"\bPMID[:\s]*(\d{5,9})\b", body, re.I)
+    if m_pmid:
+        rec["pmid"] = m_pmid.group(1)
+
+    # Pattern 1: GB/T 7714 (contains [J], [J/OL], [C], [M], [D], [R], [S], [P], [EB/OL], [N], [Z])
+    m_gbt = re.search(r"\[(J/OL|C/OL|M/OL|D/OL|EB/OL|R/OL|S/OL|P/OL|J|C|M|D|R|S|P|N|Z)\]", body_no_doi)
     if m_gbt:
         rec["raw_type"] = m_gbt.group(1)
         left = body_no_doi[: m_gbt.start()].strip()
-        right = body_no_doi[m_gbt.end() :].lstrip(".// ").strip()
-        # Split left into authors . title
-        dot_pos = left.find(". ")
-        if dot_pos == -1:
-            dot_pos = left.find("。")
-        if dot_pos != -1:
-            rec["authors_raw"] = left[:dot_pos].strip()
-            rec["title"] = left[dot_pos + 1 :].strip().lstrip(". ")
+        right = body_no_doi[m_gbt.end() :].lstrip(".．。 ").strip()
+        is_proc_slash = right.startswith("//")
+        if is_proc_slash:
+            right = right.lstrip("/ ").strip()
+        # Handle author-year GB/T 7714: "ZHANG S, 2023. Title[J]..."
+        m_gbt_ay = re.match(r"^(.+?)[,，]\s*((?:19|20)\d{2}[a-z]?)\s*[.．。]\s*(.+)$", left)
+        if m_gbt_ay:
+            rec["authors_raw"] = m_gbt_ay.group(1).strip()
+            rec["year"] = extract_year(m_gbt_ay.group(2))
+            rec["title"] = m_gbt_ay.group(3).strip()
         else:
-            rec["title"] = left
-        # Parse right side: Venue, Year, Vol(Issue): Pages
-        m_yr = re.search(r"\b((?:19|20)\d{2})\b", right)
+            auth_s, title_s = _split_authors_and_title(left)
+            rec["authors_raw"] = auth_s
+            rec["title"] = title_s
+        # Strip access date [YYYY-MM-DD] and URL from right before parsing coordinates
+        right_clean = re.sub(r"\[\d{4}-\d{2}-\d{2}\]", "", right)
+        right_clean = re.sub(r"https?://\S+", "", right_clean).strip(" .;,")
+        m_yr = re.search(r"\b((?:19|20)\d{2})\b", right_clean)
         if m_yr:
-            rec["year"] = int(m_yr.group(1))
-            venue_part = right[: m_yr.start()].strip(" ,.;:()")
-            rec["venue"] = venue_part
-            after_yr = right[m_yr.end() :].strip(" ,.;:)")
-            m_vip = re.search(r"(\d+)\s*(?:\(([^)]+)\))?\s*[:：]\s*([A-Za-z0-9\-–]+)", after_yr)
+            if rec["year"] is None:
+                rec["year"] = int(m_yr.group(1))
+            venue_part = right_clean[: m_yr.start()].strip(" ,，.．;；:：()")
+            # Handle Place: Publisher in [M]/[C]//[D]
+            if rec["raw_type"].startswith(("M", "C", "D", "R")) and (":" in venue_part or "：" in venue_part):
+                # For [C]//Proceedings. Place: Publisher, Year: Pages
+                if ". " in venue_part or "．" in venue_part:
+                    vsegs = re.split(r"[.．]\s*", venue_part, maxsplit=1)
+                    rec["venue"] = vsegs[0].strip()
+                    pp = re.split(r"[:：]", vsegs[1], maxsplit=1)
+                    rec["place"] = pp[0].strip()
+                    rec["publisher"] = pp[1].strip() if len(pp) > 1 else ""
+                else:
+                    pp = re.split(r"[:：]", venue_part, maxsplit=1)
+                    rec["place"] = pp[0].strip()
+                    rec["publisher"] = pp[1].strip() if len(pp) > 1 else ""
+                    if rec["raw_type"].startswith("D"):
+                        rec["venue"] = rec["publisher"]
+            else:
+                rec["venue"] = venue_part
+            after_yr = right_clean[m_yr.end() :].strip(" ,，.．;；:：)")
+            m_vip = re.search(r"(\d+)\s*(?:[（(]([^)）]+)[)）])?\s*[:：]\s*([A-Za-z0-9\-–—]+)", after_yr)
             if m_vip:
                 rec["volume"] = m_vip.group(1)
                 rec["issue"] = m_vip.group(2) or ""
                 rec["pages"] = m_vip.group(3)
             else:
-                m_p = re.search(r"[:：]\s*([A-Za-z0-9\-–]+)", after_yr)
-                if m_p:
-                    rec["pages"] = m_p.group(1)
+                m_vi = re.match(r"^(\d+)\s*(?:[（(]([^)）]+)[)）])?$", after_yr)
+                if m_vi:
+                    rec["volume"] = m_vi.group(1)
+                    rec["issue"] = m_vi.group(2) or ""
+                else:
+                    m_p = re.search(r"[:：]\s*([A-Za-z0-9\-–—]+)", after_yr)
+                    if m_p:
+                        rec["pages"] = m_p.group(1)
+                    elif re.match(r"^[A-Za-z]?\d+(?:[-–—][A-Za-z]?\d+)?$", after_yr):
+                        rec["pages"] = after_yr
         else:
-            rec["venue"] = right.strip(" .")
+            # GB/T author-year where year was already in left: Venue, Vol(Issue): Pages
+            m_vip = re.search(r"[,，]\s*(\d+)\s*(?:[（(]([^)）]+)[)）])?\s*[:：]\s*([A-Za-z0-9\-–—]+)", right_clean)
+            if m_vip:
+                rec["venue"] = right_clean[: m_vip.start()].strip(" ,，.．")
+                rec["volume"] = m_vip.group(1)
+                rec["issue"] = m_vip.group(2) or ""
+                rec["pages"] = m_vip.group(3)
+            else:
+                rec["venue"] = right_clean.strip(" .")
         rec["authors"] = parse_authors_list(rec["authors_raw"])
         return _finalize_raw_record(rec)
 
-    # Pattern 2: APA style: Authors (YYYY). Title. *Venue*, *Vol*(Issue), Pages.
-    m_apa = re.match(r"^(.+?)\s*\(((?:19|20)\d{2}[a-z]?|n\.d\.)\)\.\s+(.+)$", body_no_doi)
+    # Pattern 2: APA style: Authors (YYYY). Title. Venue, Vol(Issue), Pages. (with OR without *italics*)
+    m_apa = re.match(r"^(.+?)\s*[（(]((?:19|20)\d{2}[a-z]?|n\.d\.)[)）]\s*[.．。]\s+(.+)$", body_no_doi)
     if m_apa:
         rec["authors_raw"] = m_apa.group(1).strip()
         rec["year"] = extract_year(m_apa.group(2))
-        rest = m_apa.group(3).strip()
-        # Split title and venue
+        rest = re.sub(r"https?://\S+", "", m_apa.group(3)).strip(" .")
         m_ital = re.search(r"\*([^*]+)\*", rest)
         if m_ital:
-            rec["title"] = rest[: m_ital.start()].strip(" .")
+            pre_ital = rest[: m_ital.start()].strip(" .")
+            if pre_ital.lower().endswith(" in"):
+                rec["raw_type"] = "conference_paper"
+                rec["title"] = pre_ital[:-3].strip(" .")
+            elif pre_ital.lower() == "in":
+                rec["raw_type"] = "conference_paper"
+            else:
+                rec["title"] = pre_ital
             rec["venue"] = m_ital.group(1).strip(" ,.")
             tail = rest[m_ital.end() :]
-            m_vip = re.search(r"\*?(\d+)\*?\s*(?:\(([^)]+)\))?\s*,\s*([A-Za-z0-9\-–]+)", tail)
+            m_vip = re.search(r"\*?(\d+)\*?\s*(?:\(([^)]+)\))?\s*,\s*([A-Za-z0-9\-–—]+)", tail)
             if m_vip:
                 rec["volume"] = m_vip.group(1)
                 rec["issue"] = m_vip.group(2) or ""
                 rec["pages"] = m_vip.group(3)
+            else:
+                m_pp = re.search(r"\(pp?\.?\s*([A-Za-z0-9\-–—]+)\)", tail, re.I)
+                if m_pp:
+                    rec["pages"] = m_pp.group(1)
         else:
-            segs = [s.strip() for s in rest.split(". ") if s.strip()]
-            rec["title"] = segs[0] if segs else rest
-            rec["venue"] = segs[1] if len(segs) > 1 else ""
+            # Plain-text APA without markdown italics: "Title. Venue, 605(7910), 123–129"
+            segs = [s.strip() for s in re.split(r"(?<=[a-zA-Z0-9\u4e00-\u9fff?!”\"])\.\s+", rest) if s.strip()]
+            if segs:
+                rec["title"] = segs[0].rstrip(".")
+            if len(segs) >= 2:
+                source_seg = ". ".join(segs[1:])
+                m_in = re.match(r"^In\s+(.+?)\s*\(pp?\.?\s*([A-Za-z0-9\-–—]+)\)", source_seg, re.I)
+                m_plain_vip = re.search(r"^(.+?),\s*(\d+)\s*(?:\(([^)]+)\))?\s*,\s*([A-Za-z0-9\-–—]+)\.?$", source_seg)
+                m_plain_v = re.search(r"^(.+?),\s*(\d+)\s*(?:\(([^)]+)\))?\.?$", source_seg)
+                if m_in:
+                    rec["raw_type"] = "conference_paper"
+                    rec["venue"] = m_in.group(1).strip(" ,.")
+                    rec["pages"] = m_in.group(2)
+                elif m_plain_vip:
+                    rec["venue"] = m_plain_vip.group(1).strip(" ,.")
+                    rec["volume"] = m_plain_vip.group(2)
+                    rec["issue"] = m_plain_vip.group(3) or ""
+                    rec["pages"] = m_plain_vip.group(4)
+                elif m_plain_v:
+                    rec["venue"] = m_plain_v.group(1).strip(" ,.")
+                    rec["volume"] = m_plain_v.group(2)
+                    rec["issue"] = m_plain_v.group(3) or ""
+                else:
+                    rec["venue"] = segs[1].strip(" ,.")
         rec["authors"] = parse_authors_list(rec["authors_raw"])
         return _finalize_raw_record(rec)
 
@@ -897,14 +1140,17 @@ def parse_formatted_reference_line(line: str, source_file: str, idx: int) -> Opt
         rec["authors_raw"] = m_ieee.group(1).strip()
         rec["title"] = m_ieee.group(2).strip(" .,")
         tail = m_ieee.group(3).strip()
+        if re.match(r"^in\s+", tail, re.I):
+            rec["raw_type"] = "conference_paper"
         m_ital = re.search(r"\*([^*]+)\*", tail)
         if m_ital:
             rec["venue"] = m_ital.group(1).strip(" ,.")
         else:
-            rec["venue"] = tail.split(",")[0].strip(" ,.")
+            v_cand = re.sub(r"^in\s+", "", tail.split(",")[0].strip(), flags=re.I)
+            rec["venue"] = v_cand.strip(" ,.")
         m_v = re.search(r"\bvol\.?\s*(\d+)", tail, re.I)
         m_n = re.search(r"\bno\.?\s*([A-Za-z0-9]+)", tail, re.I)
-        m_p = re.search(r"\bpp?\.?\s*([A-Za-z0-9\-–]+)", tail, re.I)
+        m_p = re.search(r"\bpp?\.?\s*([A-Za-z0-9\-–—]+)", tail, re.I)
         if m_v:
             rec["volume"] = m_v.group(1)
         if m_n:
@@ -915,26 +1161,107 @@ def parse_formatted_reference_line(line: str, source_file: str, idx: int) -> Opt
         rec["authors"] = parse_authors_list(rec["authors_raw"])
         return _finalize_raw_record(rec)
 
-    # Fallback generic split on ". "
+    # Pattern 4: Vancouver style: Authors. Title. Journal. YYYY;Vol(Issue):Pages.
+    m_vanc = re.search(r"\.\s*((?:19|20)\d{2})\s*;\s*(\d+)\s*(?:\(([^)]+)\))?\s*:\s*([A-Za-z0-9\-–—]+)", body_no_doi)
+    if m_vanc:
+        rec["year"] = int(m_vanc.group(1))
+        rec["volume"] = m_vanc.group(2)
+        rec["issue"] = m_vanc.group(3) or ""
+        rec["pages"] = m_vanc.group(4)
+        left_all = body_no_doi[: m_vanc.start()].strip()
+        auth_s, rest_s = _split_authors_and_title(left_all)
+        rec["authors_raw"] = auth_s
+        # Split rest_s into Title . Journal (last '. ' segment is Journal)
+        last_dot = rest_s.rfind(". ")
+        if last_dot != -1:
+            rec["title"] = rest_s[:last_dot].strip()
+            rec["venue"] = rest_s[last_dot + 2 :].strip(" .")
+        else:
+            rec["title"] = rest_s
+        rec["authors"] = parse_authors_list(rec["authors_raw"])
+        return _finalize_raw_record(rec)
+
+    # Pattern 5: Nature style: Authors. Title. *Journal* **Vol**, Pages (YYYY).
+    m_nat = re.search(r"\s+\*\*(\d+)\*\*\s*,\s*([A-Za-z0-9\-–—]+)\s*\(((?:19|20)\d{2})\)", body_no_doi)
+    if not m_nat:
+        m_nat = re.search(r"\s+(\d+)\s*,\s*([A-Za-z0-9\-–—]+)\s*\(((?:19|20)\d{2})\)\s*\.?$", body_no_doi)
+    if m_nat:
+        rec["volume"] = m_nat.group(1)
+        rec["pages"] = m_nat.group(2)
+        rec["year"] = int(m_nat.group(3))
+        left_all = body_no_doi[: m_nat.start()].strip()
+        auth_s, rest_s = _split_authors_and_title(left_all)
+        rec["authors_raw"] = auth_s
+        m_ital = re.search(r"\*([^*]+)\*\s*$", rest_s)
+        if m_ital:
+            rec["title"] = rest_s[: m_ital.start()].strip(" .")
+            rec["venue"] = m_ital.group(1).strip()
+        else:
+            last_dot = rest_s.rfind(". ")
+            if last_dot != -1:
+                rec["title"] = rest_s[:last_dot].strip(" .")
+                rec["venue"] = rest_s[last_dot + 2 :].strip(" .*")
+            else:
+                rec["title"] = rest_s
+        rec["authors"] = parse_authors_list(rec["authors_raw"])
+        return _finalize_raw_record(rec)
+
+    # Pattern 6: Unmarked Chinese / general journal entry: Authors. Title. Journal, YYYY, Vol(Issue): Pages
+    m_zh_j = re.search(r"[,，]\s*((?:19|20)\d{2})\s*[,，]\s*(\d+)\s*(?:[（(]([^)）]+)[)）])?\s*[:：]\s*([A-Za-z0-9\-–—]+)", body_no_doi)
+    if m_zh_j:
+        rec["year"] = int(m_zh_j.group(1))
+        rec["volume"] = m_zh_j.group(2)
+        rec["issue"] = m_zh_j.group(3) or ""
+        rec["pages"] = m_zh_j.group(4)
+        left_all = body_no_doi[: m_zh_j.start()].strip()
+        auth_s, rest_s = _split_authors_and_title(left_all)
+        rec["authors_raw"] = auth_s
+        # Last '.' or '．' separates Title and Venue
+        m_vsplit = list(re.finditer(r"[.．。]\s*", rest_s))
+        if m_vsplit:
+            last_m = m_vsplit[-1]
+            rec["title"] = rest_s[: last_m.start()].strip()
+            rec["venue"] = rest_s[last_m.end() :].strip()
+        else:
+            rec["title"] = rest_s
+        rec["authors"] = parse_authors_list(rec["authors_raw"])
+        return _finalize_raw_record(rec)
+
+    # Fallback generic split using smart author/title splitter
     rec["year"] = extract_year(body_no_doi)
-    segs = [s.strip() for s in re.split(r"\.\s+", body_no_doi) if s.strip()]
-    if len(segs) >= 2:
-        rec["authors_raw"] = segs[0]
-        rec["authors"] = parse_authors_list(segs[0])
-        rec["title"] = segs[1]
-        rec["venue"] = segs[2] if len(segs) >= 3 else ""
+    auth_s, rest_s = _split_authors_and_title(body_no_doi)
+    if auth_s and rest_s:
+        rec["authors_raw"] = auth_s
+        rec["authors"] = parse_authors_list(auth_s)
+        segs = [s.strip() for s in re.split(r"[.．。]\s+", rest_s) if s.strip()]
+        rec["title"] = segs[0] if segs else rest_s
+        rec["venue"] = segs[1] if len(segs) >= 2 else ""
     else:
         rec["title"] = body_no_doi
     return _finalize_raw_record(rec)
 
 
 def parse_formatted_list(text: str, source_file: str) -> List[Dict[str, Any]]:
-    records: List[Dict[str, Any]] = []
-    for idx, line in enumerate(text.splitlines(), 1):
-        s = line.strip()
+    """Parse formatted bibliography text, re-joining multi-line wrapped reference entries cleanly."""
+    merged_lines: List[str] = []
+    num_start_re = re.compile(r"^(?:\[\d+\]|\d+\.|\(\d+\))\s+")
+    has_numbered_lines = sum(1 for ln in text.splitlines() if num_start_re.match(ln.strip())) >= 2
+
+    for raw_line in text.splitlines():
+        s = raw_line.strip()
         if not s or s.startswith("#"):
             continue
-        rec = parse_formatted_reference_line(s, source_file, idx)
+        if has_numbered_lines and merged_lines and not num_start_re.match(s):
+            # Continuation line of previous numbered reference entry
+            merged_lines[-1] = merged_lines[-1] + " " + s
+        elif not has_numbered_lines and merged_lines and re.match(r"^(?:https?://|doi\s*:|arxiv:|pp?\.?\s*\d+|vol\.?\s*\d+)", s, re.I):
+            merged_lines[-1] = merged_lines[-1] + " " + s
+        else:
+            merged_lines.append(s)
+
+    records: List[Dict[str, Any]] = []
+    for idx, line in enumerate(merged_lines, 1):
+        rec = parse_formatted_reference_line(line, source_file, idx)
         if rec:
             records.append(rec)
     return records
@@ -948,6 +1275,8 @@ def parse_library_file(path: Path, format_hint: Optional[str] = None) -> List[Di
 
     if fmt == "bibtex" or ext == ".bib":
         return parse_bibtex(text, src)
+    if fmt == "nbib" or ext == ".nbib":
+        return parse_nbib(text, src)
     if fmt == "ris" or ext == ".ris":
         return parse_ris(text, src)
     if fmt == "enw" or ext == ".enw":
@@ -966,17 +1295,19 @@ def parse_library_file(path: Path, format_hint: Optional[str] = None) -> List[Di
         return parse_formatted_list(text, src)
 
     # Auto-detect from content
-    if re.search(r"@\s*(?:article|inproceedings|book|misc|phdthesis)\s*\{", text[:4000], re.I):
+    if re.search(r"@\s*(?:article|inproceedings|book|misc|phdthesis|mastersthesis|techreport|incollection)\s*\{", text[:6000], re.I):
         return parse_bibtex(text, src)
-    if re.search(r"^TY\s{1,2}-", text[:4000], re.M):
+    if re.search(r"^PMID\s*-\s+\d+", text[:6000], re.M) or (re.search(r"^TI\s*-\s+", text[:6000], re.M) and re.search(r"^(?:FAU|AU|JT|DP)\s*-\s+", text[:6000], re.M)):
+        return parse_nbib(text, src)
+    if re.search(r"^TY\s{1,2}-", text[:6000], re.M):
         return parse_ris(text, src)
-    if re.search(r"^%0\s+", text[:4000], re.M):
+    if re.search(r"^%0\s+", text[:6000], re.M):
         return parse_enw(text, src)
-    if re.search(r"^RT\s+", text[:4000], re.M) and re.search(r"^T1\s+", text[:4000], re.M):
+    if re.search(r"^RT\s+", text[:6000], re.M) and re.search(r"^T1\s+", text[:6000], re.M):
         return parse_cnki_refworks(text, src)
-    if "Title-题名" in text[:4000] or "SrcDatabase" in text[:4000]:
+    if "Title-题名" in text[:6000] or "SrcDatabase" in text[:6000]:
         return parse_cnki_estudy(text, src)
-    if "<Bibliography" in text[:4000]:
+    if "<Bibliography" in text[:6000]:
         return parse_cnki_xml(text, src)
     return parse_formatted_list(text, src)
 
@@ -991,10 +1322,7 @@ def _is_published_doi(doi: str) -> bool:
     check = validate_doi_syntax(doi)
     if not check["valid"]:
         return False
-    norm = check["normalized"]
-    if norm.startswith("10.48550/arxiv.") or norm.startswith("10.1101/"):
-        return False
-    return True
+    return not is_preprint_doi(check["normalized"])
 
 
 def _bilingual_title_cross_sim(a: Dict[str, Any], b: Dict[str, Any]) -> Tuple[float, str]:
@@ -1362,13 +1690,53 @@ def merge_cluster(
             canonical["alt_title"] = canonical["title_en"] if is_chinese_record(primary) else canonical["title_zh"]
 
     # Fill missing fields from secondary records (preferring valid DOI, longer abstract, non-empty volume/pages)
+    # AND detect cross-source metadata conflicts (year, volume, issue, pages, author order)
     preprints_in_cluster: List[Dict[str, Any]] = []
+    field_conflicts: List[Dict[str, Any]] = []
+
+    def _first_surname_seq(rec_obj: Dict[str, Any]) -> List[str]:
+        return [surname_to_latin_key(a) for a in (rec_obj.get("authors") or []) if surname_to_latin_key(a)]
+
+    primary_surnames = _first_surname_seq(primary)
+
     for sec in ranked[1:]:
-        if sec.get("is_preprint"):
+        is_sec_preprint = bool(sec.get("is_preprint"))
+        if is_sec_preprint:
             preprints_in_cluster.append(sec)
+
+        # Check cross-source conflicts on non-preprint peers (expected differences between preprint & published year/venue are NOT errors)
+        if not (is_sec_preprint and not canonical["is_preprint"]):
+            for cf in ("year", "volume", "issue", "pages"):
+                pv = str(canonical.get(cf) or "").strip()
+                sv = str(sec.get(cf) or "").strip()
+                if pv and sv and pv != sv:
+                    field_conflicts.append({
+                        "field": cf,
+                        "primary_raw_id": primary["raw_id"],
+                        "primary_value": pv,
+                        "secondary_raw_id": sec["raw_id"],
+                        "secondary_value": sv,
+                        "detail": f"Cross-source conflict on '{cf}': {primary['raw_id']}={pv!r} vs {sec['raw_id']}={sv!r}.",
+                    })
+            sec_surnames = _first_surname_seq(sec)
+            if (
+                len(primary_surnames) >= 2
+                and len(sec_surnames) >= 2
+                and set(primary_surnames) == set(sec_surnames)
+                and primary_surnames != sec_surnames
+            ):
+                field_conflicts.append({
+                    "field": "author_order",
+                    "primary_raw_id": primary["raw_id"],
+                    "primary_value": primary_surnames,
+                    "secondary_raw_id": sec["raw_id"],
+                    "secondary_value": sec_surnames,
+                    "detail": f"Author order conflict across sources: {primary['raw_id']}={primary_surnames} vs {sec['raw_id']}={sec_surnames}.",
+                })
+
         for f in ("venue", "year", "volume", "issue", "pages", "publisher", "place", "arxiv_id", "pmid", "url", "isbn", "issn"):
             # Do not overwrite published venue with preprint venue
-            if f == "venue" and sec.get("is_preprint") and not canonical["is_preprint"]:
+            if f == "venue" and is_sec_preprint and not canonical["is_preprint"]:
                 continue
             if not canonical.get(f) and sec.get(f):
                 canonical[f] = sec[f]
@@ -1378,7 +1746,7 @@ def merge_cluster(
         canon_doi_ok = validate_doi_syntax(canonical.get("doi_raw") or "").get("valid", False)
         sec_doi_ok = validate_doi_syntax(sec.get("doi_raw") or "").get("valid", False)
         if not canon_doi_ok and sec_doi_ok:
-            if not (sec.get("is_preprint") and not canonical["is_preprint"]):
+            if not (is_sec_preprint and not canonical["is_preprint"]):
                 canonical["doi"] = sec["doi"]
                 canonical["doi_raw"] = sec["doi_raw"]
                 canonical["field_provenance"]["doi"] = sec["raw_id"]
@@ -1393,6 +1761,8 @@ def merge_cluster(
         for kw in sec.get("keywords") or []:
             if kw not in canonical["keywords"]:
                 canonical["keywords"].append(kw)
+
+    canonical["field_conflicts"] = field_conflicts
 
     # Log preprint provenance if a preprint was upgraded into a formally published canonical record
     if preprints_in_cluster and not canonical["is_preprint"]:
@@ -1436,17 +1806,19 @@ def merge_cluster(
             "bilingual_merged": canonical["bilingual_merged"],
             "preprint_provenance": canonical["preprint_provenance"],
             "field_provenance": canonical["field_provenance"],
+            "field_conflicts": field_conflicts,
             "merge_edges": edges,
         }
     return canonical, decision_log
 
 
 def audit_record_metadata(rec: Dict[str, Any]) -> Dict[str, Any]:
-    """Deterministic metadata completeness, DOI syntax, and anti-fabrication audit."""
+    """Deterministic multi-signal metadata completeness, anomaly detection, and anti-fabrication audit."""
     issues: List[Dict[str, Any]] = []
     missing_required: List[str] = []
     missing_recommended: List[str] = []
     current_year = datetime.datetime.now().year
+    has_metadata_anomaly = False
 
     # 1. Placeholder / fabricated checks
     suspected_fabricated = False
@@ -1463,12 +1835,14 @@ def audit_record_metadata(rec: Dict[str, Any]) -> Dict[str, Any]:
                 })
                 break
 
-    # 2. DOI syntax check
+    # 2. DOI syntax check + DOI-encoded year consistency
     doi_check = validate_doi_syntax(rec.get("doi_raw") or "")
     if doi_check["present"] and not doi_check["valid"]:
         sev = "error" if "placeholder_or_fake_doi" in doi_check["issues"] else "warning"
         if "placeholder_or_fake_doi" in doi_check["issues"]:
             suspected_fabricated = True
+        else:
+            has_metadata_anomaly = True
         issues.append({
             "code": "invalid_doi_syntax",
             "severity": sev,
@@ -1476,9 +1850,21 @@ def audit_record_metadata(rec: Dict[str, Any]) -> Dict[str, Any]:
             "detail": f"DOI {rec.get('doi_raw')!r} failed syntax validation: {', '.join(doi_check['issues'])}",
         })
 
-    # 3. Year sanity
     yr = rec.get("year")
+    if doi_check["valid"] and yr is not None:
+        doi_yr = extract_doi_year(doi_check["normalized"])
+        if doi_yr is not None and abs(yr - doi_yr) >= 2:
+            has_metadata_anomaly = True
+            issues.append({
+                "code": "doi_year_mismatch",
+                "severity": "warning",
+                "field": "year",
+                "detail": f"Stated publication year ({yr}) conflicts with DOI-encoded year ({doi_yr}) in {doi_check['normalized']}.",
+            })
+
+    # 3. Year sanity
     if yr is not None and (yr < 1800 or yr > current_year + 1):
+        has_metadata_anomaly = True
         issues.append({
             "code": "suspicious_year",
             "severity": "warning",
@@ -1486,8 +1872,66 @@ def audit_record_metadata(rec: Dict[str, Any]) -> Dict[str, Any]:
             "detail": f"Publication year {yr} is outside plausible range [1800, {current_year + 1}].",
         })
 
-    # 4. Required & recommended fields by ref_type
+    # 4. Page range sanity (inverted ranges like 120-105, zero start, absurd span)
     rtype = rec.get("ref_type", "other")
+    page_check = validate_pages(rec.get("pages") or "", ref_type=rtype)
+    if page_check["present"] and not page_check["valid"]:
+        has_metadata_anomaly = True
+        issues.append({
+            "code": "invalid_page_range",
+            "severity": "warning",
+            "field": "pages",
+            "detail": f"Suspicious page range {rec.get('pages')!r}: {', '.join(page_check['issues'])}.",
+        })
+
+    # 5. arXiv ID syntax & year consistency
+    arxiv_check = validate_arxiv_consistency(rec.get("arxiv_id") or "", yr, bool(rec.get("is_preprint")))
+    if arxiv_check["present"] and not arxiv_check["valid"]:
+        has_metadata_anomaly = True
+        issues.append({
+            "code": arxiv_check["issues"][0],
+            "severity": "warning",
+            "field": "arxiv_id",
+            "detail": f"arXiv ID {rec.get('arxiv_id')!r} failed consistency check ({', '.join(arxiv_check['issues'])}; stated year={yr}, arxiv_year={arxiv_check['arxiv_year']}).",
+        })
+
+    # 6. Author hygiene (duplicate identical authors or corrupted numeric author strings)
+    authors_list = rec.get("authors") or []
+    seen_auth_keys: Set[str] = set()
+    for a in authors_list:
+        afull = (a.get("full") or a.get("family") or "").strip()
+        if not afull:
+            continue
+        anorm = re.sub(r"[^a-z0-9\u4e00-\u9fff]", "", afull.lower())
+        if anorm and anorm in seen_auth_keys:
+            has_metadata_anomaly = True
+            issues.append({
+                "code": "duplicate_author_in_entry",
+                "severity": "warning",
+                "field": "authors",
+                "detail": f"Duplicate author {afull!r} listed multiple times in the same entry.",
+            })
+        seen_auth_keys.add(anorm)
+        if not a.get("is_org") and (re.search(r"\d{2,}", afull) or "@" in afull):
+            has_metadata_anomaly = True
+            issues.append({
+                "code": "suspicious_author_format",
+                "severity": "warning",
+                "field": "authors",
+                "detail": f"Suspicious non-name characters in author field: {afull!r}.",
+            })
+
+    # 7. Cross-source field conflicts detected during deduplication
+    for fc in rec.get("field_conflicts") or []:
+        has_metadata_anomaly = True
+        issues.append({
+            "code": f"cross_source_{fc['field']}_conflict",
+            "severity": "warning",
+            "field": fc["field"],
+            "detail": fc["detail"],
+        })
+
+    # 8. Required & recommended fields by ref_type
     if not rec.get("title"):
         missing_required.append("title")
     if not rec.get("authors") and rtype not in ("webpage", "standard"):
@@ -1539,7 +1983,7 @@ def audit_record_metadata(rec: Dict[str, Any]) -> Dict[str, Any]:
 
     if suspected_fabricated:
         status = "suspected_fabricated"
-    elif missing_required or (doi_check["present"] and not doi_check["valid"]) or missing_recommended:
+    elif missing_required or has_metadata_anomaly or missing_recommended:
         status = "incomplete_metadata"
     else:
         status = "verified_in_input_library"
@@ -1551,6 +1995,8 @@ def audit_record_metadata(rec: Dict[str, Any]) -> Dict[str, Any]:
         "verification_status": status,
         "external_verification": "offline_not_queried",
         "doi_validation": doi_check,
+        "page_validation": page_check,
+        "arxiv_validation": arxiv_check,
         "missing_required_fields": missing_required,
         "missing_recommended_fields": missing_recommended,
         "issues": issues,
@@ -1693,8 +2139,23 @@ def process_libraries(
         "merged_clusters": merged_clusters,
         "rejected_near_duplicates": rejected_near_duplicates,
     }
+    anomaly_codes = {
+        "invalid_doi_syntax", "doi_year_mismatch", "suspicious_year", "invalid_page_range",
+        "invalid_arxiv_syntax", "invalid_arxiv_month", "arxiv_year_mismatch",
+        "published_year_precedes_arxiv", "duplicate_author_in_entry", "suspicious_author_format",
+    }
+    anomalies_count = sum(
+        1
+        for a in metadata_audits
+        for iss in a.get("issues", [])
+        if iss["code"] in anomaly_codes or iss["code"].startswith("cross_source_")
+    )
+    cross_source_conflicts_count = sum(
+        len(c.get("field_conflicts") or [])
+        for c in merged_clusters
+    )
     metadata_audit_payload = {
-        "schema_version": "1.0",
+        "schema_version": "2.0",
         "generated_at": utc_now_iso(),
         "external_verification_policy": "offline_only_no_fabricated_online_checks",
         "summary": {
@@ -1702,6 +2163,8 @@ def process_libraries(
             "verified_in_input_library": sum(1 for a in metadata_audits if a["verification_status"] == "verified_in_input_library"),
             "incomplete_metadata": sum(1 for a in metadata_audits if a["verification_status"] == "incomplete_metadata"),
             "suspected_fabricated": sum(1 for a in metadata_audits if a["verification_status"] == "suspected_fabricated"),
+            "anomalies_detected": anomalies_count,
+            "cross_source_conflicts": cross_source_conflicts_count,
             "needs_manual_confirmation": sum(1 for a in metadata_audits if a["needs_manual_confirmation"]),
         },
         "records": metadata_audits,

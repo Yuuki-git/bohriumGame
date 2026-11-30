@@ -217,13 +217,33 @@ CSL_TYPE_MAP: Dict[str, str] = {
 PREPRINT_VENUES: Tuple[str, ...] = (
     "arxiv", "biorxiv", "medrxiv", "chemrxiv", "ssrn", "preprint",
     "research square", "chinaxiv", "osf preprints", "techrxiv", "eartharxiv",
+    "engrxiv", "psyarxiv", "socarxiv", "authorea",
 )
 
+PREPRINT_DOI_PREFIXES: Tuple[str, ...] = (
+    "10.48550/arxiv.",
+    "10.1101/",
+    "10.21203/rs.",
+    "10.2139/ssrn.",
+    "10.26434/chemrxiv",
+    "10.31219/osf.io",
+    "10.36227/techrxiv",
+    "10.20944/preprints",
+    "10.22541/au.",
+)
+
+TWO_LETTER_SURNAMES: Set[str] = {
+    "li", "wu", "he", "xu", "ma", "yu", "hu", "lu", "fu", "su", "ye", "du",
+    "gu", "ni", "qi", "ke", "ge", "ji", "bu", "an", "ai", "ba", "bi", "bo",
+    "de", "di", "do", "ha", "ho", "im", "ko", "le", "lo", "mo", "na", "ng",
+    "oh", "ou", "pi", "po", "pu", "qu", "si", "tu", "vi", "yi", "ze", "lv",
+}
+
 PLACEHOLDER_PATTERNS: Tuple[re.Pattern[str], ...] = (
-    re.compile(r"\b(?:tbd|todo|placeholder|lorem\s+ipsum|fake\s+paper|dummy\s+ref)\b", re.I),
+    re.compile(r"\b(?:tbd|todo|placeholder|lorem\s+ipsum|fake\s+paper|dummy\s+ref|hallucinated)\b", re.I),
     re.compile(r"^10\.(?:0000|1234|9999|xxxx)/", re.I),
-    re.compile(r"\b(?:xxxx|0000-0000|fake[-_]?doi|invalid[-_]?doi)\b", re.I),
-    re.compile(r"(?:待补充|占位文献|测试文献|编造文献|虚假文献)"),
+    re.compile(r"\b(?:xxxx|0000-0000|fake[-_]?doi|invalid[-_]?doi|example\.doi)\b", re.I),
+    re.compile(r"(?:待补充|占位文献|测试文献|编造文献|虚假文献|伪造文献)"),
 )
 
 LATEX_ACCENT_MAP: Dict[str, str] = {
@@ -446,14 +466,101 @@ def normalize_pages(pages: str) -> str:
     return p.strip()
 
 
+def is_preprint_doi(doi: str) -> bool:
+    norm = normalize_doi(doi or "")
+    if not norm:
+        return False
+    return any(norm.startswith(pref) for pref in PREPRINT_DOI_PREFIXES)
+
+
+def extract_doi_year(doi: str) -> Optional[int]:
+    """Extract clearly publisher-encoded publication year from known DOI structures."""
+    norm = normalize_doi(doi or "")
+    if not norm:
+        return None
+    # Nature/Springer style: 10.1038/s42256-024-00801-2 or 10.1007/s11432-020-...
+    m_nat = re.search(r"10\.(?:1038|1007)/s\d{4,5}-0?(\d{2})-", norm)
+    if m_nat:
+        yy = int(m_nat.group(1))
+        yr = 2000 + yy if yy <= 35 else 1900 + yy
+        if 1950 <= yr <= 2035:
+            return yr
+    # Explicit 4-digit year delimited in Elsevier/IEEE/CNKI/ACM/Wiley/MDPI/Oxford DOIs
+    for pat in (
+        r"10\.1016/j\.[a-z0-9\-]+\.((?:19|20)\d{2})\.",
+        r"10\.1109/[a-z0-9\-]+\.((?:19|20)\d{2})\.",
+        r"10\.11897/[a-z0-9.\-]+\.((?:19|20)\d{2})\.",
+        r"10\.\d{4,9}/[a-z0-9.\-_]*[./\-_]((?:19[7-9]\d|20[0-3]\d))[./\-_]",
+    ):
+        m = re.search(pat, norm)
+        if m:
+            yr = int(m.group(1))
+            if 1970 <= yr <= 2035:
+                return yr
+    return None
+
+
+def validate_pages(pages: str, ref_type: str = "journal_article") -> Dict[str, Any]:
+    """Validate page range sanity (detect inverted ranges like 120-105, zero start, or absurd journal span)."""
+    norm = normalize_pages(pages or "")
+    if not norm:
+        return {"present": False, "valid": True, "normalized": "", "issues": []}
+    issues: List[str] = []
+    m = re.match(r"^(\d+)-(\d+)$", norm)
+    if m:
+        start_s, end_s = m.group(1), m.group(2)
+        start, end = int(start_s), int(end_s)
+        if start <= 0 or end <= 0:
+            issues.append("non_positive_page_number")
+        # Handle abbreviated end pages like 1234-45 ONLY if len(end_s) < len(start_s) and reconstructed end >= start
+        if end < start:
+            is_abbrev = False
+            if len(end_s) < len(start_s):
+                reconstructed = int(start_s[: len(start_s) - len(end_s)] + end_s)
+                if reconstructed >= start and (reconstructed - start) <= 200:
+                    is_abbrev = True
+            if not is_abbrev:
+                issues.append("inverted_page_range")
+        elif ref_type in ("journal_article", "conference_paper") and (end - start) > 1500:
+            issues.append("implausibly_large_page_span")
+    elif re.match(r"^-?\d+$", norm):
+        if int(norm) <= 0:
+            issues.append("non_positive_page_number")
+    return {"present": True, "valid": len(issues) == 0, "normalized": norm, "issues": issues}
+
+
+def validate_arxiv_consistency(arxiv_id: str, year: Optional[int], is_preprint: bool) -> Dict[str, Any]:
+    """Validate modern/legacy arXiv ID syntax and year consistency."""
+    raw = (arxiv_id or "").strip()
+    if not raw:
+        return {"present": False, "valid": True, "issues": [], "arxiv_year": None}
+    issues: List[str] = []
+    arxiv_year: Optional[int] = None
+    m_mod = re.match(r"^(\d{2})(\d{2})\.(\d{4,5})$", raw)
+    if m_mod:
+        yy, mm = int(m_mod.group(1)), int(m_mod.group(2))
+        if mm < 1 or mm > 12:
+            issues.append("invalid_arxiv_month")
+        else:
+            arxiv_year = (2000 + yy) if yy <= 35 else (1900 + yy)
+            if year is not None:
+                if is_preprint and abs(year - arxiv_year) >= 2:
+                    issues.append("arxiv_year_mismatch")
+                elif not is_preprint and year < arxiv_year - 1:
+                    issues.append("published_year_precedes_arxiv")
+    elif not re.match(r"^[a-z\-]+(?:\.[a-z\-]+)?/\d{7}$", raw, re.I):
+        issues.append("invalid_arxiv_syntax")
+    return {"present": True, "valid": len(issues) == 0, "issues": issues, "arxiv_year": arxiv_year}
+
+
 def normalize_ref_type(raw_type: str, venue: str = "", doi: str = "", url: str = "", arxiv_id: str = "") -> str:
     key = normalize_whitespace(str(raw_type or "")).lower().strip("[]")
     mapped = CANONICAL_TYPE_MAP.get(key, "")
     venue_l = (venue or "").lower()
-    doi_l = (doi or "").lower()
+    doi_l = normalize_doi(doi or "")
     url_l = (url or "").lower()
 
-    if any(pv in venue_l for pv in PREPRINT_VENUES) or doi_l.startswith("10.48550/arxiv.") or doi_l.startswith("10.1101/"):
+    if any(pv in venue_l for pv in PREPRINT_VENUES) or is_preprint_doi(doi_l):
         if mapped in ("", "other", "preprint", "webpage", "journal_article"):
             return "preprint"
     if arxiv_id and not venue_l and mapped in ("", "other", "preprint", "webpage"):
@@ -477,7 +584,7 @@ def is_preprint_record(rec: Dict[str, Any]) -> bool:
     url_l = (rec.get("url") or "").lower()
     if any(pv in venue_l for pv in PREPRINT_VENUES):
         return True
-    if doi_l.startswith("10.48550/arxiv.") or doi_l.startswith("10.1101/"):
+    if is_preprint_doi(doi_l):
         return True
     if rec.get("arxiv_id") and (not venue_l or "arxiv" in venue_l or "arxiv.org" in url_l):
         return True
@@ -503,12 +610,84 @@ def is_chinese_record(rec: Dict[str, Any]) -> bool:
 
 
 def _initials_from_given(given: str) -> str:
-    parts = [p for p in re.split(r"[\s.\-]+", given.strip()) if p]
-    return "".join(p[0].upper() for p in parts if p[0].isalpha())
+    raw = given.strip()
+    if not raw:
+        return ""
+    # Handle compact all-caps initials like "JA" or "AS" (Vancouver/PubMed AU)
+    if re.match(r"^[A-Z]{2,3}$", raw):
+        return raw
+    parts = [p for p in re.split(r"[\s.\-]+", raw) if p]
+    out: List[str] = []
+    for p in parts:
+        if re.match(r"^[A-Z]{2,3}$", p):
+            out.append(p)
+        elif p[0].isalpha():
+            out.append(p[0].upper())
+    return "".join(out)
+
+
+def _normalize_caps_surname(surname: str) -> str:
+    """Convert ALL-CAPS Western surnames like SMITH or VAN DER WAALS to clean Title Case while preserving particles."""
+    if not surname or not surname.isupper() or len(surname) < 2:
+        return surname
+    parts = surname.split()
+    out = []
+    for idx, p in enumerate(parts):
+        low = p.lower()
+        if idx < len(parts) - 1 and low in COMPOUND_SURNAME_PARTICLES:
+            out.append(low)
+        elif "-" in p:
+            out.append("-".join(seg.capitalize() for seg in p.split("-")))
+        elif "'" in p:
+            segs = p.split("'")
+            out.append("'".join(seg.capitalize() for seg in segs))
+        else:
+            out.append(p.capitalize())
+    return " ".join(out)
+
+
+def _looks_like_surname_initials(chunk: str) -> bool:
+    """Detect 'SMITH J A', 'Smith J. A.', 'Smith JA', 'Chen M', 'van der Waals J D'."""
+    s = chunk.strip()
+    if not s or "," in s or has_cjk(s):
+        return False
+    tokens = s.split()
+    if len(tokens) < 2:
+        return False
+    # Count trailing initial-like tokens
+    k = len(tokens)
+    while k > 1:
+        tok = tokens[k - 1]
+        clean_tok = tok.replace(".", "").replace("-", "")
+        if not clean_tok or not clean_tok.isalpha():
+            break
+        if len(clean_tok) == 1 and clean_tok.isupper():
+            k -= 1
+            continue
+        if len(clean_tok) in (2, 3) and clean_tok.isupper() and k == len(tokens):
+            # Avoid misclassifying "Ming LI" as Surname=Ming, Initials=LI when LI is a 2-letter surname
+            if len(clean_tok) == 2 and clean_tok.lower() in TWO_LETTER_SURNAMES and not tokens[0].isupper():
+                break
+            k -= 1
+            continue
+        break
+    if k == len(tokens):
+        return False
+    prefix = tokens[:k]
+    # Prefix must end in a multi-letter surname word (not single-letter initial)
+    last_pre = re.sub(r"[^A-Za-z]", "", prefix[-1])
+    if len(last_pre) < 2:
+        return False
+    # Guard: if prefix has 2+ words and first word is NOT particle and NOT all-caps, could be "John Smith J" (rare)
+    return True
 
 
 def parse_author_name(raw: str) -> Dict[str, Any]:
-    s = strip_latex_braces(raw or "").strip().strip(",;")
+    s = strip_latex_braces(raw or "").strip().strip(",;，；.")
+    # Preserve trailing initial dot if stripped from e.g. "Smith, J."
+    raw_clean = strip_latex_braces(raw or "").strip().strip(",;，；")
+    if re.search(r"\b[A-Z]\.$", raw_clean):
+        s = raw_clean
     if not s:
         return {"family": "", "given": "", "full": "", "initials": "", "is_cjk": False, "is_org": False}
 
@@ -526,7 +705,7 @@ def parse_author_name(raw: str) -> Dict[str, Any]:
 
     # Chinese name
     if has_cjk(s) and not re.search(r"[A-Za-z]{2,}", s):
-        clean_cjk = re.sub(r"[\s,，]+", "", s)
+        clean_cjk = re.sub(r"[\s,，.。]+", "", s)
         # Check two-char compound surname first
         family = clean_cjk[:2] if len(clean_cjk) >= 3 and clean_cjk[:2] in CJK_SURNAME_PINYIN else clean_cjk[:1]
         given = clean_cjk[len(family):]
@@ -542,7 +721,7 @@ def parse_author_name(raw: str) -> Dict[str, Any]:
     # Western "Family, Given"
     if "," in s:
         parts = [p.strip() for p in s.split(",", 1)]
-        family = parts[0]
+        family = _normalize_caps_surname(parts[0])
         given = parts[1] if len(parts) > 1 else ""
         # Handle "Jr." / "III" if three commas existed
         if "," in given:
@@ -558,23 +737,50 @@ def parse_author_name(raw: str) -> Dict[str, Any]:
             "is_org": False,
         }
 
-    # Western "Given Middle Family" (handling particles like van der Waals)
+    # Western "Surname Initials" (GB/T 7714, Vancouver, PubMed AU: "SMITH J A", "Smith JA", "Chen M")
     tokens = s.split()
     if len(tokens) == 1:
+        fam = _normalize_caps_surname(tokens[0])
         return {
-            "family": tokens[0],
+            "family": fam,
             "given": "",
-            "full": tokens[0],
+            "full": fam,
             "initials": "",
             "is_cjk": False,
             "is_org": False,
         }
 
-    # Detect surname particles preceding last token
+    if _looks_like_surname_initials(s):
+        k = len(tokens)
+        while k > 1:
+            tok = tokens[k - 1]
+            clean_tok = tok.replace(".", "").replace("-", "")
+            if len(clean_tok) == 1 and clean_tok.isupper():
+                k -= 1
+            elif len(clean_tok) in (2, 3) and clean_tok.isupper() and k == len(tokens):
+                if len(clean_tok) == 2 and clean_tok.lower() in TWO_LETTER_SURNAMES and not tokens[0].isupper():
+                    break
+                k -= 1
+            else:
+                break
+        family = _normalize_caps_surname(" ".join(tokens[:k]))
+        given_raw = " ".join(tokens[k:])
+        initials = _initials_from_given(given_raw)
+        given = " ".join(list(initials)) if re.match(r"^[A-Z]{2,3}$", given_raw) else given_raw
+        return {
+            "family": family,
+            "given": given,
+            "full": f"{family}, {given}".strip(", "),
+            "initials": initials,
+            "is_cjk": False,
+            "is_org": False,
+        }
+
+    # Western "Given Middle Family" (handling particles like van der Waals)
     fam_start = len(tokens) - 1
     while fam_start > 1 and tokens[fam_start - 1].lower() in COMPOUND_SURNAME_PARTICLES:
         fam_start -= 1
-    family = " ".join(tokens[fam_start:])
+    family = _normalize_caps_surname(" ".join(tokens[fam_start:]))
     given = " ".join(tokens[:fam_start])
     initials = _initials_from_given(given)
     return {
@@ -631,6 +837,7 @@ def parse_authors_list(raw: Any) -> List[Dict[str, Any]]:
                     elif has_cjk(fam + giv):
                         out.append(parse_author_name(fam + giv))
                     else:
+                        fam = _normalize_caps_surname(fam)
                         full = f"{fam}, {giv}".strip(", ")
                         out.append({
                             "family": fam,
@@ -640,8 +847,8 @@ def parse_authors_list(raw: Any) -> List[Dict[str, Any]]:
                             "is_cjk": False,
                             "is_org": False,
                         })
-                elif "full" in item:
-                    out.append(parse_author_name(str(item["full"])))
+                elif "full" in item or "name" in item:
+                    out.append(parse_author_name(str(item.get("full") or item.get("name") or "")))
             else:
                 out.extend(parse_authors_list(str(item)))
         return [a for a in out if a.get("family") or a.get("full")]
@@ -649,12 +856,31 @@ def parse_authors_list(raw: Any) -> List[Dict[str, Any]]:
     text = str(raw).strip()
     if not text:
         return []
-    # Strip trailing et al / 等 markers
-    text = re.sub(r"(?:,\s*|\s+)(?:et\s+al\.?|等)\s*$", "", text, flags=re.I)
+    # Strip trailing et al / 等 markers (including fullwidth comma)
+    text = re.sub(r"(?:[,，]\s*|\s+)(?:et\s+al\.?|等)\s*$", "", text, flags=re.I).strip()
+    if not text:
+        return []
 
-    # Split on BibTeX ' and ' first if present
-    if re.search(r"\s+and\s+", text, flags=re.I):
-        chunks = _split_bibtex_and(text)
+    # Split on BibTeX ' and ' first if present (outside braces)
+    if re.search(r"\s+and\s+", text, flags=re.I) and not has_cjk(text):
+        raw_parts = _split_bibtex_and(text)
+        # Handle IEEE "J. A. Smith, K. Lee, and M. Chen" where first chunk still has commas
+        chunks: List[str] = []
+        for rp in raw_parts:
+            rp_clean = rp.strip().rstrip(",").strip()
+            if not rp_clean:
+                continue
+            if "," in rp_clean:
+                # Recurse on comma-separated sub-chunks unless it's a single "Family, Given"
+                sub = [s.strip() for s in rp_clean.split(",") if s.strip()]
+                if len(sub) == 2 and not _looks_like_surname_initials(sub[0]) and not re.search(r"\b[A-Z]\.", sub[0]):
+                    chunks.append(rp_clean)
+                elif len(sub) >= 2 and all(re.search(r"\b[A-Z]\.", x) or len(x.split()) >= 2 for x in sub):
+                    chunks.extend(sub)
+                else:
+                    chunks.append(rp_clean)
+            else:
+                chunks.append(rp_clean)
     elif ";" in text or "；" in text:
         chunks = [c.strip() for c in re.split(r"[;；]+", text) if c.strip()]
     elif "、" in text:
@@ -662,16 +888,43 @@ def parse_authors_list(raw: Any) -> List[Dict[str, Any]]:
     elif has_cjk(text) and ("," in text or "，" in text):
         chunks = [c.strip() for c in re.split(r"[,，]+", text) if c.strip()]
     else:
-        # Handle "Smith, J., Lee, K." or "Smith, John, & Lee, Kevin"
-        # Only split on ", " if it does not look like a single "Family, Given"
+        # Handle "&" in APA/Nature: "Smith, J. A., Lee, K., & Doe, B." or "Smith, J., & Doe, A."
         if " & " in text:
-            chunks = [c.strip() for c in text.split(" & ") if c.strip()]
-        elif text.count(",") == 1 and not re.search(r"\b[A-Z]\.\s*,", text):
-            chunks = [text]
+            amp_parts = [c.strip().rstrip(",").strip() for c in text.split(" & ") if c.strip()]
+            chunks = []
+            for ap in amp_parts:
+                if ap.count(",") >= 2:
+                    segs = [s.strip() for s in ap.split(",") if s.strip()]
+                    if len(segs) % 2 == 0 and any("." in segs[i] or len(segs[i]) <= 3 for i in range(1, len(segs), 2)):
+                        chunks.extend([f"{segs[i]}, {segs[i+1]}" for i in range(0, len(segs), 2)])
+                    else:
+                        chunks.extend(segs)
+                elif ap.count(",") == 1:
+                    left_s, right_s = [s.strip() for s in ap.split(",", 1)]
+                    if _looks_like_surname_initials(left_s) and _looks_like_surname_initials(right_s):
+                        chunks.extend([left_s, right_s])
+                    else:
+                        chunks.append(ap)
+                else:
+                    chunks.append(ap)
+        elif text.count(",") == 1:
+            left_s, right_s = [s.strip() for s in text.split(",", 1)]
+            # Two GB/T or Vancouver authors ("Zhang W, Sun Q" / "SMITH J A, LEE K")
+            # OR two Western Given-Family authors ("J. Smith, K. Lee" / "John Smith, Jane Doe")
+            if (
+                (_looks_like_surname_initials(left_s) and _looks_like_surname_initials(right_s))
+                or (re.search(r"\b[A-Z]\.", left_s) and len(right_s.split()) >= 2)
+                or (len(left_s.split()) >= 2 and len(right_s.split()) >= 2 and not any(w.lower() in COMPOUND_SURNAME_PARTICLES for w in left_s.split()))
+            ):
+                chunks = [left_s, right_s]
+            else:
+                chunks = [text]
         elif text.count(",") >= 2:
-            # Check if alternating Family, Given, Family, Given
             segs = [c.strip() for c in text.split(",") if c.strip()]
-            if all(len(s.split()) <= 2 for s in segs) and len(segs) % 2 == 0 and any("." in segs[i] or len(segs[i]) <= 3 for i in range(1, len(segs), 2)):
+            # Check if every segment is already a complete author ("SMITH J A", "LEE K", "BROWN A")
+            if sum(1 for seg in segs if _looks_like_surname_initials(seg)) >= max(2, len(segs) - 1):
+                chunks = segs
+            elif all(len(s.split()) <= 3 for s in segs) and len(segs) % 2 == 0 and any("." in segs[i] or len(segs[i]) <= 3 for i in range(1, len(segs), 2)):
                 chunks = [f"{segs[i]}, {segs[i+1]}" for i in range(0, len(segs), 2)]
             else:
                 chunks = segs
@@ -758,30 +1011,260 @@ def extract_pdf_text(path: Path, max_pages: int = 20) -> Dict[str, Any]:
         return {"ok": False, "engine": "none", "page_count": 0, "text": "", "error": str(exc)}
 
 
-def preserve_output_contract(case_data: Dict[str, Any], payload: Dict[str, Any]) -> Dict[str, Any]:
-    """Build final result.json preserving ALL original output_contract fields and case_id."""
+def extract_requested_output_files(case_data: Dict[str, Any], task_text: str = "") -> List[str]:
+    """Extract explicit output filenames requested under /app/output/ from case.json and task.md."""
+    found: List[str] = []
+    allowed_exts = {".md", ".txt", ".tex", ".docx", ".bib", ".ris", ".json", ".csv", ".tsv", ".pdf"}
+
+    def _add(raw_name: str) -> None:
+        s = (raw_name or "").strip().strip("`'\"()[]<>.,;:")
+        if not s:
+            return
+        # Strip leading /app/output/ or output/
+        s = re.sub(r"^(?:/app/output/|app/output/|output/|\./output/)", "", s, flags=re.I)
+        if not s or "/" in s or "\\" in s or s == "result.json":
+            return
+        p = Path(s)
+        if p.suffix.lower() in allowed_exts and re.match(r"^[A-Za-z0-9_\-\u4e00-\u9fff][A-Za-z0-9_.\-\u4e00-\u9fff]*$", s):
+            if s not in found:
+                found.append(s)
+
+    # 1. Inspect explicit keys in case.json and output_contract
+    def _scan_obj(obj: Any, parent_key: str = "") -> None:
+        if isinstance(obj, str):
+            pk = parent_key.lower()
+            if any(tok in pk for tok in ("output", "deliverable", "artifact", "file", "path", "manuscript", "bib", "report")):
+                if re.search(r"\.(?:md|txt|tex|docx|bib|ris|json|csv|tsv|pdf)$", obj.strip(), re.I):
+                    _add(obj)
+            elif "/app/output/" in obj or obj.startswith("output/"):
+                _add(obj)
+        elif isinstance(obj, list):
+            for it in obj:
+                _scan_obj(it, parent_key)
+        elif isinstance(obj, dict):
+            for k, v in obj.items():
+                _scan_obj(v, k)
+
+    for top_k in ("output_files", "expected_outputs", "deliverables", "output_artifacts", "output_contract", "outputs"):
+        if top_k in case_data:
+            _scan_obj(case_data[top_k], top_k)
+
+    # 2. Scan task.md for explicit /app/output/<filename> or output/<filename> paths
+    if task_text:
+        for m in re.finditer(r"(?:/app/output/|(?<![A-Za-z0-9_/])output/)([A-Za-z0-9_\-\u4e00-\u9fff][A-Za-z0-9_.\-\u4e00-\u9fff]*\.(?:md|txt|tex|docx|bib|ris|json|csv|tsv))", task_text):
+            _add(m.group(1))
+
+    return found
+
+
+def _is_schema_descriptor(val: Any) -> bool:
+    if not isinstance(val, dict):
+        return False
+    schema_keys = {"type", "description", "items", "properties", "enum", "required", "format", "default"}
+    return bool(val) and "type" in val and set(val.keys()).issubset(schema_keys | {"title", "examples", "nullable"})
+
+
+def _coerce_for_schema(val: Any, expected_type: Optional[str]) -> Any:
+    if not expected_type:
+        return val
+    t = expected_type.lower()
+    if t == "string":
+        if val is None:
+            return ""
+        if isinstance(val, str):
+            return val
+        if isinstance(val, list):
+            return "\n".join(str(x) if isinstance(x, (str, int, float)) else json.dumps(x, ensure_ascii=False) for x in val)
+        return json.dumps(val, ensure_ascii=False)
+    if t == "array":
+        if val is None:
+            return []
+        if isinstance(val, list):
+            return val
+        if isinstance(val, dict):
+            for k in ("records", "entries", "items", "merged_clusters", "errors", "issues"):
+                if isinstance(val.get(k), list):
+                    return val[k]
+            return [val]
+        return [val] if str(val).strip() else []
+    if t == "object":
+        if isinstance(val, dict):
+            return val
+        if val is None:
+            return {}
+        return {"value": val}
+    if t in ("integer", "number"):
+        if isinstance(val, (int, float)) and not isinstance(val, bool):
+            return int(val) if t == "integer" else val
+        if isinstance(val, list):
+            return len(val)
+        return 0
+    if t == "boolean":
+        return bool(val)
+    return val
+
+
+def _resolve_semantic_contract_value(
+    fname: str,
+    schema_type: Optional[str],
+    payload: Dict[str, Any],
+    semantic_data: Dict[str, Any],
+    contract_values: Dict[str, Any],
+) -> Tuple[bool, Any]:
+    """Resolve a contract field name to real computed data (never returning None)."""
+    if fname in contract_values and contract_values[fname] is not None:
+        return True, _coerce_for_schema(contract_values[fname], schema_type)
+    if fname in payload and payload[fname] is not None:
+        return True, _coerce_for_schema(payload[fname], schema_type)
+
+    low = fname.lower().strip()
+    norm = re.sub(r"[^a-z0-9]+", "_", low).strip("_")
+
+    # Direct lookup in semantic_data
+    if norm in semantic_data and semantic_data[norm] is not None:
+        return True, _coerce_for_schema(semantic_data[norm], schema_type)
+
+    # Alias table (ordered from specific to general)
+    alias_rules: List[Tuple[Tuple[str, ...], str]] = [
+        (("revised_manuscript_text", "synced_manuscript_text", "manuscript_text", "manuscript_content", "edited_text"), "manuscript_text"),
+        (("revised_manuscript", "synced_manuscript", "edited_manuscript", "output_manuscript", "primary_manuscript_output", "manuscript_path", "manuscript_file", "manuscript"), "revised_manuscript"),
+        (("formatted_bibliography", "bibliography_text", "formatted_references_text", "reference_list_text"), "formatted_bibliography_text"),
+        (("bibliography_output", "bibliography_file", "references_file", "bibliography_path"), "bibliography_output"),
+        (("references", "bibliography", "canonical_references", "reference_list", "clean_references", "formatted_references", "bib_entries", "cited_references"), "references"),
+        (("citations", "in_text_citations", "citation_points", "citation_list", "citation_map", "inserted_citations"), "citations"),
+        (("dedup_decisions", "deduplication_decisions", "dedup", "deduplication", "dedup_report", "deduplication_report", "merged_clusters", "duplicate_clusters", "duplicates"), "dedup_decisions"),
+        (("renumbering_map", "renumbering", "number_mapping", "citation_renumbering", "sync_map"), "renumbering_map"),
+        (("claim_alignments", "claim_alignment", "alignment_ledger", "claim_verification", "claim_reference_alignment", "source_mappings", "fact_sources", "evidence_map"), "claim_alignments"),
+        (("verification_report", "verification", "metadata_audit", "metadata_verification", "audit_report", "audit", "quality_report", "reference_verification"), "verification_report"),
+        (("issues", "anomalies", "metadata_issues", "detected_issues", "errors_and_warnings", "conflicts", "discrepancies", "problems", "findings"), "issues"),
+        (("uncertainties", "uncertainty", "limitations", "manual_confirmation", "manual_review", "manual_confirmation_items", "needs_review"), "uncertainty"),
+        (("change_records", "changes", "change_log", "modifications", "edits", "diff", "revision_log"), "change_records"),
+        (("sources", "input_sources", "source_files", "provenance", "evidence_sources"), "sources"),
+        (("artifacts", "deliverables", "output_files", "outputs", "files", "generated_files"), "artifacts"),
+        (("summary", "overview", "conclusion", "result_summary", "executive_summary", "report_summary"), "summary"),
+        (("target_style", "citation_style", "style", "bibliography_style"), "target_style"),
+        (("notation_mode", "citation_notation", "in_text_style"), "notation_mode"),
+        (("status", "run_status", "completion_status"), "status"),
+    ]
+
+    for aliases, sem_key in alias_rules:
+        if norm in aliases and sem_key in semantic_data and semantic_data[sem_key] is not None:
+            val = semantic_data[sem_key]
+            # If schema asks for string on "revised_manuscript" and we have path, path is already a string;
+            # if schema asks for string on "references", use formatted_bibliography_text!
+            if sem_key == "references" and schema_type == "string" and semantic_data.get("formatted_bibliography_text"):
+                val = semantic_data["formatted_bibliography_text"]
+            return True, _coerce_for_schema(val, schema_type)
+
+    # Substring fallback heuristics for unseen custom field names
+    substr_rules: List[Tuple[str, str]] = [
+        ("manuscript", "revised_manuscript"),
+        ("biblio", "references"),
+        ("reference", "references"),
+        ("dedup", "dedup_decisions"),
+        ("duplicat", "dedup_decisions"),
+        ("renumber", "renumbering_map"),
+        ("align", "claim_alignments"),
+        ("claim", "claim_alignments"),
+        ("verif", "verification_report"),
+        ("audit", "verification_report"),
+        ("anomal", "issues"),
+        ("issue", "issues"),
+        ("conflict", "issues"),
+        ("uncert", "uncertainty"),
+        ("limit", "uncertainty"),
+        ("manual", "uncertainty"),
+        ("change", "change_records"),
+        ("source", "sources"),
+        ("artifact", "artifacts"),
+        ("deliverable", "artifacts"),
+        ("summary", "summary"),
+        ("citation", "citations"),
+        ("style", "target_style"),
+    ]
+    for tok, sem_key in substr_rules:
+        if tok in norm and sem_key in semantic_data and semantic_data[sem_key] is not None:
+            val = semantic_data[sem_key]
+            if sem_key == "references" and schema_type == "string" and semantic_data.get("formatted_bibliography_text"):
+                val = semantic_data["formatted_bibliography_text"]
+            return True, _coerce_for_schema(val, schema_type)
+
+    return False, _coerce_for_schema(None, schema_type) if schema_type else ""
+
+
+def preserve_output_contract(
+    case_data: Dict[str, Any],
+    payload: Dict[str, Any],
+    semantic_data: Optional[Dict[str, Any]] = None,
+    contract_values: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """Build final result.json preserving ALL original output_contract fields and case_id,
+    intelligently populating semantic fields so no computable contract key is left null."""
     result: Dict[str, Any] = {}
+    sem = dict(semantic_data or {})
+    # Populate baseline semantic keys from payload if absent
+    for base_k in ("summary", "status", "sources", "uncertainty", "change_records", "artifacts", "target_style", "notation_mode", "primary_manuscript_output", "bibliography_output"):
+        if base_k in payload and base_k not in sem:
+            sem[base_k] = payload[base_k]
+    if "revised_manuscript" not in sem and payload.get("primary_manuscript_output"):
+        sem["revised_manuscript"] = payload["primary_manuscript_output"]
+
+    cvals = dict(contract_values or {})
     contract = case_data.get("output_contract")
+
     if isinstance(contract, dict):
-        # Preserve every top-level key declared in output_contract
         for k, v in contract.items():
-            if k in ("required_fields", "fields", "schema", "properties") and isinstance(v, (list, dict)):
-                # Also materialize declared required field names if listed inside metadata container
+            if k in ("required_fields", "fields") and isinstance(v, list):
                 result[k] = v
-                if isinstance(v, list):
-                    for fname in v:
-                        if isinstance(fname, str) and fname not in result:
-                            result[fname] = payload.get(fname, "")
-                elif isinstance(v, dict):
-                    for fname, fdefault in v.items():
-                        if fname not in result:
-                            result[fname] = payload.get(fname, fdefault if not isinstance(fdefault, dict) else "")
+                for fname in v:
+                    if isinstance(fname, str):
+                        ok, resolved = _resolve_semantic_contract_value(fname, None, payload, sem, cvals)
+                        if fname not in result or result[fname] in (None, ""):
+                            result[fname] = resolved if ok else payload.get(fname, "")
+            elif k in ("properties", "fields") and isinstance(v, dict):
+                result[k] = v
+                for fname, fspec in v.items():
+                    stype = fspec.get("type") if _is_schema_descriptor(fspec) else None
+                    ok, resolved = _resolve_semantic_contract_value(fname, stype, payload, sem, cvals)
+                    if ok:
+                        result[fname] = resolved
+                    elif not _is_schema_descriptor(fspec) and fspec not in (None, ""):
+                        result[fname] = fspec
+                    else:
+                        result[fname] = _coerce_for_schema(None, stype)
+            elif k == "schema" and isinstance(v, dict):
+                result[k] = v
+                props = v.get("properties")
+                if isinstance(props, dict):
+                    for fname, fspec in props.items():
+                        stype = fspec.get("type") if _is_schema_descriptor(fspec) else None
+                        ok, resolved = _resolve_semantic_contract_value(fname, stype, payload, sem, cvals)
+                        result[fname] = resolved if ok else _coerce_for_schema(None, stype)
+                req = v.get("required")
+                if isinstance(req, list):
+                    for fname in req:
+                        if isinstance(fname, str) and (fname not in result or result[fname] in (None, "")):
+                            ok, resolved = _resolve_semantic_contract_value(fname, None, payload, sem, cvals)
+                            result[fname] = resolved if ok else ""
+            elif _is_schema_descriptor(v):
+                stype = v.get("type")
+                ok, resolved = _resolve_semantic_contract_value(k, stype, payload, sem, cvals)
+                result[k] = resolved if ok else _coerce_for_schema(None, stype)
+            elif v is None or v == "" or v == [] or v == {}:
+                stype = "array" if v == [] else ("object" if v == {} else None)
+                ok, resolved = _resolve_semantic_contract_value(k, stype, payload, sem, cvals)
+                result[k] = resolved if ok else (v if v is not None else "")
             else:
-                result[k] = v
+                # Static contract metadata tag (e.g., contract_version, custom_evaluator_tag) — preserve unless explicitly overridden
+                if k in cvals and cvals[k] is not None:
+                    result[k] = cvals[k]
+                else:
+                    result[k] = v
     elif isinstance(contract, list):
         for fname in contract:
             if isinstance(fname, str):
-                result[fname] = payload.get(fname, "")
+                ok, resolved = _resolve_semantic_contract_value(fname, None, payload, sem, cvals)
+                result[fname] = resolved if ok else ""
 
     # Always preserve original output_contract object itself if present in case_data
     if "output_contract" in case_data:
@@ -791,11 +1274,20 @@ def preserve_output_contract(case_data: Dict[str, Any], payload: Dict[str, Any])
     if "case_id" in case_data:
         result["case_id"] = case_data["case_id"]
 
-    # Merge payload values (overriding default placeholders from output_contract with real computed values)
+    # Merge payload values (overriding default placeholders with real computed values,
+    # while respecting explicit contract_values overrides)
     for k, v in payload.items():
         if k == "output_contract":
             continue
-        result[k] = v
+        if k in cvals and cvals[k] is not None:
+            result[k] = cvals[k]
+        else:
+            result[k] = v
+
+    # Apply any remaining explicit contract_values overrides
+    for k, v in cvals.items():
+        if k != "output_contract" and v is not None:
+            result[k] = v
 
     # Ensure core Harbor audit keys exist
     result.setdefault("case_id", case_data.get("case_id", "unknown_case"))

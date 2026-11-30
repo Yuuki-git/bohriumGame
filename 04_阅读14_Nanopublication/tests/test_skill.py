@@ -886,8 +886,12 @@ def test_harbor_compliance() -> Dict[str, Any]:
     assert re.search(r"^name:\s*nanopublication-builder\s*$", fm_body, re.MULTILINE), "SKILL.md frontmatter missing name!"
     assert re.search(r"^description:\s*\S+", fm_body, re.MULTILINE), "SKILL.md frontmatter missing description!"
 
-    # Validate GITHUB_URL.txt presence
-    assert (SUBMISSION_DIR / "GITHUB_URL.txt").is_file(), "Missing GITHUB_URL.txt!"
+    # Validate GITHUB_URL.txt presence and verbatim content
+    gh_path = SUBMISSION_DIR / "GITHUB_URL.txt"
+    assert gh_path.is_file(), "Missing GITHUB_URL.txt!"
+    gh_lines = [ln.strip() for ln in gh_path.read_text(encoding="utf-8").splitlines() if ln.strip()]
+    assert gh_lines[0] == "https://github.com/Yuuki-git/bohriumGame/tree/main/04_%E9%98%85%E8%AF%BB14_Nanopublication/submission"
+    assert gh_lines[1] == "SKILL.md"
 
     # Validate all files use Harbor-supported extensions & JSON files parse cleanly
     allowed_exts = {".md", ".py", ".json", ".txt", ".yaml", ".yml", ".csv"}
@@ -909,11 +913,580 @@ def test_harbor_compliance() -> Dict[str, Any]:
     return metrics
 
 
+def test_harbor_polymorphic_inputs_and_workbench() -> None:
+    print("[TEST 8] Harbor corpus-manifest.json + primary/secondary material.json + rich JATS XML + inline case.json")
+    with tempfile.TemporaryDirectory() as td:
+        td_path = Path(td)
+        inp, wrk, out = td_path / "input", td_path / "work", td_path / "output"
+        inp.mkdir(); wrk.mkdir(); out.mkdir()
+
+        # 1. corpus-manifest.json pointing to primary & secondary material JSONs + rich JATS XML
+        corpus_manifest = {
+            "corpus_id": "harbor_multi_01",
+            "materials": [
+                {
+                    "source_id": "paper_primary",
+                    "path": "primary-material.json",
+                    "role": "primary",
+                    "title": "Oral Drug X Lowers Systolic Blood Pressure in Older Adults",
+                    "authors": [{"given_names": "Elena", "surname": "Vargas"}, {"full_name": "Kenji Sato"}],
+                    "year": 2025,
+                    "doi": "https://doi.org/10.5555/cardio.2025.001",
+                    "journal": "Journal of Clinical Trials",
+                    "version": "v2.0",
+                    "license": "https://creativecommons.org/licenses/by/4.0/",
+                },
+                {
+                    "source_id": "paper_secondary",
+                    "path": "secondary-material.json",
+                    "role": "secondary",
+                    "title": "Retrospective Cohort Replication Without DOI",
+                },
+                {
+                    "source_id": "jats_rich",
+                    "path": "rich_jats.nxml",
+                },
+            ],
+        }
+        (inp / "corpus-manifest.json").write_text(json.dumps(corpus_manifest, indent=2), encoding="utf-8")
+
+        # 2. primary-material.json with explicit JATS paragraph_id "p-1" & "p-2" (no PDF page!)
+        primary_mat = {
+            "source_id": "paper_primary",
+            "sections": [
+                {
+                    "section_id": "sec-results",
+                    "title": "Results",
+                    "paragraphs": [
+                        {
+                            "paragraph_id": "p-1",
+                            "text": (
+                                "In this randomized controlled trial (n = 240), Drug X reduced systolic blood pressure by 8.4 mmHg "
+                                "compared with placebo in patients aged >=65 years with Stage II hypertension and elevated IL-6 biomarkers "
+                                "over 12 weeks (95% CI: 6.1–10.7 mmHg; p < .001)."
+                            ),
+                        },
+                        {
+                            "paragraph_id": "p-2",
+                            "text": "However, a key limitation is that follow-up was restricted to 12 weeks in outpatient clinics.",
+                        },
+                    ],
+                }
+            ],
+        }
+        (inp / "primary-material.json").write_text(json.dumps(primary_mat, indent=2), encoding="utf-8")
+
+        # 3. secondary-material.json ALSO using paragraph_id "p-1" (must NOT collide with paper_primary's "p-1", and must NOT leak paper_primary's DOI!)
+        secondary_mat = {
+            "source_id": "paper_secondary",
+            "paragraphs": [
+                {
+                    "paragraph_id": "p-1",
+                    "section": "Results",
+                    "text": "In an observational registry (n = 850), baseline serum potassium was associated with arrhythmia risk (OR = 1.35, p = 0.02).",
+                }
+            ],
+        }
+        (inp / "secondary-material.json").write_text(json.dumps(secondary_mat, indent=2), encoding="utf-8")
+
+        # 4. Rich JATS XML with <sub>/<sup>/<inline-formula><alternatives>/<table-wrap>/<floats-group> and exact XML id
+        rich_jats = """<?xml version="1.0" encoding="UTF-8"?>
+<article xmlns:xlink="http://www.w3.org/1999/xlink">
+  <front>
+    <article-meta>
+      <article-id pub-id-type="doi">10.5555/jats.rich.2024.77</article-id>
+      <title-group><article-title>Catalytic CO<sub>2</sub> Reduction Kinetics</article-title></title-group>
+      <contrib-group>
+        <contrib contrib-type="author"><string-name>Nadia Chen</string-name></contrib>
+      </contrib-group>
+      <pub-date pub-type="epub"><year>2024</year></pub-date>
+      <permissions><license xlink:href="https://creativecommons.org/licenses/by/4.0/"><license-p>Open Access</license-p></license></permissions>
+    </article-meta>
+  </front>
+  <body>
+    <sec id="s-res">
+      <title>Results</title>
+      <p id="jats-p1">Electrochemical CO<sub>2</sub> reduction achieved Faradaic efficiency of 93.4% at p &lt; 10<sup>-4</sup> with rate <inline-formula><alternatives><tex-math>k = 4.2 s^-1</tex-math><mml:math xmlns:mml="http://www.w3.org/1998/Math/MathML"><mml:mi>k</mml:mi><mml:mo>=</mml:mo><mml:mn>4.2</mml:mn></mml:math></alternatives></inline-formula> (Table 1).</p>
+      <table-wrap id="tab1">
+        <label>Table 1</label>
+        <caption><p>Catalyst efficiency benchmarks across potentials.</p></caption>
+        <table>
+          <thead><tr><th>Catalyst</th><th>FE (%)</th></tr></thead>
+          <tbody><tr><td>Cu-Ag</td><td>93.4</td></tr></tbody>
+        </table>
+      </table-wrap>
+    </sec>
+  </body>
+  <floats-group>
+    <fig id="fig1">
+      <label>Figure 1</label>
+      <caption><p>In situ spectroscopy confirms stable Cu-Ag surface over 48 h.</p></caption>
+    </fig>
+  </floats-group>
+</article>
+"""
+        (inp / "rich_jats.nxml").write_text(rich_jats, encoding="utf-8")
+
+        # 5. Inline passage directly inside case.json (plus custom output_contract!)
+        case_json = {
+            "case_id": "test_harbor_poly_08",
+            "source_text": "Inline pilot note: Annealing at 350 K increased film conductivity by 19% relative to untreated control (n = 8 samples).",
+            "output_contract": {
+                "required_fields": ["case_id", "status", "nanopublications", "sources", "uncertainty", "change_records"],
+            },
+        }
+        (inp / "case.json").write_text(json.dumps(case_json, indent=2), encoding="utf-8")
+        (inp / "task.md").write_text("Extract Nanopublications from all corpus materials.", encoding="utf-8")
+
+        run_cli(["prepare", "--input-dir", str(inp), "--work-dir", str(wrk), "--output-dir", str(out)], expect_rc=0)
+
+        manifest = json.loads((wrk / "manifest.json").read_text(encoding="utf-8"))
+        assert "corpus-manifest.json" in manifest.get("corpus_manifests_parsed", [])
+        src_idx = json.loads((wrk / "source_index.json").read_text(encoding="utf-8"))
+        docs_by_id = {d["doc_id"]: d for d in src_idx["documents"]}
+
+        # corpus-manifest.json MUST NOT appear as a raw source document!
+        assert all("corpus-manifest.json" not in d["source_locator"] for d in src_idx["documents"])
+        assert "paper_primary" in docs_by_id
+        assert "paper_secondary" in docs_by_id
+        assert "jats_rich" in docs_by_id
+        assert len(src_idx["documents"]) == 4  # 3 manifest files + 1 inline case.json passage
+
+        # Verify exact metadata isolation (zero cross-paper leakage!)
+        p1_doc = docs_by_id["paper_primary"]
+        p2_doc = docs_by_id["paper_secondary"]
+        assert p1_doc["provenance"]["identifier"] == "doi:10.5555/cardio.2025.001"
+        assert p1_doc["provenance"]["authors"] == ["Elena Vargas", "Kenji Sato"]
+        assert p1_doc["provenance"]["license"] == "CC-BY-4.0"
+        assert p2_doc["provenance"]["identifier"] == "not_reported"
+        assert p2_doc["provenance"]["authors"] == "not_reported"
+        assert p2_doc["provenance"]["year"] == "not_reported"
+        assert p2_doc["provenance"]["license"] == "not_reported"
+
+        # Verify exact paragraph_id preservation AND page: None across all unpaginated docs!
+        assert p1_doc["paragraphs"][0]["paragraph_id"] == "p-1"
+        assert p2_doc["paragraphs"][0]["paragraph_id"] == "p-1"
+        for d in src_idx["documents"]:
+            for p in d["paragraphs"]:
+                assert p["page"] is None, f"Fabricated page {p['page']} on unpaginated {d['doc_id']}!"
+
+        # Verify rich JATS XML sub/sup/alternatives/table/floats-group extraction
+        jats_doc = docs_by_id["jats_rich"]
+        assert jats_doc["provenance"]["license"] == "CC-BY-4.0"
+        assert jats_doc["provenance"]["authors"] == ["Nadia Chen"]
+        jats_p1 = [p for p in jats_doc["paragraphs"] if p["paragraph_id"] == "jats-p1"][0]
+        assert "CO2" in jats_p1["text"]
+        assert "10^-4" in jats_p1["text"]
+        assert "k = 4.2 s^-1" in jats_p1["text"]
+        assert jats_p1["text"].count("4.2") == 1, f"Duplicate MathML+TeX alternatives leaked: {jats_p1['text']}"
+        jats_all_text = "\n".join(p["text"] for p in jats_doc["paragraphs"])
+        assert "Cu-Ag | 93.4" in jats_all_text, "JATS <table-wrap> table row was not extracted!"
+        assert "Figure 1:" in jats_all_text, "JATS <floats-group> figure caption was not extracted!"
+
+        # Verify claim_workbench.md exists, is concise, and includes Results + Limitations + 28-predicate reference
+        wb_path = wrk / "claim_workbench.md"
+        assert wb_path.is_file()
+        wb_text = wb_path.read_text(encoding="utf-8")
+        assert "Controlled Predicate Quick-Reference" in wb_text
+        assert "paper_primary" in wb_text and "p-1" in wb_text and "page=null" in wb_text
+        assert "LIMIT" in wb_text or "limitation" in wb_text.lower()
+        print("  [PASS] Harbor corpus-manifest, material.json, rich JATS XML, inline case.json, zero leakage & claim_workbench.md verified!")
+
+
+def test_normalize_draft_calibrated_audit_and_partial_export() -> None:
+    print("[TEST 9] normalize-draft (snap-quotes + predicate aliases + Trusty URIs) + calibrated audit + --allow-partial")
+    with tempfile.TemporaryDirectory() as td:
+        td_path = Path(td)
+        inp, wrk, out = td_path / "input", td_path / "work", td_path / "output"
+        inp.mkdir(); wrk.mkdir(); out.mkdir()
+
+        mat = {
+            "source_id": "clin_trial_01",
+            "title": "Randomized Evaluation of Drug X in Older Stage II Hypertensive Adults",
+            "authors": ["Maria Lopez", "David Park"],
+            "year": 2025,
+            "doi": "10.5555/clin.2025.009",
+            "version": "v1.0",
+            "license": "CC-BY-4.0",
+            "sections": [
+                {
+                    "section_id": "sec_results",
+                    "title": "Results",
+                    "paragraphs": [
+                        {
+                            "paragraph_id": "res-p1",
+                            "text": (
+                                "In a double-blind randomized controlled trial (n = 240), Drug X reduced systolic blood pressure by 8.4 mmHg "
+                                "compared with placebo in patients aged >=65 years with Stage II hypertension and elevated IL-6 biomarkers "
+                                "over 12 weeks (95% CI: 6.1–10.7 mmHg; p < .001, Figure 1)."
+                            ),
+                        },
+                        {
+                            "paragraph_id": "res-p2",
+                            "text": (
+                                "In an observational baseline analysis, serum ferritin was linked to arterial stiffness (r = 0.41, p = 0.004)."
+                            ),
+                        },
+                    ],
+                }
+            ],
+        }
+        (inp / "material.json").write_text(json.dumps(mat, indent=2), encoding="utf-8")
+        (inp / "case.json").write_text(json.dumps({"case_id": "test_norm_audit_09"}), encoding="utf-8")
+
+        run_cli(["prepare", "--input-dir", str(inp), "--work-dir", str(wrk), "--output-dir", str(out)], expect_rc=0)
+        src_idx = json.loads((wrk / "source_index.json").read_text(encoding="utf-8"))
+        prov = src_idx["documents"][0]["provenance"]
+
+        # Draft with:
+        # 1. Long single-clause conditional assertion (~50 words, statistical parenthetical with ';', Stage 2 vs Stage II, IL-6, .001 vs 0.001)
+        #    + trivial dash/double-space quote drift (ASCII '-' instead of en-dash '–', double space) + predicate alias 'reduces' + missing figure_id!
+        # 2. Predicate alias 'linked_to' -> 'associated_with' + omitted provenance (backfilled from registry)
+        draft = {
+            "schema_version": "1.0.0",
+            "case_id": "test_norm_audit_09",
+            "provenance_registry": {"clin_trial_01": prov},
+            "nanopublications": [
+                {
+                    "assertion_id": "N001",
+                    "assertion": {
+                        "assertion_text": (
+                            "Drug X reduces systolic blood pressure by 8.4 mmHg compared with placebo in patients aged >=65 years "
+                            "with Stage 2 hypertension and elevated IL-6 biomarkers over 12 weeks in the randomized controlled trial "
+                            "(95% CI: 6.1-10.7 mmHg; p < 0.001; n = 240)."
+                        ),
+                        "subject": "Drug X",
+                        "predicate": "reduces",  # alias -> decreases
+                        "object": "systolic blood pressure",
+                        "polarity": "positive",
+                        "conditions_and_scope": "Patients aged >=65 years with Stage II hypertension and elevated IL-6 over 12 weeks (n = 240)",
+                        "quantitative_values": [
+                            {"metric": "systolic blood pressure change", "value": "-8.4", "unit": "mmHg", "uncertainty_or_ci": "6.1-10.7", "p_value": "p < 0.001", "sample_size": "n = 240"}
+                        ],
+                    },
+                    "evidence": {
+                        "doc_id": "clin_trial_01",
+                        "paragraph_id": "res-p1",
+                        # Intentionally omits section_id, page, figure_id; has double space & ASCII '-' instead of '–'
+                        "evidence_span": (
+                            "In a double-blind randomized controlled trial (n = 240),  Drug X reduced systolic blood pressure by 8.4 mmHg "
+                            "compared with placebo in patients aged >=65 years with Stage II hypertension and elevated IL-6 biomarkers "
+                            "over 12 weeks (95% CI: 6.1-10.7 mmHg; p < .001, Figure 1)."
+                        ),
+                        "evidence_type": "direct_evidence",
+                        "confidence": "high",
+                        "confidence_rationale": "Double-blind randomized controlled trial (n = 240, p < 0.001).",
+                    },
+                    "provenance": {},
+                },
+                {
+                    "assertion_id": "N002",
+                    "assertion": {
+                        "assertion_text": "Baseline serum ferritin is associated with arterial stiffness (r = 0.41, p = 0.004).",
+                        "subject": "baseline serum ferritin",
+                        "predicate": "linked_to",  # alias -> associated_with
+                        "object": "arterial stiffness",
+                        "polarity": "positive",
+                        "conditions_and_scope": "Observational baseline analysis",
+                        "quantitative_values": [{"metric": "correlation r", "value": "0.41", "p_value": "p = 0.004"}],
+                    },
+                    "evidence": {
+                        "doc_id": "clin_trial_01",
+                        "paragraph_id": "res-p2",
+                        "evidence_span": "In an observational baseline analysis, serum ferritin was linked to arterial stiffness (r = 0.41, p = 0.004).",
+                        "evidence_type": "direct_evidence",
+                        "confidence": "medium",
+                        "confidence_rationale": "Observational baseline correlation (r = 0.41); associative predicate preserves evidence tier.",
+                    },
+                    "provenance": {},
+                },
+            ],
+            "uncertainty": [],
+            "change_records": [],
+        }
+        (wrk / "nanopubs_draft.json").write_text(json.dumps(draft, indent=2), encoding="utf-8")
+
+        # Run snap-quotes alias CLI
+        run_cli(["snap-quotes", "--work-dir", str(wrk)], expect_rc=0)
+        normed = json.loads((wrk / "nanopubs_draft.json").read_text(encoding="utf-8"))
+        n1, n2 = normed["nanopublications"]
+        assert n1["assertion"]["predicate"] == "decreases"
+        assert n2["assertion"]["predicate"] == "associated_with"
+        assert "6.1\u201310.7" in n1["evidence"]["evidence_span"] or "6.1-10.7" in n1["evidence"]["evidence_span"]
+        assert n1["evidence"]["evidence_span"] in src_idx["documents"][0]["paragraphs"][0]["text"]
+        assert n1["evidence"]["figure_id"] == "Figure 1"
+        assert n1["evidence"]["page"] is None
+        assert n1["nanopub_id"].startswith("urn:nanopub:sha256:")
+        assert n2["nanopub_id"].startswith("urn:nanopub:sha256:")
+        actions = {c["action"] for c in normed["change_records"]}
+        assert "snap_quote" in actions and "normalize_predicate" in actions
+
+        # Strict audit MUST PASS (exit 0) on the long conditional single-clause assertion!
+        run_cli(["audit", "--work-dir", str(wrk), "--strict"], expect_rc=0)
+        rep = json.loads((wrk / "audit_report.json").read_text(encoding="utf-8"))
+        assert rep["passed"] is True and rep["summary"]["error_count"] == 0
+
+        # Verify that a fabricated quote AND a wrong number are NEVER silently snapped, and >65-word assertion still triggers ATOM_TOO_LONG
+        bad_draft = json.loads(json.dumps(normed))
+        bad_draft["nanopublications"].append(
+            {
+                "assertion_id": "N_BAD_SNAP",
+                "assertion": {
+                    "assertion_text": (
+                        "Drug X reduces systolic blood pressure by 99.9 mmHg "
+                        + " ".join(f"extra_condition_{i}" for i in range(62))
+                        + " in clinical testing."
+                    ),
+                    "subject": "Drug X",
+                    "predicate": "magically_cures",
+                    "object": "systolic blood pressure",
+                    "polarity": "positive",
+                    "conditions_and_scope": "test",
+                    "quantitative_values": [],
+                },
+                "evidence": {
+                    "doc_id": "clin_trial_01",
+                    "section_id": "sec_results",
+                    "page": None,
+                    "paragraph_id": "res-p1",
+                    "evidence_span": "Completely paraphrased non-verbatim sentence claiming 55.5 mmHg reduction.",
+                    "evidence_type": "direct_evidence",
+                    "confidence": "high",
+                    "confidence_rationale": "Testing anti-hallucination snap guard.",
+                },
+                "provenance": prov,
+            }
+        )
+        # Also verify a 1-digit numeric typo inside an otherwise 99.5%-identical quote is NOT silently overwritten!
+        corrupted_num_span = src_idx["documents"][0]["paragraphs"][0]["text"].replace("8.4 mmHg", "9.4 mmHg")
+        bad_draft["nanopublications"].append(
+            {
+                "assertion_id": "N_BAD_NUM_SNAP",
+                "assertion": {
+                    "assertion_text": "Drug X reduces systolic blood pressure by 9.4 mmHg compared with placebo.",
+                    "subject": "Drug X",
+                    "predicate": "decreases",
+                    "object": "systolic blood pressure",
+                    "polarity": "positive",
+                    "conditions_and_scope": "Patients aged >=65 years over 12 weeks",
+                    "quantitative_values": [{"metric": "SBP change", "value": "9.4", "unit": "mmHg"}],
+                },
+                "evidence": {
+                    "doc_id": "clin_trial_01",
+                    "section_id": "sec_results",
+                    "page": None,
+                    "paragraph_id": "res-p1",
+                    "evidence_span": corrupted_num_span,
+                    "evidence_type": "direct_evidence",
+                    "confidence": "high",
+                    "confidence_rationale": "Testing numeric anti-corruption guard during quote snapping.",
+                },
+                "provenance": prov,
+            }
+        )
+        (wrk / "nanopubs_draft.json").write_text(json.dumps(bad_draft, indent=2), encoding="utf-8")
+        run_cli(["normalize-draft", "--work-dir", str(wrk)], expect_rc=0)
+        after_bad_norm = json.loads((wrk / "nanopubs_draft.json").read_text(encoding="utf-8"))
+        num_snap_item = [x for x in after_bad_norm["nanopublications"] if x["assertion_id"] == "N_BAD_NUM_SNAP"][0]
+        assert "9.4 mmHg" in num_snap_item["evidence"]["evidence_span"], "Quote-snap must NEVER silently overwrite a wrong number!"
+
+        run_cli(["audit", "--work-dir", str(wrk), "--strict"], expect_rc=1)
+        bad_rep = json.loads((wrk / "audit_report.json").read_text(encoding="utf-8"))
+        bad_codes = {f["code"] for f in bad_rep["findings"]}
+        assert {"ATOM_TOO_LONG", "PRED_UNKNOWN_VOCABULARY", "EVID_SPAN_NOT_GROUNDED", "EVID_NUMERIC_CONFLICT"}.issubset(bad_codes), f"Got codes: {sorted(bad_codes)}"
+
+        # Verify --allow-partial exports honestly with status="partial" even with unresolved audit errors
+        run_cli(["export", "--work-dir", str(wrk), "--output-dir", str(out), "--allow-partial"], expect_rc=0)
+        partial_res = json.loads((out / "result.json").read_text(encoding="utf-8"))
+        assert partial_res["status"] == "partial"
+        assert (out / "nanopubs.trig").is_file() and (out / "nanopubs.jsonld").is_file()
+        print("  [PASS] snap-quotes, predicate alias normalization, calibrated audit, anti-hallucination guard, and --allow-partial verified!")
+
+
+def test_contract_automapping_custom_mirrors_and_w3c_fidelity() -> None:
+    print("[TEST 10-11] Custom output_contract auto-mapping + --contract-values + filename mirroring + W3C TriG/JSON-LD 1.1 fidelity")
+    with tempfile.TemporaryDirectory() as td:
+        td_path = Path(td)
+        inp, wrk, out = td_path / "input", td_path / "work", td_path / "output"
+        inp.mkdir(); wrk.mkdir(); out.mkdir()
+
+        (inp / "paper.md").write_text(
+            "---\n"
+            "title: Graphene Passivation Improves Battery Cycle Life\n"
+            "authors: [Mei Lin, Omar Farid]\n"
+            "year: 2025\n"
+            "doi: 10.5555/batt.2025.314\n"
+            "version: v1.0\n"
+            "license: CC-BY-4.0\n"
+            "---\n\n"
+            "# Results\n\n"
+            "In controlled coin-cell cycling (n = 30 cells), graphene passivation increased capacity retention from 78.2% to 92.6% after 500 cycles (p < 0.001, Table 1).\n",
+            encoding="utf-8",
+        )
+        case_json = {
+            "case_id": "test_contract_w3c_10",
+            "files": ["paper.md"],
+            "output_files": ["custom_claims.trig", "custom_graph.jsonld"],
+            "output_contract": {
+                "type": "object",
+                "required": [
+                    "case_id",
+                    "status",
+                    "nanopublications",
+                    "assertions",
+                    "claims",
+                    "evidence_bindings",
+                    "provenance",
+                    "trig_path",
+                    "jsonld_path",
+                    "audit_summary",
+                    "dedup_log",
+                    "summary",
+                    "deliverables",
+                    "sources",
+                    "uncertainty",
+                    "change_records",
+                    "custom_verdict",
+                    "unmapped_custom_note",
+                ],
+                "properties": {
+                    "case_id": {"type": "string"},
+                    "status": {"type": "string"},
+                    "nanopublications": {"type": "array"},
+                    "assertions": {"type": "array"},
+                    "claims": {"type": "array"},
+                    "evidence_bindings": {"type": "array"},
+                    "provenance": {"type": "object"},
+                    "trig_path": {"type": "string"},
+                    "jsonld_path": {"type": "string"},
+                    "audit_summary": {"type": "object"},
+                    "dedup_log": {"type": "array"},
+                    "summary": {"type": "string"},
+                    "deliverables": {"type": "array"},
+                    "sources": {"type": "array"},
+                    "uncertainty": {"type": "array"},
+                    "change_records": {"type": "array"},
+                    "custom_verdict": {"type": "string"},
+                    "unmapped_custom_note": {"type": "string"},
+                },
+            },
+        }
+        (inp / "case.json").write_text(json.dumps(case_json, indent=2), encoding="utf-8")
+        (inp / "task.md").write_text(
+            "Extract Nanopublications and also save `/app/output/executive_trace.md` and `output/claims_flat.csv`.",
+            encoding="utf-8",
+        )
+
+        run_cli(["prepare", "--input-dir", str(inp), "--work-dir", str(wrk), "--output-dir", str(out)], expect_rc=0)
+        src_idx = json.loads((wrk / "source_index.json").read_text(encoding="utf-8"))
+        p0 = src_idx["documents"][0]["paragraphs"][0]
+        prov = src_idx["documents"][0]["provenance"]
+
+        draft = {
+            "schema_version": "1.0.0",
+            "case_id": "test_contract_w3c_10",
+            "provenance_registry": {"doc01": prov},
+            "nanopublications": [
+                {
+                    "assertion_id": "B001",
+                    "assertion": {
+                        "assertion_text": "Graphene passivation increases battery capacity retention from 78.2% to 92.6% after 500 cycles.",
+                        "subject": "graphene passivation",
+                        "predicate": "increases",
+                        "object": "battery capacity retention",
+                        "polarity": "positive",
+                        "conditions_and_scope": "Controlled coin-cell cycling after 500 cycles (n = 30 cells)",
+                        "quantitative_values": [
+                            {"metric": "capacity retention", "value": "92.6%", "comparator_or_baseline": "78.2%", "p_value": "p < 0.001", "sample_size": "n = 30 cells"}
+                        ],
+                    },
+                    "evidence": {
+                        "doc_id": "doc01",
+                        "section_id": p0["section_id"],
+                        "section_title": p0["section_title"],
+                        "page": None,
+                        "paragraph_id": p0["paragraph_id"],
+                        "table_id": "Table 1",
+                        "evidence_span": p0["text"],
+                        "evidence_type": "direct_evidence",
+                        "confidence": "high",
+                        "confidence_rationale": "Controlled coin-cell cycling comparison (n = 30, p < 0.001, Table 1).",
+                    },
+                    "provenance": prov,
+                }
+            ],
+            "uncertainty": [],
+            "change_records": [],
+        }
+        (wrk / "nanopubs_draft.json").write_text(json.dumps(draft, indent=2), encoding="utf-8")
+        cv_file = wrk / "contract_values.json"
+        cv_file.write_text(json.dumps({"custom_verdict": "SUPPORTED_BY_DIRECT_COIN_CELL_DATA"}), encoding="utf-8")
+
+        run_cli(["audit", "--work-dir", str(wrk), "--strict"], expect_rc=0)
+        run_cli(
+            ["export", "--work-dir", str(wrk), "--output-dir", str(out), "--contract-values", str(cv_file)],
+            expect_rc=0,
+        )
+
+        # 1. Verify contract auto-mapping & zero null fields
+        res = json.loads((out / "result.json").read_text(encoding="utf-8"))
+        for req_k in case_json["output_contract"]["required"]:
+            assert req_k in res and res[req_k] is not None, f"Contract field '{req_k}' is missing or null!"
+        assert res["custom_verdict"] == "SUPPORTED_BY_DIRECT_COIN_CELL_DATA"
+        assert isinstance(res["provenance"], dict) and "doc01" in res["provenance"]
+        assert isinstance(res["deliverables"], list) and "nanopubs.trig" in res["deliverables"]
+        assert res["trig_path"] == "nanopubs.trig"
+        assert res["jsonld_path"] == "nanopubs.jsonld"
+        assert len(res["assertions"]) == 1 and len(res["evidence_bindings"]) == 1
+
+        # 2. Verify explicit filename mirroring from case.json & task.md
+        for mirrored_name in ("custom_claims.trig", "custom_graph.jsonld", "executive_trace.md", "claims_flat.csv"):
+            assert (out / mirrored_name).is_file(), f"Requested output filename not mirrored: {mirrored_name}"
+
+        # 3. Verify upgraded W3C TriG 1.1 fidelity (nanopub-py / CiTO / PAV / PROV / NPX)
+        trig = (out / "nanopubs.trig").read_text(encoding="utf-8")
+        assert not export_nanopubs.validate_trig_syntax(trig, expected_nanopub_count=1)
+        for token in (
+            "@prefix cito: <http://purl.org/spar/cito/> .",
+            "@prefix npx: <http://purl.org/nanopub/x/> .",
+            "np:Nanopublication",
+            "np:hasAssertion",
+            "np:hasProvenance",
+            "np:hasPublicationInfo",
+            "prov:wasDerivedFrom",
+            "cito:citesAsEvidence <https://doi.org/10.5555/batt.2025.314>",
+            "pav:authoredBy \"Mei Lin\"",
+            "dcterms:created ",
+            "dcterms:license <https://creativecommons.org/licenses/by/4.0/>",
+            "npx:introduces ",
+            "rdfs:comment ",
+        ):
+            assert token in trig, f"Missing W3C TriG 1.1 standard element: {token}"
+
+        # 4. Verify upgraded W3C JSON-LD 1.1 4-named-@graph framing
+        jsonld = json.loads((out / "nanopubs.jsonld").read_text(encoding="utf-8"))
+        assert jsonld["@context"]["@version"] == 1.1
+        assert jsonld["@context"]["cito"] == "http://purl.org/spar/cito/"
+        assert jsonld["@context"]["npx"] == "http://purl.org/nanopub/x/"
+        entry = jsonld["@graph"][0]
+        for gkey in ("np:hasHead", "np:hasAssertion", "np:hasProvenance", "np:hasPublicationInfo"):
+            assert gkey in entry and isinstance(entry[gkey].get("@graph"), list) and len(entry[gkey]["@graph"]) >= 1
+        prov_graph = entry["np:hasProvenance"]["@graph"]
+        assert any("cito:citesAsEvidence" in node for node in prov_graph)
+        assert any("pav:authoredBy" in node for node in prov_graph)
+        pub_graph = entry["np:hasPublicationInfo"]["@graph"]
+        assert any("dcterms:created" in node and "npx:introduces" in node for node in pub_graph)
+        print("  [PASS] Contract auto-mapping, --contract-values, filename mirroring, and W3C TriG/JSON-LD 1.1 fidelity verified!")
+
+
 def main() -> int:
     test_pdf_pipeline_and_fault_injection()
     test_scanned_pdf_edge_case()
     test_jats_xml_and_missing_metadata_json()
     test_bundled_20_examples()
+    test_harbor_polymorphic_inputs_and_workbench()
+    test_normalize_draft_calibrated_audit_and_partial_export()
+    test_contract_automapping_custom_mirrors_and_w3c_fidelity()
     metrics = test_harbor_compliance()
     print("\n=== ALL TESTS PASSED (100%) ===")
     print(json.dumps(metrics, indent=2))

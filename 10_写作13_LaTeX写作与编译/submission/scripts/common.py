@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Shared utilities for LaTeX Writing and Compilation Harbor Skill."""
+"""Shared utilities for LaTeX Writing and Compilation Harbor Skill (V2)."""
 
 import sys
 
@@ -13,6 +13,8 @@ import re
 import shutil
 import subprocess
 import tempfile
+import xml.etree.ElementTree as ET
+import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
@@ -84,6 +86,97 @@ VERBATIM_ENVS: Set[str] = {
     "filecontents*",
 }
 
+# Known platform-specific CJK font aliases mapped to semantic role (serif / sans / mono / kai)
+KNOWN_PLATFORM_CJK_FONTS: Dict[str, str] = {
+    "simsun": "serif",
+    "nsimsun": "serif",
+    "songti sc": "serif",
+    "stsong": "serif",
+    "stsongti-sc": "serif",
+    "simsun-extb": "serif",
+    "宋体": "serif",
+    "中易宋体": "serif",
+    "simhei": "sans",
+    "heiti sc": "sans",
+    "stheiti": "sans",
+    "microsoft yahei": "sans",
+    "microsoft yahei ui": "sans",
+    "pingfang sc": "sans",
+    "hiragino sans gb": "sans",
+    "黑体": "sans",
+    "微软雅黑": "sans",
+    "fangsong": "mono",
+    "fangsong_gb2312": "mono",
+    "stfangsong": "mono",
+    "仿宋": "mono",
+    "kaiti": "kai",
+    "kaiti_gb2312": "kai",
+    "kaiti sc": "kai",
+    "stkaiti": "kai",
+    "楷体": "kai",
+    "adobe song std": "serif",
+    "adobe heiti std": "sans",
+    "adobe kaiti std": "kai",
+    "adobe fangsong std": "mono",
+    "fzshusong-z01": "serif",
+    "fzhei-b01": "sans",
+    "noto serif cjk sc": "serif",
+    "noto sans cjk sc": "sans",
+    "noto sans mono cjk sc": "mono",
+    "source han serif sc": "serif",
+    "source han sans sc": "sans",
+}
+
+# Preferred cross-platform CJK font candidates ordered by typographic quality on Linux TeX Live containers
+PREFERRED_CJK_BY_ROLE: Dict[str, List[str]] = {
+    "serif": [
+        "Noto Serif CJK SC",
+        "Source Han Serif SC",
+        "FandolSong",
+        "AR PL UMing CN",
+        "Songti SC",
+        "SimSun",
+    ],
+    "sans": [
+        "Noto Sans CJK SC",
+        "Source Han Sans SC",
+        "FandolHei",
+        "WenQuanYi Micro Hei",
+        "WenQuanYi Zen Hei",
+        "PingFang SC",
+        "Microsoft YaHei",
+        "SimHei",
+    ],
+    "mono": [
+        "Noto Sans Mono CJK SC",
+        "FandolFang",
+        "FandolSong",
+        "FangSong",
+        "Noto Sans CJK SC",
+    ],
+    "kai": [
+        "FandolKai",
+        "AR PL UKai CN",
+        "Kaiti SC",
+        "KaiTi",
+        "Noto Serif CJK SC",
+        "FandolSong",
+    ],
+}
+
+CTEX_FONTSET_REQUIRED_FONTS: Dict[str, List[str]] = {
+    "windows": ["SimSun", "SimHei"],
+    "windowsnew": ["SimSun", "SimHei"],
+    "windowsold": ["SimSun", "SimHei"],
+    "mac": ["Songti SC", "Heiti SC"],
+    "macnew": ["Songti SC", "Heiti SC"],
+    "macold": ["STSong", "STHeiti"],
+    "ubuntu": ["Noto Serif CJK SC", "Noto Sans CJK SC"],
+    "adobe": ["Adobe Song Std", "Adobe Heiti Std"],
+    "founder": ["FZShuSong-Z01", "FZHei-B01"],
+    "fandol": ["FandolSong", "FandolHei"],
+}
+
 
 def utc_now_iso() -> str:
     return datetime.now(timezone.utc).replace(microsecond=0).isoformat()
@@ -144,6 +237,48 @@ def rel_posix(path: Path, base: Path) -> str:
         return path.as_posix()
 
 
+def extract_docx_text(path: Path) -> str:
+    """Extract paragraph and table text from a .docx file using only Python stdlib."""
+    try:
+        with zipfile.ZipFile(path, "r") as zf:
+            if "word/document.xml" not in zf.namelist():
+                return ""
+            xml_bytes = zf.read("word/document.xml")
+        root = ET.fromstring(xml_bytes)
+        ns = {"w": "http://schemas.openxmlformats.org/wordprocessingml/2006/main"}
+        chunks: List[str] = []
+        for elem in root.iter():
+            tag = elem.tag.split("}")[-1]
+            if tag == "p":
+                texts = [t.text for t in elem.findall(".//w:t", ns) if t.text]
+                if texts:
+                    chunks.append("".join(texts))
+        return "\n".join(chunks)
+    except Exception:
+        return ""
+
+
+def extract_pdf_text_safe(path: Path) -> str:
+    """Extract plain text from an input PDF using pymupdf or pypdf when installed."""
+    try:
+        import pymupdf
+
+        doc = pymupdf.open(str(path))
+        try:
+            return "\n".join((doc[i].get_text("text") or "") for i in range(len(doc)))
+        finally:
+            doc.close()
+    except Exception:
+        pass
+    try:
+        import pypdf
+
+        reader = pypdf.PdfReader(str(path))
+        return "\n".join((p.extract_text() or "") for p in reader.pages)
+    except Exception:
+        return ""
+
+
 def find_unescaped_percent(line: str) -> int:
     """Return index of first unescaped '%' in a line, or -1 if none.
 
@@ -152,7 +287,6 @@ def find_unescaped_percent(line: str) -> int:
     i = 0
     n = len(line)
     while i < n:
-        # Skip \verb*<char>...<char> or \verb<char>...<char>
         if line.startswith("\\verb", i) and (i + 5 < n) and not line[i + 5].isalpha():
             j = i + 5
             if j < n and line[j] == "*":
@@ -163,7 +297,6 @@ def find_unescaped_percent(line: str) -> int:
                 if end_delim != -1:
                     i = end_delim + 1
                     continue
-        # Skip \url{...} and \href{...} first brace arg (URLs often contain %)
         for url_cmd in ("\\url{", "\\nolinkurl{", "\\href{"):
             if line.startswith(url_cmd, i):
                 depth = 1
@@ -188,6 +321,44 @@ def find_unescaped_percent(line: str) -> int:
                     return i
             i += 1
     return -1
+
+
+def mask_inline_verbatim(text: str) -> str:
+    """Replace \\verb*?<d>...<d> and \\lstinline<d>...<d> with spaces of equal length (preserving newlines)."""
+    out: List[str] = []
+    i = 0
+    n = len(text)
+    while i < n:
+        matched = False
+        for cmd in ("\\verb", "\\lstinline"):
+            if text.startswith(cmd, i):
+                after = i + len(cmd)
+                if after < n and not text[after].isalpha():
+                    j = after
+                    if cmd == "\\verb" and j < n and text[j] == "*":
+                        j += 1
+                    elif cmd == "\\lstinline" and j < n and text[j] == "[":
+                        _, j = extract_bracket_group(text, j)
+                    if j < n and not text[j].isspace():
+                        delim = text[j]
+                        if delim == "{" and cmd == "\\lstinline":
+                            _, end_pos = extract_brace_group(text, j)
+                            span = text[i:end_pos]
+                            out.append(re.sub(r"[^\n]", " ", span))
+                            i = end_pos
+                            matched = True
+                            break
+                        end_delim = text.find(delim, j + 1)
+                        if end_delim != -1:
+                            span = text[i : end_delim + 1]
+                            out.append(re.sub(r"[^\n]", " ", span))
+                            i = end_delim + 1
+                            matched = True
+                            break
+        if not matched:
+            out.append(text[i])
+            i += 1
+    return "".join(out)
 
 
 def strip_latex_comments(text: str, keep_lines: bool = True, blank_verbatim: bool = False) -> str:
@@ -316,27 +487,49 @@ def extract_macro_calls(
                 ok = False
                 break
         if ok:
+            # Also capture trailing optional [...] used by fontspec (\setCJKmainfont{Name}[BoldFont=...])
+            post_opt: Optional[str] = None
+            scan_j = idx
+            while scan_j < n and uncommented_text[scan_j] in " \t":
+                scan_j += 1
+            if scan_j < n and uncommented_text[scan_j] == "[":
+                post_opt, _ = extract_bracket_group(uncommented_text, scan_j)
             results.append(
                 {
                     "macro": macro,
                     "opt": opt_arg,
+                    "post_opt": post_opt,
                     "args": args,
                     "line": line_no,
                     "offset": start,
+                    "end_offset": idx,
                 }
             )
     return results
 
 
 def normalize_num_token(tok: str) -> str:
-    t = tok.strip().lstrip("+")
+    t = tok.strip().replace(",", "").lstrip("+")
     if "." in t and "e" not in t.lower():
-        # Preserve meaningful decimal representation while normalizing leading +.5 -> 0.5
         if t.startswith("."):
             t = "0" + t
         elif t.startswith("-."):
             t = "-0." + t[2:]
     return t
+
+
+def canonical_float_key(tok: str) -> str:
+    """Return canonical numeric string for equivalence checks (e.g. '92.40' == '92.4', '1,024' == '1024')."""
+    t = normalize_num_token(tok)
+    try:
+        val = float(t)
+        if val == 0.0:
+            return "0"
+        if val.is_integer() and abs(val) < 1e15:
+            return str(int(val))
+        return f"{val:.10g}"
+    except Exception:
+        return t
 
 
 def extract_tabular_numbers(uncommented_tex: str) -> List[str]:
@@ -350,13 +543,12 @@ def extract_tabular_numbers(uncommented_tex: str) -> List[str]:
         re.DOTALL,
     )
     tokens: List[str] = []
-    num_re = re.compile(r"(?<![A-Za-z0-9_\\:])-?(?:\d+\.\d+|\d+)(?:[eE][+-]?\d+)?(?![A-Za-z_])")
+    num_re = re.compile(r"(?<![A-Za-z0-9_\\:])-?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?(?:[eE][+-]?\d+)?(?![A-Za-z_])")
 
     for m in env_re.finditer(uncommented_tex):
         env_name = m.group(1)
         body = m.group(2)
         idx = 0
-        # Strip width & colspec brace groups at start of tabular/tabular*/tabularx/longtable
         while idx < len(body) and body[idx].isspace():
             idx += 1
         if idx < len(body) and body[idx] == "[":
@@ -369,12 +561,12 @@ def extract_tabular_numbers(uncommented_tex: str) -> List[str]:
                 _, idx = extract_brace_group(body, idx)
         cell_area = body[idx:]
 
-        # Remove structural macros whose numeric args are layout spans, not scientific data
         cell_area = re.sub(r"\\multicolumn\s*\{\s*\d+\s*\}\s*\{[^}]*\}", "", cell_area)
         cell_area = re.sub(r"\\multirow(?:\[[^\]]*\])?\s*\{\s*[\d.*]+\s*\}\s*\{[^}]*\}", "", cell_area)
         cell_area = re.sub(r"\\(?:cmidrule|cline)\s*(?:\([^)]*\))?\s*\{\s*[\d\-]+\s*\}", "", cell_area)
         cell_area = re.sub(r"\\(?:vspace|hspace|addlinespace|rule|setlength)\*?\s*(?:\[[^\]]*\])?(?:\{[^}]*\})+", "", cell_area)
         cell_area = re.sub(r"\\(?:cite|citet|citep|parencite|textcite|ref|eqref|autoref|cref|Cref|label)\*?\s*(?:\[[^\]]*\])?\{[^}]*\}", "", cell_area)
+        cell_area = re.sub(r"\\(?:rowcolor|cellcolor)\s*(?:\[[^\]]*\])?\{[^}]*\}", "", cell_area)
         cell_area = re.sub(r"\[[0-9.\-]+(?:pt|mm|cm|em|ex|in)\]", "", cell_area)
 
         for nm in num_re.finditer(cell_area):
@@ -387,12 +579,11 @@ def extract_tabular_numbers(uncommented_tex: str) -> List[str]:
 def extract_markdown_table_numbers(md_text: str) -> List[str]:
     """Extract numeric values from Markdown pipe tables."""
     tokens: List[str] = []
-    num_re = re.compile(r"(?<![A-Za-z0-9_])-?(?:\d+\.\d+|\d+)(?:[eE][+-]?\d+)?(?![A-Za-z_])")
+    num_re = re.compile(r"(?<![A-Za-z0-9_])-?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?(?:[eE][+-]?\d+)?(?![A-Za-z_])")
     for line in md_text.split("\n"):
         s = line.strip()
         if not (s.startswith("|") and s.endswith("|") and "|" in s[1:-1]):
             continue
-        # Skip separator row |---|---|
         if re.fullmatch(r"[\|\s:\-]+", s):
             continue
         for nm in num_re.finditer(s):
@@ -403,14 +594,20 @@ def extract_markdown_table_numbers(md_text: str) -> List[str]:
 
 
 def extract_all_numeric_tokens(text: str) -> Set[str]:
-    num_re = re.compile(r"(?<![A-Za-z0-9_])-?(?:\d+\.\d+|\d+)(?:[eE][+-]?\d+)?(?![A-Za-z_])")
-    return {normalize_num_token(m.group(0)) for m in num_re.finditer(text)}
+    num_re = re.compile(r"(?<![A-Za-z0-9_])-?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?(?:[eE][+-]?\d+)?(?![A-Za-z_])")
+    out: Set[str] = set()
+    for m in num_re.finditer(text):
+        norm = normalize_num_token(m.group(0))
+        out.add(norm)
+        out.add(canonical_float_key(norm))
+    return out
 
 
-def _run_probe_cmd(cmd: List[str], timeout: float = 6.0) -> Tuple[int, str]:
+def _run_probe_cmd(cmd: List[str], timeout: float = 6.0, env: Optional[Dict[str, str]] = None) -> Tuple[int, str]:
     try:
         proc = subprocess.run(
             cmd,
+            env=env,
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
@@ -425,108 +622,12 @@ def _run_probe_cmd(cmd: List[str], timeout: float = 6.0) -> Tuple[int, str]:
         return 127, str(exc)
 
 
-def probe_toolchain(simulate_no_compiler: bool = False) -> Dict[str, Any]:
-    """Probe TeX compilers, bibliography processors, kpsewhich, fonts, and PDF tools."""
-    tex_bins = [
-        "pdflatex",
-        "xelatex",
-        "lualatex",
-        "latexmk",
-        "bibtex",
-        "biber",
-        "kpsewhich",
-        "fc-list",
-        "pdftoppm",
-    ]
-    tools: Dict[str, Dict[str, Any]] = {}
-
-    for name in tex_bins:
-        if simulate_no_compiler and name in ("pdflatex", "xelatex", "lualatex", "latexmk", "bibtex", "biber", "kpsewhich"):
-            tools[name] = {"available": False, "path": None, "version": None, "simulated_absent": True}
-            continue
-        found = shutil.which(name)
-        if not found:
-            tools[name] = {"available": False, "path": None, "version": None}
-            continue
-        # Defer slow Perl PAR archive extraction on 'biber --version' and 'latexmk --version' during fast probe
-        if name in ("biber", "latexmk", "fc-list", "pdftoppm"):
-            tools[name] = {
-                "available": True,
-                "path": Path(found).as_posix(),
-                "version": f"{name} (on PATH: {Path(found).name})",
-            }
-            continue
-        rc, out = _run_probe_cmd([found, "--version"], timeout=5.0)
-        first_line = out.splitlines()[0].strip() if out else ""
-        tools[name] = {
-            "available": True,
-            "path": Path(found).as_posix(),
-            "version": first_line or f"{name} (detected)",
-        }
-
-    # Python libraries probe
-    python_libs: Dict[str, Any] = {}
-    for mod_name, import_name in (("pymupdf", "pymupdf"), ("pypdf", "pypdf"), ("Pillow", "PIL")):
-        try:
-            mod = __import__(import_name)
-            ver = getattr(mod, "__version__", "installed")
-            python_libs[mod_name] = {"available": True, "version": str(ver)}
-        except Exception:
-            python_libs[mod_name] = {"available": False, "version": None}
-
-    # Font discovery sample via fc-list
-    discovered_fonts: Dict[str, Any] = {"available": False, "total_families": 0, "cjk_candidates": [], "serif_candidates": []}
-    if tools["fc-list"]["available"]:
-        rc, out = _run_probe_cmd([tools["fc-list"]["path"], ":", "family"], timeout=6.0)
-        if rc == 0 and out:
-            families: Set[str] = set()
-            for raw_line in out.splitlines():
-                for part in raw_line.split(","):
-                    fam = part.strip()
-                    if fam:
-                        families.add(fam)
-            cjk_keywords = ("cjk", "noto", "source han", "fandol", "simsun", "simhei", "kaiti", "fangsong", "yahei", "wenquanyi", "droid sans fallback", "song", "hei")
-            serif_keywords = ("latin modern", "tex gyre", "times", "liberation serif", "dejavu serif", "palatino", "garamond", "charter", "stix", "cambria")
-            sorted_fams = sorted(families)
-            discovered_fonts = {
-                "available": True,
-                "total_families": len(sorted_fams),
-                "cjk_candidates": [f for f in sorted_fams if any(k in f.lower() for k in cjk_keywords)][:25],
-                "serif_candidates": [f for f in sorted_fams if any(k in f.lower() for k in serif_keywords)][:25],
-            }
-
-    any_compiler = any(tools[k]["available"] for k in ("pdflatex", "xelatex", "lualatex"))
-    return {
-        "probed_at": utc_now_iso(),
-        "compiler_available": any_compiler,
-        "simulate_no_compiler": simulate_no_compiler,
-        "python_version": sys.version.split()[0],
-        "tools": tools,
-        "python_libs": python_libs,
-        "fonts": discovered_fonts,
-    }
-
-
-def get_or_probe_toolchain(work_dir: Optional[Path], simulate_no_compiler: bool = False) -> Dict[str, Any]:
-    """Return cached toolchain from work_dir/manifest.json when matching simulate_no_compiler, else probe."""
-    if work_dir is not None:
-        manifest_path = work_dir / "manifest.json"
-        if manifest_path.exists():
-            try:
-                tc = read_json(manifest_path).get("toolchain")
-                if isinstance(tc, dict) and bool(tc.get("simulate_no_compiler", False)) == bool(simulate_no_compiler):
-                    return tc
-            except Exception:
-                pass
-    return probe_toolchain(simulate_no_compiler=simulate_no_compiler)
-
-
-def prepare_tex_runtime_env(work_dir: Path, toolchain: Optional[Dict[str, Any]] = None) -> Dict[str, str]:
-    """Build a sandbox-safe environment with writable TEXMFVAR and Fontconfig cache.
-
-    Prevents 'texmf-var/fonts/cache does not exist' and read-only container cache failures
-    in xelatex/lualatex/pdflatex while exposing TeX Live OpenType/TrueType fonts to Fontconfig.
-    """
+def prepare_tex_runtime_env(
+    work_dir: Path,
+    toolchain: Optional[Dict[str, Any]] = None,
+    stage_dir: Optional[Path] = None,
+) -> Dict[str, str]:
+    """Build a sandbox-safe environment with writable TEXMFVAR, Fontconfig cache, and TEXINPUTS/BIBINPUTS/BSTINPUTS."""
     env = os.environ.copy()
     cache_root = work_dir / ".texcache"
     texmfvar = cache_root / "texmfvar"
@@ -577,6 +678,19 @@ def prepare_tex_runtime_env(work_dir: Path, toolchain: Optional[Dict[str, Any]] 
 
     if not env.get("FONTCONFIG_FILE"):
         env["FONTCONFIG_FILE"] = str(fc_conf)
+
+    # Preserve nested project directory resolution for .cls/.sty/.bst/.bib while keeping TeX Live defaults (trailing sep!)
+    if stage_dir is not None and stage_dir.exists():
+        sep = os.pathsep
+        root_str = stage_dir.resolve().as_posix()
+        for var_name in ("TEXINPUTS", "BIBINPUTS", "BSTINPUTS"):
+            existing = env.get(var_name, "")
+            # Leading '.' + recursive stage root '//' + existing + trailing empty entry for default texmf tree
+            parts = [".", f"{root_str}//"]
+            if existing:
+                parts.append(existing.rstrip(sep))
+            env[var_name] = sep.join(parts) + sep
+
     return env
 
 
@@ -597,7 +711,6 @@ def batch_kpsewhich(filenames: List[str], kpsewhich_path: Optional[str]) -> Dict
             check=False,
         )
         lines = [ln.strip() for ln in proc.stdout.decode("utf-8", errors="replace").splitlines() if ln.strip()]
-        # Map returned paths back by basename (case-insensitive fallback)
         by_basename: Dict[str, str] = {}
         for ln in lines:
             p = Path(ln)
@@ -609,6 +722,312 @@ def batch_kpsewhich(filenames: List[str], kpsewhich_path: Optional[str]) -> Dict
     except Exception:
         pass
     return resolved
+
+
+def _parse_fc_list_families(output: str) -> Set[str]:
+    fams: Set[str] = set()
+    for raw_line in output.splitlines():
+        if raw_line.startswith(("Fontconfig ", "Kpathsea ")):
+            continue
+        for part in raw_line.split(","):
+            fam = part.strip()
+            if fam and not fam.lower().startswith("fontconfig error"):
+                fams.add(fam)
+    return fams
+
+
+def probe_toolchain(simulate_no_compiler: bool = False, work_dir: Optional[Path] = None) -> Dict[str, Any]:
+    """Probe TeX compilers, bibliography processors, makeindex, kpsewhich, CJK fonts, and PDF tools."""
+    tex_bins = [
+        "pdflatex",
+        "xelatex",
+        "lualatex",
+        "latexmk",
+        "bibtex",
+        "biber",
+        "makeindex",
+        "kpsewhich",
+        "fc-list",
+        "pdftoppm",
+    ]
+    tools: Dict[str, Dict[str, Any]] = {}
+
+    for name in tex_bins:
+        if simulate_no_compiler and name in (
+            "pdflatex",
+            "xelatex",
+            "lualatex",
+            "latexmk",
+            "bibtex",
+            "biber",
+            "makeindex",
+            "kpsewhich",
+        ):
+            tools[name] = {"available": False, "path": None, "version": None, "simulated_absent": True}
+            continue
+        found = shutil.which(name)
+        if not found:
+            tools[name] = {"available": False, "path": None, "version": None}
+            continue
+        if name in ("biber", "latexmk", "fc-list", "pdftoppm", "makeindex"):
+            tools[name] = {
+                "available": True,
+                "path": Path(found).as_posix(),
+                "version": f"{name} (on PATH: {Path(found).name})",
+            }
+            continue
+        rc, out = _run_probe_cmd([found, "--version"], timeout=5.0)
+        first_line = out.splitlines()[0].strip() if out else ""
+        tools[name] = {
+            "available": True,
+            "path": Path(found).as_posix(),
+            "version": first_line or f"{name} (detected)",
+        }
+
+    python_libs: Dict[str, Any] = {}
+    for mod_name, import_name in (("pymupdf", "pymupdf"), ("pypdf", "pypdf"), ("Pillow", "PIL")):
+        try:
+            mod = __import__(import_name)
+            ver = getattr(mod, "__version__", "installed")
+            python_libs[mod_name] = {"available": True, "version": str(ver)}
+        except Exception:
+            python_libs[mod_name] = {"available": False, "version": None}
+
+    # Probe bundled TeX Live Fandol OpenType CJK fonts via kpsewhich
+    kpse_path = tools["kpsewhich"]["path"] if tools["kpsewhich"]["available"] else None
+    fandol_files = [
+        "FandolSong-Regular.otf",
+        "FandolHei-Regular.otf",
+        "FandolKai-Regular.otf",
+        "FandolFang-Regular.otf",
+    ]
+    fandol_map = batch_kpsewhich(fandol_files, kpse_path) if kpse_path else {}
+    fandol_available = bool(fandol_map.get("FandolSong-Regular.otf") and fandol_map.get("FandolHei-Regular.otf"))
+
+    # Font discovery via fc-list (with writable fontconfig env so TeX Live OpenType dirs are included!)
+    families: Set[str] = set()
+    zh_families: Set[str] = set()
+    fc_ok = False
+    if tools["fc-list"]["available"]:
+        fc_env = None
+        if work_dir is not None:
+            try:
+                fc_env = prepare_tex_runtime_env(work_dir, toolchain={"tools": tools})
+            except Exception:
+                fc_env = None
+        rc_all, out_all = _run_probe_cmd([tools["fc-list"]["path"], ":", "family"], timeout=8.0, env=fc_env)
+        if rc_all == 0 and out_all:
+            families = _parse_fc_list_families(out_all)
+            fc_ok = len(families) > 0
+        rc_zh, out_zh = _run_probe_cmd([tools["fc-list"]["path"], ":lang=zh", "family"], timeout=8.0, env=fc_env)
+        if rc_zh == 0 and out_zh:
+            zh_families = _parse_fc_list_families(out_zh)
+
+    if fandol_available:
+        for f_name in ("FandolSong", "FandolHei"):
+            families.add(f_name)
+            zh_families.add(f_name)
+        if fandol_map.get("FandolKai-Regular.otf"):
+            families.add("FandolKai")
+            zh_families.add("FandolKai")
+        if fandol_map.get("FandolFang-Regular.otf"):
+            families.add("FandolFang")
+            zh_families.add("FandolFang")
+
+    fams_lower_map: Dict[str, str] = {f.lower(): f for f in sorted(families)}
+    cjk_keywords = (
+        "cjk",
+        "noto",
+        "source han",
+        "fandol",
+        "simsun",
+        "simhei",
+        "kaiti",
+        "fangsong",
+        "yahei",
+        "wenquanyi",
+        "droid sans fallback",
+        "uming",
+        "ukai",
+        "song",
+        "hei",
+        "pingfang",
+    )
+    serif_keywords = (
+        "latin modern",
+        "tex gyre",
+        "times",
+        "liberation serif",
+        "dejavu serif",
+        "palatino",
+        "garamond",
+        "charter",
+        "stix",
+        "cambria",
+        "computer modern",
+    )
+    sorted_fams = sorted(families)
+    cjk_cands = sorted(zh_families | {f for f in sorted_fams if any(k in f.lower() for k in cjk_keywords)})
+    serif_cands = [f for f in sorted_fams if any(k in f.lower() for k in serif_keywords)]
+
+    def _pick_installed(role: str) -> Optional[str]:
+        for cand in PREFERRED_CJK_BY_ROLE[role]:
+            if cand.lower() in fams_lower_map:
+                return fams_lower_map[cand.lower()]
+        for zf in sorted(zh_families):
+            return zf
+        return cjk_cands[0] if cjk_cands else None
+
+    win_cjk_avail = {
+        fn: (fn.lower() in fams_lower_map)
+        for fn in ("SimSun", "SimHei", "KaiTi", "FangSong", "Microsoft YaHei")
+    }
+    known_cjk_avail = {fn_low: (fn_low in fams_lower_map) for fn_low in KNOWN_PLATFORM_CJK_FONTS}
+    ctex_fontset_avail = {
+        fs: all((rf.lower() in fams_lower_map) for rf in reqs)
+        for fs, reqs in CTEX_FONTSET_REQUIRED_FONTS.items()
+    }
+    ubuntu_cjk_avail = ctex_fontset_avail.get("ubuntu", False)
+    if fandol_available:
+        rec_fontset = "fandol"
+    elif ubuntu_cjk_avail:
+        rec_fontset = "ubuntu"
+    elif win_cjk_avail.get("SimSun") and win_cjk_avail.get("SimHei"):
+        rec_fontset = "windows"
+    else:
+        rec_fontset = "none"
+
+    discovered_fonts: Dict[str, Any] = {
+        "available": fc_ok or fandol_available,
+        "total_families": len(sorted_fams),
+        "fandol_available": fandol_available,
+        "zh_families": sorted(zh_families)[:35],
+        "cjk_candidates": cjk_cands[:35],
+        "serif_candidates": serif_cands[:25],
+        "known_cjk_available": known_cjk_avail,
+        "ctex_fontset_available": ctex_fontset_avail,
+        "cjk_font_plan": {
+            "fandol_available": fandol_available,
+            "recommended_ctex_fontset": rec_fontset,
+            "recommended_cjk_serif": _pick_installed("serif"),
+            "recommended_cjk_sans": _pick_installed("sans"),
+            "recommended_cjk_mono": _pick_installed("mono"),
+            "recommended_cjk_kai": _pick_installed("kai"),
+            "windows_cjk_available": win_cjk_avail,
+        },
+    }
+
+    any_compiler = any(tools[k]["available"] for k in ("pdflatex", "xelatex", "lualatex"))
+    return {
+        "probed_at": utc_now_iso(),
+        "platform": sys.platform,
+        "compiler_available": any_compiler,
+        "simulate_no_compiler": simulate_no_compiler,
+        "python_version": sys.version.split()[0],
+        "tools": tools,
+        "python_libs": python_libs,
+        "fonts": discovered_fonts,
+    }
+
+
+def is_font_installed(
+    font_name: str,
+    toolchain: Dict[str, Any],
+    project_dir: Optional[Path] = None,
+    work_dir: Optional[Path] = None,
+) -> Optional[bool]:
+    """Check whether a requested font family or font filename is available on the host.
+
+    Returns True (verified installed), False (verified missing), or None (font probing unavailable).
+    """
+    clean = font_name.strip().strip('"').strip("'")
+    if not clean:
+        return True
+    if project_dir is not None:
+        for ext in ("", ".otf", ".ttf", ".ttc"):
+            if (project_dir / f"{clean}{ext}").exists():
+                return True
+            if list(project_dir.rglob(f"{Path(clean).name}{ext}")):
+                return True
+    kpse = toolchain.get("tools", {}).get("kpsewhich", {}).get("path")
+    if kpse and clean.lower().endswith((".otf", ".ttf", ".ttc", ".pfb")):
+        res = batch_kpsewhich([clean], kpse)
+        return bool(res.get(clean))
+
+    fonts_info = toolchain.get("fonts", {})
+    if not fonts_info.get("available"):
+        return None
+
+    low = clean.lower()
+    if low.startswith("fandol") and fonts_info.get("fandol_available"):
+        return True
+
+    # O(1) exact lookup against full untruncated fc-list probe for known platform CJK fonts
+    known_cjk_avail = fonts_info.get("known_cjk_available", {})
+    if low in known_cjk_avail:
+        return bool(known_cjk_avail[low])
+
+    known_pool = set()
+    for key in ("zh_families", "cjk_candidates", "serif_candidates"):
+        for f in fonts_info.get(key, []):
+            known_pool.add(f.lower())
+    win_map = fonts_info.get("cjk_font_plan", {}).get("windows_cjk_available", {})
+    for w_name, w_ok in win_map.items():
+        if w_name.lower() == low:
+            return bool(w_ok)
+    if low in known_pool:
+        return True
+
+    if low in KNOWN_PLATFORM_CJK_FONTS:
+        return False
+
+    fc_bin = toolchain.get("tools", {}).get("fc-list", {}).get("path")
+    if fc_bin:
+        fc_env = None
+        if work_dir is not None:
+            try:
+                fc_env = prepare_tex_runtime_env(work_dir, toolchain=toolchain)
+            except Exception:
+                fc_env = None
+        rc, out = _run_probe_cmd([fc_bin, f":family={clean}", "family"], timeout=4.0, env=fc_env)
+        if rc == 0:
+            return bool(_parse_fc_list_families(out))
+    return None
+
+
+def recommend_cjk_substitute(font_name: str, toolchain: Dict[str, Any]) -> Optional[str]:
+    """Return a verified installed CJK substitute matching the semantic role of font_name."""
+    plan = toolchain.get("fonts", {}).get("cjk_font_plan", {})
+    low = font_name.strip().lower()
+    role = KNOWN_PLATFORM_CJK_FONTS.get(low)
+    if not role:
+        if any(k in low for k in ("hei", "sans", "yahei", "pingfang", "gothic")):
+            role = "sans"
+        elif any(k in low for k in ("kai", "kaiti")):
+            role = "kai"
+        elif any(k in low for k in ("fang", "mono")):
+            role = "mono"
+        else:
+            role = "serif"
+    return plan.get(f"recommended_cjk_{role}") or plan.get("recommended_cjk_serif")
+
+
+def get_or_probe_toolchain(work_dir: Optional[Path], simulate_no_compiler: bool = False) -> Dict[str, Any]:
+    """Return cached toolchain from work_dir/manifest.json when matching simulate_no_compiler, else probe."""
+    if work_dir is not None:
+        manifest_path = work_dir / "manifest.json"
+        if manifest_path.exists():
+            try:
+                tc = read_json(manifest_path).get("toolchain")
+                if (
+                    isinstance(tc, dict)
+                    and bool(tc.get("simulate_no_compiler", False)) == bool(simulate_no_compiler)
+                    and "cjk_font_plan" in tc.get("fonts", {})
+                ):
+                    return tc
+            except Exception:
+                pass
+    return probe_toolchain(simulate_no_compiler=simulate_no_compiler, work_dir=work_dir)
 
 
 def compute_unified_diffs(original_dir: Path, current_dir: Path) -> List[Dict[str, Any]]:
@@ -689,10 +1108,94 @@ def compute_unified_diffs(original_dir: Path, current_dir: Path) -> List[Dict[st
     return changes
 
 
-def preserve_output_contract(case_data: Optional[Dict[str, Any]], payload: Dict[str, Any]) -> Dict[str, Any]:
-    """Ensure result.json preserves case_id and every field declared in case.json output_contract."""
+def _infer_semantic_contract_value(key: str, default_val: Any, semantic_pool: Dict[str, Any]) -> Any:
+    """Map an output_contract key to live computed artifacts when the key wasn't directly supplied."""
+    k = key.lower().strip()
+    if k in semantic_pool and semantic_pool[k] is not None:
+        return semantic_pool[k]
+
+    # Boolean verification / audit flags
+    if k in {
+        "audit_clean",
+        "audit_passed",
+        "verification_passed",
+        "verified",
+        "compiled_ok",
+        "build_passed",
+        "compile_success",
+        "compilation_passed",
+        "passed",
+    }:
+        return bool(semantic_pool.get("overall_passed", False))
+    if k in {"converged", "build_converged", "multi_pass_converged"}:
+        return bool(semantic_pool.get("converged", False))
+
+    # PDF path keys
+    if any(tok in k for tok in ("compiled_pdf", "pdf_path", "pdf_file", "pdf_deliverable", "output_pdf", "rendered_pdf")):
+        return semantic_pool.get("compiled_pdf") or default_val
+
+    # Main .tex entrypoint keys
+    if any(tok in k for tok in ("main_tex", "tex_path", "manuscript_entry", "target_manuscript", "latex_entry", "main_source", "output_tex", "tex_file")):
+        return semantic_pool.get("main_tex") or default_val
+
+    # Source file list keys
+    if any(tok in k for tok in ("source_files", "latex_files", "tex_files", "editable_sources", "source_tree")):
+        if isinstance(default_val, str) and "dir" in k or "tree" in k:
+            return semantic_pool.get("clean_source_dir", "latex_src")
+        return semantic_pool.get("source_files", [])
+
+    # Preview image list keys
+    if any(tok in k for tok in ("preview", "page_image", "png_page")):
+        return semantic_pool.get("page_previews", [])
+
+    # Compilation / build status keys
+    if k in {"compilation_status", "build_status", "compile_status"}:
+        return semantic_pool.get("compilation_status") or semantic_pool.get("status")
+
+    # Build script / Makefile / Reproducibility keys
+    if any(tok in k for tok in ("build_script", "reproducible_build_script", "compile_script")):
+        return semantic_pool.get("build_script", "build.sh")
+    if "makefile" in k:
+        return semantic_pool.get("makefile", "Makefile")
+    if "build_manifest" in k:
+        return semantic_pool.get("build_manifest", "build_manifest.json")
+    if "reproducibility_guide" in k or "reproducibility_doc" in k:
+        return semantic_pool.get("reproducibility_guide", "BUILD_REPRODUCIBILITY.md")
+    if "change_log" in k or "changelog" in k:
+        if isinstance(default_val, list):
+            return semantic_pool.get("change_records", [])
+        return semantic_pool.get("change_log", "latex_change_log.md")
+    if "audit_report" in k:
+        return semantic_pool.get("audit_report", "audit_report.json")
+    if k in {"errors_fixed", "fixes_applied", "repairs", "fixed_issues"}:
+        return semantic_pool.get("errors_fixed", [])
+    if k in {"diagnostics", "diagnostics_summary"}:
+        return semantic_pool.get("diagnostics_summary", {})
+    if k in {"warnings", "remaining_warnings"}:
+        return semantic_pool.get("warnings", [])
+    if k in {"layout_qa", "pdf_qa", "visual_qa"}:
+        return semantic_pool.get("layout_qa", {})
+    if k in {"engine", "tex_engine", "compiler"}:
+        return semantic_pool.get("engine")
+    if k in {"bib_tool", "bibliography_tool", "bib_processor"}:
+        return semantic_pool.get("bib_tool")
+    if k in {"page_count", "pdf_pages", "num_pages"}:
+        return semantic_pool.get("pdf_page_count", 0)
+
+    return default_val
+
+
+def preserve_output_contract(
+    case_data: Optional[Dict[str, Any]],
+    payload: Dict[str, Any],
+    semantic_pool: Optional[Dict[str, Any]] = None,
+    contract_overrides: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """Ensure result.json preserves case_id and fills every field declared in case.json output_contract."""
     result: Dict[str, Any] = {}
     case_obj = case_data if isinstance(case_data, dict) else {}
+    pool = semantic_pool or {}
+    overrides = contract_overrides if isinstance(contract_overrides, dict) else {}
 
     case_id = (
         payload.get("case_id")
@@ -703,42 +1206,60 @@ def preserve_output_contract(case_data: Optional[Dict[str, Any]], payload: Dict[
     result["case_id"] = case_id
 
     contract = case_obj.get("output_contract")
+    contract_keys: List[Tuple[str, Any]] = []
+
     if isinstance(contract, dict):
-        # Handle JSON-Schema style output_contract or flat template dict
         if "properties" in contract and isinstance(contract["properties"], dict):
             for key, prop_spec in contract["properties"].items():
-                if key in payload:
-                    result[key] = payload[key]
-                elif isinstance(prop_spec, dict) and "default" in prop_spec:
-                    result[key] = prop_spec["default"]
+                if isinstance(prop_spec, dict) and "default" in prop_spec:
+                    default_v = prop_spec["default"]
                 else:
                     p_type = prop_spec.get("type") if isinstance(prop_spec, dict) else None
-                    result[key] = [] if p_type == "array" else ({} if p_type == "object" else None)
+                    default_v = [] if p_type == "array" else ({} if p_type == "object" else (False if p_type == "boolean" else None))
+                contract_keys.append((key, default_v))
             if isinstance(contract.get("required"), list):
+                existing_k = {k for k, _ in contract_keys}
                 for req_key in contract["required"]:
-                    if req_key not in result:
-                        result[req_key] = payload.get(req_key)
+                    if isinstance(req_key, str) and req_key not in existing_k:
+                        contract_keys.append((req_key, None))
         elif "required_fields" in contract and isinstance(contract["required_fields"], list):
             for key in contract["required_fields"]:
-                result[key] = payload.get(key)
+                if isinstance(key, str):
+                    contract_keys.append((key, None))
+            existing_k = {k for k, _ in contract_keys}
             for k, v in contract.items():
-                if k != "required_fields" and k not in result:
-                    result[k] = payload.get(k, v)
+                if k != "required_fields" and k not in existing_k:
+                    contract_keys.append((k, v))
         else:
             for key, default_val in contract.items():
-                result[key] = payload.get(key, default_val)
+                contract_keys.append((key, default_val))
     elif isinstance(contract, list):
         for key in contract:
             if isinstance(key, str):
-                result[key] = payload.get(key)
+                contract_keys.append((key, None))
 
-    # Always merge payload fields (overwriting None placeholders with actual computed values)
+    for key, default_val in contract_keys:
+        if key == "case_id":
+            continue
+        if key in overrides:
+            result[key] = overrides[key]
+        elif key in payload and payload[key] is not None:
+            result[key] = payload[key]
+        else:
+            result[key] = _infer_semantic_contract_value(key, default_val, pool)
+
+    # Always merge computed payload fields
     for key, val in payload.items():
         if key == "case_id":
             continue
         result[key] = val
 
-    # Guarantee required Harbor auditability keys exist
+    # Apply explicit agent-provided contract overrides on top (preserving case_id)
+    for key, val in overrides.items():
+        if key == "case_id":
+            continue
+        result[key] = val
+
     result.setdefault("status", "partial")
     result.setdefault("sources", [])
     result.setdefault("change_records", [])

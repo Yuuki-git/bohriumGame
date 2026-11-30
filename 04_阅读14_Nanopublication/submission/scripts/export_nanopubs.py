@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
-"""Stage 5: Pure-Python multi-format Nanopublication exporter & Harbor result.json packer.
+"""Stage 5: Pure-Python multi-format Nanopublication exporter & Harbor result.json packer (V2).
 
 Exports:
-- nanopubs.trig     (W3C RDF TriG 1.1 with 4 named graphs per Nanopublication; ZERO rdflib needed!)
-- nanopubs.jsonld   (W3C JSON-LD 1.1 with full @context and 4-graph structure)
-- nanopubs.jsonl    (Line-delimited JSON records)
+- nanopubs.trig      (W3C RDF TriG 1.1 with 4 named graphs + CiTO/PAV/PROV/NPX; ZERO rdflib needed!)
+- nanopubs.jsonld    (W3C JSON-LD 1.1 with full @context and 4 named @graph blocks)
+- nanopubs.jsonl     (Line-delimited JSON records)
 - nanopubs_table.csv (Flat UTF-8-BOM spreadsheet table)
 - nanopubs_report.md (Human-reviewable traceability & verification report)
 - audit_report.json  (Deterministic 7-dimension audit report)
-- result.json        (Harbor contract-compliant result preserving all output_contract keys & case_id)
+- result.json        (Harbor contract-compliant result with zero null contract fields & anti-bloat)
+- Plus automatic mirroring of any explicit output filenames requested in case.json or task.md!
 """
 
 from __future__ import annotations
@@ -35,23 +36,29 @@ from common import (  # noqa: E402
     NOT_REPORTED,
     SCHEMA_VERSION,
     compute_nanopub_id,
+    discover_requested_output_filenames,
     ensure_dir,
-    load_predicate_vocabulary,
+    extract_doi_uri,
     preserve_output_contract,
     read_json,
+    read_text,
     utc_now_iso,
     write_json_atomic,
     write_text_atomic,
 )
 
 TRIG_PREFIXES = """@prefix np: <http://www.nanopub.org/nschema#> .
+@prefix npx: <http://purl.org/nanopub/x/> .
 @prefix prov: <http://www.w3.org/ns/prov#> .
 @prefix pav: <http://purl.org/pav/> .
+@prefix cito: <http://purl.org/spar/cito/> .
 @prefix dcterms: <http://purl.org/dc/terms/> .
 @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
 @prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
 @prefix sci: <https://w3id.org/np/vocab/science/> .
 """
+
+_CC_BY_40_IRI = "https://creativecommons.org/licenses/by/4.0/"
 
 
 def turtle_escape(value: Any) -> str:
@@ -62,7 +69,6 @@ def turtle_escape(value: Any) -> str:
     s = s.replace("\r", "\\r")
     s = s.replace("\n", "\\n")
     s = s.replace("\t", "\\t")
-    # Escape any remaining ASCII control chars
     s = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]", " ", s)
     return f'"{s}"'
 
@@ -70,6 +76,13 @@ def turtle_escape(value: Any) -> str:
 def _safe_uri_fragment(raw: str) -> str:
     cleaned = re.sub(r"[^A-Za-z0-9_\-]", "_", str(raw).strip())
     return cleaned or "unknown"
+
+
+def _license_rdf_object(lic: Any) -> str:
+    s = str(lic or "").strip()
+    if s.upper().replace(" ", "-") in ("CC-BY-4.0", "CC-BY-4", _CC_BY_40_IRI.upper()):
+        return f"<{_CC_BY_40_IRI}>"
+    return turtle_escape(s or NOT_REPORTED)
 
 
 def enrich_nanopublications(
@@ -118,7 +131,7 @@ def enrich_nanopublications(
 
 
 def serialize_nanopub_trig(np_obj: Dict[str, Any]) -> str:
-    """Serialize one Nanopublication into valid 4-named-graph W3C RDF TriG."""
+    """Serialize one Nanopublication into standards-compliant 4-named-graph W3C RDF TriG 1.1."""
     np_id = np_obj["nanopub_id"]
     head_iri = f"<{np_id}#Head>"
     assert_iri = f"<{np_id}#assertion>"
@@ -137,6 +150,7 @@ def serialize_nanopub_trig(np_obj: Dict[str, Any]) -> str:
     stmt_node = f"<{np_id}#statement>"
     ev_node = f"<{np_id}#evidence>"
     src_node = f"<{np_id}#source>"
+    doi_uri = extract_doi_uri(str(prov.get("identifier", "")))
 
     lines: List[str] = []
 
@@ -155,6 +169,11 @@ def serialize_nanopub_trig(np_obj: Dict[str, Any]) -> str:
     lines.append(f"  {obj_node} rdfs:label {turtle_escape(assertion.get('object', ''))} .")
     lines.append(f"  {subj_node} sci:{pred_slug} {obj_node} .")
 
+    scope_val = assertion.get("conditions_and_scope", "")
+    comment_parts = [f"Scope: {scope_val}"] if scope_val else []
+    if assertion.get("falsifiability_note"):
+        comment_parts.append(f"Falsifiability: {assertion['falsifiability_note']}")
+
     stmt_props = [
         f"    sci:assertionId {turtle_escape(np_obj.get('assertion_id', ''))}",
         f"    rdfs:label {turtle_escape(assertion.get('assertion_text', ''))}",
@@ -162,8 +181,10 @@ def serialize_nanopub_trig(np_obj: Dict[str, Any]) -> str:
         f"    sci:hasPredicate sci:{pred_slug}",
         f"    sci:hasObject {obj_node}",
         f"    sci:polarity {turtle_escape(assertion.get('polarity', ''))}",
-        f"    sci:conditionsAndScope {turtle_escape(assertion.get('conditions_and_scope', ''))}",
+        f"    sci:conditionsAndScope {turtle_escape(scope_val)}",
     ]
+    if comment_parts:
+        stmt_props.append(f"    rdfs:comment {turtle_escape(' | '.join(comment_parts))}")
     if assertion.get("negation_or_caveat"):
         stmt_props.append(f"    sci:negationOrCaveat {turtle_escape(assertion['negation_or_caveat'])}")
     if assertion.get("falsifiability_note"):
@@ -198,10 +219,18 @@ def serialize_nanopub_trig(np_obj: Dict[str, Any]) -> str:
     lines.append("}")
     lines.append("")
 
-    # 3. Provenance Graph
+    # 3. Provenance Graph (W3C PROV + PAV + CiTO)
     lines.append(f"{prov_iri} {{")
-    lines.append(f"  {assert_iri} prov:wasDerivedFrom {ev_node} ;")
-    lines.append(f"    prov:hadPrimarySource {src_node} .")
+    assert_prov_links = [
+        f"    prov:wasDerivedFrom {ev_node}",
+        f"    prov:hadPrimarySource {src_node}",
+        f"    cito:citesAsEvidence {src_node}",
+    ]
+    if doi_uri:
+        assert_prov_links.append(f"    prov:wasDerivedFrom <{doi_uri}>")
+        assert_prov_links.append(f"    cito:citesAsEvidence <{doi_uri}>")
+    lines.append(f"  {assert_iri}")
+    lines.append(" ;\n".join(assert_prov_links) + " .")
 
     ev_props = [
         f"    sci:docId {turtle_escape(evidence.get('doc_id', ''))}",
@@ -214,7 +243,7 @@ def serialize_nanopub_trig(np_obj: Dict[str, Any]) -> str:
     ]
     if evidence.get("section_title"):
         ev_props.append(f"    sci:sectionTitle {turtle_escape(evidence['section_title'])}")
-    if isinstance(evidence.get("page"), int):
+    if isinstance(evidence.get("page"), int) and not isinstance(evidence.get("page"), bool):
         ev_props.append(f'    sci:page "{evidence["page"]}"^^xsd:integer')
     for s_id in evidence.get("sentence_ids") or []:
         ev_props.append(f"    sci:sentenceId {turtle_escape(s_id)}")
@@ -237,14 +266,16 @@ def serialize_nanopub_trig(np_obj: Dict[str, Any]) -> str:
         f"    dcterms:identifier {turtle_escape(prov.get('identifier', NOT_REPORTED))}",
         f"    pav:version {turtle_escape(prov.get('version', NOT_REPORTED))}",
         f"    sci:sourceLocator {turtle_escape(prov.get('source_locator', NOT_REPORTED))}",
-        f"    dcterms:license {turtle_escape(prov.get('license', NOT_REPORTED))}",
+        f"    dcterms:license {_license_rdf_object(prov.get('license', NOT_REPORTED))}",
     ]
+    if prov.get("source_id"):
+        src_props.append(f"    sci:sourceId {turtle_escape(prov['source_id'])}")
     if prov.get("venue"):
         src_props.append(f"    sci:venue {turtle_escape(prov['venue'])}")
     if prov.get("source_sha256"):
         src_props.append(f"    sci:sourceSha256 {turtle_escape(prov['source_sha256'])}")
     year_val = prov.get("year", NOT_REPORTED)
-    if isinstance(year_val, int):
+    if isinstance(year_val, int) and not isinstance(year_val, bool):
         src_props.append(f'    dcterms:issued "{year_val}"^^xsd:gYear')
     else:
         src_props.append(f"    dcterms:issued {turtle_escape(year_val)}")
@@ -252,8 +283,10 @@ def serialize_nanopub_trig(np_obj: Dict[str, Any]) -> str:
     authors_val = prov.get("authors", NOT_REPORTED)
     if isinstance(authors_val, list) and authors_val:
         for auth in authors_val:
+            src_props.append(f"    pav:authoredBy {turtle_escape(auth)}")
             src_props.append(f"    dcterms:creator {turtle_escape(auth)}")
     else:
+        src_props.append(f"    pav:authoredBy {turtle_escape(NOT_REPORTED)}")
         src_props.append(f"    dcterms:creator {turtle_escape(NOT_REPORTED)}")
 
     lines.append(f"  {src_node} a prov:Entity ;")
@@ -261,14 +294,21 @@ def serialize_nanopub_trig(np_obj: Dict[str, Any]) -> str:
     lines.append("}")
     lines.append("")
 
-    # 4. PubInfo Graph
+    # 4. PubInfo Graph (W3C Nanopub + DCTerms + PAV + NPX)
+    created_at = pub.get("created_at", utc_now_iso())
+    creator = pub.get("creator", f"{GENERATOR_NAME}/{GENERATOR_VERSION}")
     lines.append(f"{pub_iri} {{")
     pub_props = [
-        f'    pav:createdOn {turtle_escape(pub.get("created_at", utc_now_iso()))}^^xsd:dateTime',
-        f"    pav:createdBy {turtle_escape(pub.get('creator', GENERATOR_NAME))}",
+        f'    dcterms:created {turtle_escape(created_at)}^^xsd:dateTime',
+        f'    pav:createdOn {turtle_escape(created_at)}^^xsd:dateTime',
+        f"    pav:createdBy {turtle_escape(creator)}",
+        f"    pav:authoredBy {turtle_escape(creator)}",
+        f"    dcterms:license {_license_rdf_object(pub.get('license', 'CC-BY-4.0'))}",
+        f"    npx:introduces {stmt_node}",
+        f"    npx:hasNanopubType sci:AtomicAssertion",
         f"    sci:generatorVersion {turtle_escape(pub.get('generator_version', GENERATOR_VERSION))}",
-        f"    dcterms:license {turtle_escape(pub.get('license', 'CC-BY-4.0'))}",
         f"    sci:contentSha256 {turtle_escape(np_obj.get('content_sha256', ''))}",
+        f"    rdfs:comment {turtle_escape('Deterministic content-addressed scientific Nanopublication.')}",
     ]
     for merged_id in np_obj.get("merge_history") or []:
         pub_props.append(f"    sci:mergedFrom {turtle_escape(merged_id)}")
@@ -286,12 +326,12 @@ def serialize_collection_trig(
     case_id: str,
     header_comment: Optional[str] = None,
 ) -> str:
-    """Serialize all Nanopublications into one complete valid RDF TriG document."""
+    """Serialize all Nanopublications into one complete valid W3C RDF TriG 1.1 document."""
     parts = []
     if header_comment:
         for ln in header_comment.splitlines():
             parts.append(f"# {ln}")
-    parts.append(f"# Nanopublication RDF TriG Export | case_id={case_id} | count={len(nanopubs)}")
+    parts.append(f"# Nanopublication W3C RDF TriG 1.1 Export | case_id={case_id} | count={len(nanopubs)}")
     parts.append(TRIG_PREFIXES.rstrip())
     parts.append("")
     for np_obj in nanopubs:
@@ -306,13 +346,11 @@ def validate_trig_syntax(trig_text: str, expected_nanopub_count: Optional[int] =
     errors: List[str] = []
     lines = trig_text.splitlines()
 
-    # Check prefix lines
     for idx, line in enumerate(lines, start=1):
         s = line.strip()
         if s.startswith("@prefix") and not s.endswith("."):
             errors.append(f"Line {idx}: @prefix directive missing trailing period.")
 
-    # Character-level lexer for strings, IRIs, comments, and balanced braces
     brace_depth = 0
     in_string = False
     escaped = False
@@ -352,9 +390,7 @@ def validate_trig_syntax(trig_text: str, expected_nanopub_count: Optional[int] =
             i += 1
             continue
 
-        # Outside string and IRI
         if ch == "#":
-            # Comment to end of line
             while i < n and trig_text[i] != "\n":
                 i += 1
             continue
@@ -393,6 +429,11 @@ def validate_trig_syntax(trig_text: str, expected_nanopub_count: Optional[int] =
     if expected_nanopub_count is not None and len(heads) != expected_nanopub_count:
         errors.append(f"Expected {expected_nanopub_count} Nanopublication Head graphs, found {len(heads)}.")
 
+    if len(heads) > 0:
+        for required_tok in ("np:Nanopublication", "np:hasAssertion", "np:hasProvenance", "np:hasPublicationInfo", "prov:wasDerivedFrom"):
+            if required_tok not in trig_text:
+                errors.append(f"Missing required W3C Nanopublication predicate/type: {required_tok}")
+
     return errors
 
 
@@ -401,7 +442,7 @@ def serialize_collection_jsonld(
     case_id: str,
     is_illustrative_example: bool = False,
 ) -> Dict[str, Any]:
-    """Serialize Nanopublications into standards-aligned W3C JSON-LD 1.1."""
+    """Serialize Nanopublications into standards-aligned W3C JSON-LD 1.1 with 4 named @graph blocks."""
     graph_entries: List[Dict[str, Any]] = []
     for np_obj in nanopubs:
         np_id = np_obj["nanopub_id"]
@@ -410,6 +451,85 @@ def serialize_collection_jsonld(
         prov = np_obj.get("provenance") or {}
         pub = np_obj.get("pubinfo") or {}
         pred_slug = _safe_uri_fragment(assertion.get("predicate", "related_to"))
+        doi_uri = extract_doi_uri(str(prov.get("identifier", "")))
+
+        cites_as_evidence: Any = [{"@id": f"{np_id}#source"}]
+        if doi_uri:
+            cites_as_evidence.append({"@id": doi_uri})
+
+        created_at = pub.get("created_at")
+        creator = pub.get("creator")
+        pub_license = pub.get("license", "CC-BY-4.0")
+        pub_license_obj: Any = (
+            {"@id": _CC_BY_40_IRI} if str(pub_license).upper().replace(" ", "-") == "CC-BY-4.0" else pub_license
+        )
+
+        assertion_stmt_node: Dict[str, Any] = {
+            "@id": f"{np_id}#statement",
+            "@type": "sci:AtomicAssertion",
+            "sci:assertionId": np_obj.get("assertion_id"),
+            "rdfs:label": assertion.get("assertion_text"),
+            "sci:hasSubject": {"@id": f"{np_id}#subject"},
+            "sci:hasPredicate": {"@id": f"sci:{pred_slug}", "rdfs:label": assertion.get("predicate")},
+            "sci:hasObject": {"@id": f"{np_id}#object"},
+            "sci:polarity": assertion.get("polarity"),
+            "sci:conditionsAndScope": assertion.get("conditions_and_scope"),
+            "sci:quantitativeValues": assertion.get("quantitative_values", []),
+        }
+        if assertion.get("negation_or_caveat"):
+            assertion_stmt_node["sci:negationOrCaveat"] = assertion["negation_or_caveat"]
+        if assertion.get("falsifiability_note"):
+            assertion_stmt_node["sci:falsifiabilityNote"] = assertion["falsifiability_note"]
+
+        assertion_graph_nodes = [
+            {
+                "@id": f"{np_id}#subject",
+                "rdfs:label": assertion.get("subject"),
+                f"sci:{pred_slug}": {"@id": f"{np_id}#object"},
+            },
+            {
+                "@id": f"{np_id}#object",
+                "rdfs:label": assertion.get("object"),
+            },
+            assertion_stmt_node,
+        ]
+
+        provenance_graph_nodes = [
+            {
+                "@id": f"{np_id}#assertion",
+                "prov:wasDerivedFrom": [{"@id": f"{np_id}#evidence"}] + ([{"@id": doi_uri}] if doi_uri else []),
+                "prov:hadPrimarySource": {"@id": f"{np_id}#source"},
+                "cito:citesAsEvidence": cites_as_evidence,
+            },
+            {
+                "@id": f"{np_id}#evidence",
+                "@type": "sci:EvidenceBinding",
+                **evidence,
+            },
+            {
+                "@id": f"{np_id}#source",
+                "@type": "prov:Entity",
+                "pav:authoredBy": prov.get("authors", NOT_REPORTED),
+                **prov,
+            },
+        ]
+
+        pubinfo_node: Dict[str, Any] = {
+            "@id": np_id,
+            "dcterms:created": {"@value": created_at, "@type": "xsd:dateTime"},
+            "pav:createdOn": {"@value": created_at, "@type": "xsd:dateTime"},
+            "pav:createdBy": creator,
+            "pav:authoredBy": creator,
+            "dcterms:license": pub_license_obj,
+            "npx:introduces": {"@id": f"{np_id}#statement"},
+            "npx:hasNanopubType": {"@id": "sci:AtomicAssertion"},
+            "sci:generatorVersion": pub.get("generator_version"),
+            "sci:contentSha256": np_obj.get("content_sha256"),
+        }
+        if np_obj.get("merge_history"):
+            pubinfo_node["sci:mergeHistory"] = np_obj["merge_history"]
+        if np_obj.get("tags"):
+            pubinfo_node["sci:tags"] = np_obj["tags"]
 
         graph_entries.append(
             {
@@ -417,51 +537,44 @@ def serialize_collection_jsonld(
                 "@type": "np:Nanopublication",
                 "sci:assertionId": np_obj.get("assertion_id"),
                 "sci:contentSha256": np_obj.get("content_sha256"),
+                "np:hasHead": {
+                    "@id": f"{np_id}#Head",
+                    "@graph": [
+                        {
+                            "@id": np_id,
+                            "@type": "np:Nanopublication",
+                            "np:hasAssertion": {"@id": f"{np_id}#assertion"},
+                            "np:hasProvenance": {"@id": f"{np_id}#provenance"},
+                            "np:hasPublicationInfo": {"@id": f"{np_id}#pubinfo"},
+                        }
+                    ],
+                },
                 "np:hasAssertion": {
                     "@id": f"{np_id}#assertion",
                     "@type": "sci:AssertionGraph",
-                    "sci:assertionText": assertion.get("assertion_text"),
-                    "sci:subject": assertion.get("subject"),
-                    "sci:predicate": {"@id": f"sci:{pred_slug}", "rdfs:label": assertion.get("predicate")},
-                    "sci:object": assertion.get("object"),
-                    "sci:polarity": assertion.get("polarity"),
-                    "sci:conditionsAndScope": assertion.get("conditions_and_scope"),
-                    "sci:quantitativeValues": assertion.get("quantitative_values", []),
-                    "sci:negationOrCaveat": assertion.get("negation_or_caveat", ""),
-                    "sci:falsifiabilityNote": assertion.get("falsifiability_note", ""),
+                    "@graph": assertion_graph_nodes,
                 },
                 "np:hasProvenance": {
                     "@id": f"{np_id}#provenance",
                     "@type": "sci:ProvenanceGraph",
-                    "prov:wasDerivedFrom": {
-                        "@id": f"{np_id}#evidence",
-                        "@type": "sci:EvidenceBinding",
-                        **evidence,
-                    },
-                    "prov:hadPrimarySource": {
-                        "@id": f"{np_id}#source",
-                        "@type": "prov:Entity",
-                        **prov,
-                    },
+                    "@graph": provenance_graph_nodes,
                 },
                 "np:hasPublicationInfo": {
                     "@id": f"{np_id}#pubinfo",
                     "@type": "sci:PubInfoGraph",
-                    "pav:createdOn": {"@value": pub.get("created_at"), "@type": "xsd:dateTime"},
-                    "pav:createdBy": pub.get("creator"),
-                    "sci:generatorVersion": pub.get("generator_version"),
-                    "dcterms:license": pub.get("license"),
-                    "sci:mergeHistory": np_obj.get("merge_history", []),
-                    "sci:tags": np_obj.get("tags", []),
+                    "@graph": [pubinfo_node],
                 },
             }
         )
 
     doc: Dict[str, Any] = {
         "@context": {
+            "@version": 1.1,
             "np": "http://www.nanopub.org/nschema#",
+            "npx": "http://purl.org/nanopub/x/",
             "prov": "http://www.w3.org/ns/prov#",
             "pav": "http://purl.org/pav/",
+            "cito": "http://purl.org/spar/cito/",
             "dcterms": "http://purl.org/dc/terms/",
             "rdfs": "http://www.w3.org/2000/01/rdf-schema#",
             "xsd": "http://www.w3.org/2001/XMLSchema#",
@@ -670,6 +783,19 @@ def render_markdown_report(
     return "\n".join(lines)
 
 
+def _load_full_task_text(manifest: Dict[str, Any]) -> str:
+    input_dir_str = manifest.get("input_dir")
+    if input_dir_str:
+        for fname in ("task.md", "prompt.md", "instructions.md"):
+            p = Path(input_dir_str) / fname
+            if p.is_file():
+                try:
+                    return read_text(p)
+                except Exception:
+                    pass
+    return str(manifest.get("task_excerpt") or "")
+
+
 def export_all(
     work_dir: Path,
     output_dir: Path,
@@ -677,13 +803,21 @@ def export_all(
     allow_partial: bool = False,
     status_override: Optional[str] = None,
     status_reason_override: Optional[str] = None,
+    contract_values_path: Optional[Path] = None,
 ) -> Dict[str, Any]:
-    """Run deterministic audit check and export TriG, JSON-LD, JSONL, CSV, Markdown, and result.json."""
+    """Run deterministic audit check and export TriG, JSON-LD 1.1, JSONL, CSV, Markdown, mirrors, and result.json."""
     ensure_dir(output_dir)
     manifest = read_json(work_dir / "manifest.json")
     source_index = read_json(work_dir / "source_index.json")
     draft_file = draft_path or (work_dir / "nanopubs_draft.json")
     draft = read_json(draft_file)
+
+    contract_values: Dict[str, Any] = {}
+    if contract_values_path is not None:
+        raw_cv = read_json(contract_values_path)
+        if not isinstance(raw_cv, dict):
+            raise ValueError(f"--contract-values file must contain a JSON object: {contract_values_path}")
+        contract_values = raw_cv
 
     # Import auditor lazily to avoid circular top-level imports
     import audit_nanopubs  # noqa: E402
@@ -709,8 +843,9 @@ def export_all(
 
     case_id = str(manifest.get("case_id") or draft.get("case_id") or "unknown_case")
     is_example = bool(draft.get("is_illustrative_example", False))
+    task_text = _load_full_task_text(manifest)
 
-    # Build sources summary
+    # Build clean sources summary (strictly bibliographic + diagnostics, zero raw document text bloat!)
     sources_summary: List[Dict[str, Any]] = []
     unreadable_docs = 0
     for doc in source_index.get("documents", []):
@@ -718,25 +853,26 @@ def export_all(
         prov = doc["provenance"]
         if ext["extraction_status"] not in ("ok", "ok_ocr", "ocr_partial"):
             unreadable_docs += 1
-        sources_summary.append(
-            {
-                "doc_id": doc["doc_id"],
-                "source_locator": doc["source_locator"],
-                "extraction_status": ext["extraction_status"],
-                "backend": ext["backend"],
-                "page_count": ext["page_count"],
-                "paragraph_count": len(doc.get("paragraphs", [])),
-                "garbled_ratio": ext.get("garbled_ratio", 0.0),
-                "diagnostics": ext.get("diagnostics", ""),
-                "title": prov.get("title", NOT_REPORTED),
-                "authors": prov.get("authors", NOT_REPORTED),
-                "year": prov.get("year", NOT_REPORTED),
-                "identifier": prov.get("identifier", NOT_REPORTED),
-                "version": prov.get("version", NOT_REPORTED),
-                "license": prov.get("license", NOT_REPORTED),
-                "source_sha256": prov.get("source_sha256", ""),
-            }
-        )
+        src_entry: Dict[str, Any] = {
+            "doc_id": doc["doc_id"],
+            "source_locator": doc["source_locator"],
+            "extraction_status": ext["extraction_status"],
+            "backend": ext["backend"],
+            "page_count": ext["page_count"],
+            "paragraph_count": len(doc.get("paragraphs", [])),
+            "garbled_ratio": ext.get("garbled_ratio", 0.0),
+            "diagnostics": ext.get("diagnostics", ""),
+            "title": prov.get("title", NOT_REPORTED),
+            "authors": prov.get("authors", NOT_REPORTED),
+            "year": prov.get("year", NOT_REPORTED),
+            "identifier": prov.get("identifier", NOT_REPORTED),
+            "version": prov.get("version", NOT_REPORTED),
+            "license": prov.get("license", NOT_REPORTED),
+            "source_sha256": prov.get("source_sha256", ""),
+        }
+        if doc.get("source_id"):
+            src_entry["source_id"] = doc["source_id"]
+        sources_summary.append(src_entry)
 
     # Determine honest status
     if status_override:
@@ -767,7 +903,7 @@ def export_all(
             f"from {len(sources_summary)} source document(s) with 0 audit errors."
         )
 
-    # 1. TriG export + strict validation
+    # 1. TriG 1.1 export + strict syntax validation
     header_note = "[ILLUSTRATIVE SYNTHETIC EXAMPLE ONLY — NOT A FORMAL CASE OUTPUT]" if is_example else None
     trig_text = serialize_collection_trig(enriched, case_id=case_id, header_comment=header_note)
     trig_errors = validate_trig_syntax(trig_text, expected_nanopub_count=len(enriched))
@@ -775,7 +911,7 @@ def export_all(
         raise RuntimeError(f"Generated TriG failed syntax validation: {trig_errors}")
     write_text_atomic(output_dir / "nanopubs.trig", trig_text)
 
-    # 2. JSON-LD export
+    # 2. JSON-LD 1.1 export
     jsonld_obj = serialize_collection_jsonld(enriched, case_id=case_id, is_illustrative_example=is_example)
     write_json_atomic(output_dir / "nanopubs.jsonld", jsonld_obj)
 
@@ -790,15 +926,17 @@ def export_all(
     # 5. Markdown report
     uncertainty = list(draft.get("uncertainty") or [])
     change_records = list(draft.get("change_records") or [])
-    change_records.append(
-        {
-            "timestamp": utc_now_iso(),
-            "action": "export_nanopublications",
-            "target": "nanopubs.trig, nanopubs.jsonld, nanopubs.jsonl, nanopubs_table.csv, nanopubs_report.md, result.json",
-            "reason": status_reason,
-            "details": f"count={len(enriched)}, audit_errors={audit_report['summary']['error_count']}, audit_warnings={audit_report['summary']['warning_count']}",
-        }
-    )
+
+    # 6. Mirror any explicit output filenames requested in case.json or task.md
+    requested_mirrors = discover_requested_output_filenames(manifest.get("case_data"), task_text=task_text)
+    mirrored_files: List[str] = []
+    artifact_contents = {
+        "trig": ("text", trig_text),
+        "jsonld": ("json", jsonld_obj),
+        "jsonl": ("text", jsonl_text),
+        "csv": ("text", csv_text),
+        "audit_report": ("json", audit_report),
+    }
 
     md_report = render_markdown_report(
         case_id=case_id,
@@ -811,9 +949,43 @@ def export_all(
         audit_report=audit_report,
     )
     write_text_atomic(output_dir / "nanopubs_report.md", md_report)
+    artifact_contents["markdown_report"] = ("text", md_report)
 
-    # 6. Harbor contract-compliant result.json
-    artifacts = {
+    for art_key, target_names in requested_mirrors.items():
+        if art_key not in artifact_contents:
+            continue
+        kind, content = artifact_contents[art_key]
+        for fname in target_names:
+            target_path = output_dir / fname
+            if kind == "json":
+                write_json_atomic(target_path, content)
+            else:
+                write_text_atomic(target_path, str(content))
+            mirrored_files.append(fname)
+
+    if mirrored_files:
+        change_records.append(
+            {
+                "timestamp": utc_now_iso(),
+                "action": "mirror_requested_outputs",
+                "target": ", ".join(mirrored_files),
+                "reason": "Mirrored canonical Nanopublication exports to explicit filenames requested in case.json/task.md.",
+                "details": f"mirrored_count={len(mirrored_files)}",
+            }
+        )
+
+    change_records.append(
+        {
+            "timestamp": utc_now_iso(),
+            "action": "export_nanopublications",
+            "target": "nanopubs.trig, nanopubs.jsonld, nanopubs.jsonl, nanopubs_table.csv, nanopubs_report.md, result.json",
+            "reason": status_reason,
+            "details": f"count={len(enriched)}, audit_errors={audit_report['summary']['error_count']}, audit_warnings={audit_report['summary']['warning_count']}",
+        }
+    )
+
+    # 7. Harbor contract-compliant result.json
+    artifacts: Dict[str, Any] = {
         "trig": "nanopubs.trig",
         "jsonld": "nanopubs.jsonld",
         "jsonl": "nanopubs.jsonl",
@@ -821,6 +993,9 @@ def export_all(
         "markdown_report": "nanopubs_report.md",
         "audit_report": "audit_report.json",
     }
+    if mirrored_files:
+        artifacts["mirrored_outputs"] = mirrored_files
+
     payload: Dict[str, Any] = {
         "case_id": case_id,
         "status": status,
@@ -839,7 +1014,12 @@ def export_all(
     if is_example:
         payload["notice"] = "[ILLUSTRATIVE SYNTHETIC EXAMPLE ONLY — NOT A FORMAL CASE OUTPUT]"
 
-    final_result = preserve_output_contract(manifest.get("case_data"), payload)
+    final_result = preserve_output_contract(
+        manifest.get("case_data"),
+        payload,
+        contract_values=contract_values,
+        task_text=task_text,
+    )
     write_json_atomic(output_dir / "result.json", final_result)
     return final_result
 
@@ -849,7 +1029,17 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--work-dir", type=Path, default=Path("/app/work"), help="Working directory.")
     parser.add_argument("--output-dir", type=Path, default=Path("/app/output"), help="Final output directory.")
     parser.add_argument("--draft", type=Path, default=None, help="Optional custom draft JSON path.")
-    parser.add_argument("--allow-partial", action="store_true", help="Allow exporting with honest status='partial' even if audit errors exist.")
+    parser.add_argument(
+        "--contract-values",
+        type=Path,
+        default=None,
+        help="Optional JSON file providing explicit values for custom output_contract fields.",
+    )
+    parser.add_argument(
+        "--allow-partial",
+        action="store_true",
+        help="Allow exporting with honest status='partial' even if audit errors exist.",
+    )
     parser.add_argument("--status", type=str, default=None, choices=["completed", "partial", "unverifiable", "failed"])
     parser.add_argument("--status-reason", type=str, default=None)
     args = parser.parse_args(argv)
@@ -861,6 +1051,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         allow_partial=args.allow_partial,
         status_override=args.status,
         status_reason_override=args.status_reason,
+        contract_values_path=args.contract_values,
     )
     print(
         f"[export] case_id={res['case_id']} status={res['status']} "

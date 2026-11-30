@@ -416,6 +416,19 @@ def load_manuscript_blocks(path: Path) -> Dict[str, Any]:
                         "key": bkey,
                         "parsed": parse_formatted_reference_line(btext, path.name, lineno),
                     })
+                elif (
+                    existing_refs_raw
+                    and not re.match(r"^(?:\[\d+\]|\d+\.|\(\d+\)|\\bibitem)", stripped)
+                    and (
+                        re.match(r"^(?:\[\d+\]|\d+\.|\(\d+\)|\\bibitem)", existing_refs_raw[-1]["raw_line"])
+                        or re.match(r"^(?:https?://|doi\s*[:：]|arxiv:)", stripped, re.I)
+                    )
+                ):
+                    # Wrapped continuation line of previous reference entry
+                    prev = existing_refs_raw[-1]
+                    prev["raw_line"] = prev["raw_line"] + " " + stripped
+                    btext = re.sub(r"^\\bibitem(?:\[[^\]]*\])?\{[^}]+\}\s*", "", prev["raw_line"]) if is_latex else prev["raw_line"]
+                    prev["parsed"] = parse_formatted_reference_line(btext, path.name, prev["line_no"])
                 else:
                     existing_refs_raw.append({
                         "line_no": lineno,
@@ -777,10 +790,12 @@ def analyze_manuscript(work_dir: Path, manuscript_path: Optional[Path] = None) -
             alias_to_canon.setdefault(ak, r["canonical_id"])
 
     # Map existing manuscript end-of-text references -> canonical_id
+    # AND detect manuscript-vs-library metadata discrepancies (year/volume/pages/author order)
     old_ref_map: Dict[str, Dict[str, Any]] = {}
     old_ref_to_canonical: Dict[str, Optional[str]] = {}
     unmatched_existing_refs: List[Dict[str, Any]] = []
     canonical_to_old_nums: Dict[str, List[str]] = {}
+    manuscript_ref_metadata_conflicts: List[Dict[str, Any]] = []
 
     for idx, entry in enumerate(loaded["existing_refs_raw"], 1):
         parsed = entry.get("parsed")
@@ -800,6 +815,30 @@ def analyze_manuscript(work_dir: Path, manuscript_path: Optional[Path] = None) -
         }
         if cid:
             canonical_to_old_nums.setdefault(cid, []).append(key)
+            # Compare manuscript ref fields vs canonical library record (skip expected preprint-year difference)
+            rec = canon_by_id[cid]
+            if parsed and not parsed.get("is_preprint"):
+                diffs: List[str] = []
+                if parsed.get("year") and rec.get("year") and parsed["year"] != rec["year"]:
+                    pre_y = (rec.get("preprint_provenance") or {}).get("preprint_year")
+                    if parsed["year"] != pre_y:
+                        diffs.append(f"year(manuscript={parsed['year']} vs library={rec['year']})")
+                if parsed.get("volume") and rec.get("volume") and str(parsed["volume"]) != str(rec["volume"]):
+                    diffs.append(f"volume(manuscript={parsed['volume']} vs library={rec['volume']})")
+                if parsed.get("pages") and rec.get("pages") and parsed["pages"] != rec["pages"]:
+                    diffs.append(f"pages(manuscript={parsed['pages']} vs library={rec['pages']})")
+                p_auths = [surname_to_latin_key(a) for a in (parsed.get("authors") or []) if surname_to_latin_key(a)]
+                r_auths = [surname_to_latin_key(a) for a in (rec.get("authors") or []) if surname_to_latin_key(a)]
+                if len(p_auths) >= 2 and len(r_auths) >= 2 and set(p_auths) == set(r_auths) and p_auths != r_auths:
+                    diffs.append(f"author_order(manuscript={p_auths} vs library={r_auths})")
+                if diffs:
+                    manuscript_ref_metadata_conflicts.append({
+                        "old_key": key,
+                        "canonical_id": cid,
+                        "citekey": rec["citekey"],
+                        "discrepancies": diffs,
+                        "raw_line": entry["raw_line"],
+                    })
         else:
             unmatched_existing_refs.append(old_ref_map[key])
 
@@ -988,12 +1027,14 @@ def analyze_manuscript(work_dir: Path, manuscript_path: Optional[Path] = None) -
             "numeric_first_appearance_order": numeric_appearance_order,
             "heading_citations_count": len(heading_citations),
             "claim_candidates_needing_citation": len(claim_candidates),
+            "manuscript_ref_metadata_conflicts_count": len(manuscript_ref_metadata_conflicts),
         },
         "old_ref_map": old_ref_map,
         "dangling_citations": dangling_citations,
         "uncited_existing_refs": uncited_existing_refs,
         "unmatched_existing_refs": unmatched_existing_refs,
         "duplicate_pointing_old_refs": duplicate_pointing_old_refs,
+        "manuscript_ref_metadata_conflicts": manuscript_ref_metadata_conflicts,
         "heading_citations": heading_citations,
         "citation_occurrences": citation_occurrences,
         "claim_candidates": claim_candidates,

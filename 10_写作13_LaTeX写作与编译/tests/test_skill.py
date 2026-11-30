@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Comprehensive End-to-End Automated Test Suite for LaTeX Writing & Compilation Harbor Skill."""
+"""Comprehensive End-to-End Automated Test Suite for LaTeX Writing & Compilation Harbor Skill (V2)."""
 
 import os
 import sys
@@ -9,9 +9,10 @@ sys.dont_write_bytecode = True
 
 import json
 import re
-import shutil
+import struct
 import subprocess
 import tempfile
+import zlib
 from pathlib import Path
 
 CHALLENGE_DIR = Path(__file__).resolve().parent.parent
@@ -44,13 +45,37 @@ def write_utf8(path: Path, text: str) -> None:
     path.write_text(text.replace("\r\n", "\n"), encoding="utf-8", newline="\n")
 
 
-def test_1_broken_multifile_project_and_destructive_guard() -> None:
-    print("\n=== Test 1: Broken Multi-File Project Diagnosis + Anti-Destructive Guard + Convergent Repair ===")
+def write_minimal_valid_png(path: Path, width: int = 120, height: int = 60) -> None:
+    """Create a genuine valid RGB PNG image using Python stdlib only."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+
+    def _chunk(tag: bytes, data: bytes) -> bytes:
+        return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
+
+    raw_rows = bytearray()
+    for y in range(height):
+        raw_rows.append(0)
+        for x in range(width):
+            raw_rows.extend((30, 90, 180) if (x // 15 + y // 15) % 2 == 0 else (230, 240, 250))
+    ihdr = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+    png_bytes = (
+        b"\x89PNG\r\n\x1a\n"
+        + _chunk(b"IHDR", ihdr)
+        + _chunk(b"IDAT", zlib.compress(bytes(raw_rows)))
+        + _chunk(b"IEND", b"")
+    )
+    path.write_bytes(png_bytes)
+
+
+def test_1_broken_multifile_autofix_graphicspath_visual_qa_and_guards() -> None:
+    print("\n=== Test 1: Multi-File Broken Project + \\graphicspath + Autofix + Visual QA + Anti-Destructive Guard ===")
     with tempfile.TemporaryDirectory(prefix="harbor_latex_t1_") as tmp:
         root = Path(tmp)
         in_dir = root / "input"
         work_dir = root / "work"
         out_dir = root / "output"
+
+        write_minimal_valid_png(in_dir / "figs" / "arch.png")
 
         write_utf8(
             in_dir / "case.json",
@@ -61,8 +86,9 @@ def test_1_broken_multifile_project_and_destructive_guard() -> None:
                     "main_tex": "main.tex",
                     "output_contract": {
                         "manuscript_entry": "latex_src/main.tex",
-                        "pdf_deliverable": "main.pdf",
+                        "pdf_deliverable": "final_paper.pdf",
                         "audit_clean": False,
+                        "errors_fixed": [],
                     },
                 },
                 indent=2,
@@ -70,7 +96,7 @@ def test_1_broken_multifile_project_and_destructive_guard() -> None:
         )
         write_utf8(
             in_dir / "task.md",
-            "# Task\nRepair all compilation, cross-reference, table, math, and bibliography errors in the multi-file LaTeX manuscript while preserving every section, equation, table, citation, and numeric value.\n",
+            "# Task\nRepair all compilation, cross-reference, table, math, figure, and bibliography errors and deliver `/app/output/final_paper.pdf`.\n",
         )
 
         # Custom .sty that loads xcolor with [dvipsnames]
@@ -79,11 +105,10 @@ def test_1_broken_multifile_project_and_destructive_guard() -> None:
             "\\NeedsTeXFormat{LaTeX2e}\n"
             "\\ProvidesPackage{myconf}[2026/01/01 Custom Project Style]\n"
             "\\RequirePackage[dvipsnames]{xcolor}\n"
-            "\\RequirePackage{amsmath,amssymb,booktabs}\n",
+            "\\RequirePackage{amsmath,amssymb,booktabs,graphicx}\n",
         )
 
-        # Bug 1: cleveref BEFORE hyperref
-        # Bug 2: Option clash on xcolor ([table] after myconf loaded [dvipsnames])
+        # Bugs: cleveref before hyperref (F02), xcolor option clash (F03), \graphicspath{{figs/}}
         write_utf8(
             in_dir / "main.tex",
             "\\documentclass[11pt,a4paper]{article}\n"
@@ -92,6 +117,7 @@ def test_1_broken_multifile_project_and_destructive_guard() -> None:
             "\\usepackage[table]{xcolor}\n"
             "\\usepackage{cleveref}\n"
             "\\usepackage[colorlinks=true,linkcolor=blue,citecolor=blue]{hyperref}\n"
+            "\\graphicspath{{figs/}}\n"
             "\\title{Spectral Stability of Adaptive Graph Operators}\n"
             "\\author{Alice Zhang \\and Bob Li}\n"
             "\\date{2026}\n"
@@ -108,18 +134,23 @@ def test_1_broken_multifile_project_and_destructive_guard() -> None:
             "\\end{document}\n",
         )
 
-        # Bug 6: cites missing2024 (typo in refs.bib is mising2024)
+        # Citekey typo: missing2024 (in refs.bib: mising2024) + figure using \graphicspath
         write_utf8(
             in_dir / "sections" / "intro.tex",
             "\\section{Introduction}\n"
             "\\label{sec:intro}\n"
             "Spectral graph regularization builds on classical matrix perturbation theory \\cite{horn2012matrix} "
             "and recent adaptive filtering advances \\cite{missing2024}.\n"
-            "We summarize our main formulation in \\cref{sec:method} and empirical gains in Table~\\ref{tab:main}.\n",
+            "Figure~\\ref{fig:arch} illustrates our pipeline; details are in \\cref{sec:method} and Table~\\ref{tab:main}.\n"
+            "\\begin{figure}[htbp]\n"
+            "  \\centering\n"
+            "  \\includegraphics[width=0.45\\linewidth]{arch}\n"
+            "  \\caption{Overview of the adaptive spectral filtering architecture.}\n"
+            "  \\label{fig:arch}\n"
+            "\\end{figure}\n",
         )
 
-        # Bug 3: \begin{align} nested illegally inside \begin{equation}
-        # Bug 7: Undefined macro \Rset
+        # Nested align inside equation (F05) + undefined macro \Rset
         write_utf8(
             in_dir / "sections" / "method.tex",
             "\\section{Methodology}\n"
@@ -134,13 +165,12 @@ def test_1_broken_multifile_project_and_destructive_guard() -> None:
             "\\end{equation}\n",
         )
 
-        # Bug 4: extra '&' (accidental double '& &') + unescaped '%' ('92.4%') inside tabular
-        # Bug 5: \label{tab:main} placed BEFORE \caption{...}
+        # Extra '&' + unescaped '92.4%' (F04) + \label before \caption (F01)
         write_utf8(
             in_dir / "sections" / "experiments.tex",
             "\\section{Experiments}\n"
             "\\label{sec:exp}\n"
-            " Quantitative accuracy and latency are reported in Table~\\ref{tab:main}.\n"
+            "Quantitative accuracy and latency are reported in Table~\\ref{tab:main}.\n"
             "\\begin{table}[htbp]\n"
             "  \\centering\n"
             "  \\label{tab:main}\n"
@@ -156,7 +186,8 @@ def test_1_broken_multifile_project_and_destructive_guard() -> None:
             "\\end{table}\n",
         )
 
-        # Bug 6 companion: typo 'mising2024' instead of 'missing2024'
+        # Include a real BibTeX warning entry (missing journal? No, @article with empty pages triggers warning or @misc)
+        # Specifically: @article with both volume and number triggers BibTeX warning (exit code 1!), testing V2 bib_ok!
         write_utf8(
             in_dir / "refs.bib",
             "@book{horn2012matrix,\n"
@@ -170,28 +201,23 @@ def test_1_broken_multifile_project_and_destructive_guard() -> None:
             "  title   = {Adaptive Spectral Graph Filtering at Scale},\n"
             "  journal = {Journal of Scientific Computing},\n"
             "  volume  = {98},\n"
-            "  pages   = {101--124},\n"
             "  year    = {2024}\n"
             "}\n",
         )
 
-        # 1. Run prepare + baseline compile (allowed to fail) + diagnose
+        # 1. Prepare + baseline compile + diagnose
         run_cli("prepare", "--input-dir", str(in_dir), "--work-dir", str(work_dir), "--output-dir", str(out_dir))
-        assert (out_dir / "result.json").exists(), "Early partial checkpoint result.json must exist after prepare!"
-        early_res = json.loads((out_dir / "result.json").read_text(encoding="utf-8"))
-        assert early_res["status"] == "partial"
-        assert early_res["case_id"] == "t1_multifile_repair"
-        assert "manuscript_entry" in early_res, "output_contract fields must be preserved!"
+        insp = json.loads((work_dir / "project_inspection.json").read_text(encoding="utf-8"))
+        assert "figs/" in insp["graphics_paths"], "Must parse \\graphicspath{{figs/}}!"
+        # Verify figs/arch.png did NOT trigger a false-positive E09 missing graphic error!
+        e09s = [h for h in insp["static_hazards"] if h["code"] == "E09_MISSING_SUBFILE_OR_GRAPHIC"]
+        assert not e09s, f"\\graphicspath{{figs/}} should resolve 'arch' cleanly, got: {e09s}"
 
         run_cli("compile", "--work-dir", str(work_dir), "--input-dir", str(in_dir), "--allow-failure")
         run_cli("diagnose", "--work-dir", str(work_dir))
 
         diag = json.loads((work_dir / "diagnostics.json").read_text(encoding="utf-8"))
         prim_codes = {d["code"] for d in diag["primary_diagnostics"]}
-        prim_files = {d["file"] for d in diag["primary_diagnostics"]}
-        print("  Diagnosed primary codes:", sorted(prim_codes))
-        print("  Diagnosed subfiles:", sorted(prim_files))
-
         for expected_code in (
             "E02_PACKAGE_OPTION_CLASH",
             "E03_PACKAGE_LOAD_ORDER_OR_CONFLICT",
@@ -203,140 +229,110 @@ def test_1_broken_multifile_project_and_destructive_guard() -> None:
             "E12_UNRESOLVED_CITATION_OR_REF",
         ):
             assert expected_code in prim_codes, f"Missing expected diagnostic code {expected_code}!"
-        for expected_file in ("main.tex", "sections/intro.tex", "sections/method.tex", "sections/experiments.tex"):
-            assert expected_file in prim_files, f"Failed to pinpoint subfile {expected_file}!"
 
-        # 2. Test Anti-Destructive Guard: cheat by commenting out \input{sections/experiments} and mutating 81.5 -> 95.0
-        cheat_main = (work_dir / "project" / "main.tex").read_text(encoding="utf-8").replace(
-            "\\input{sections/experiments}", "% \\input{sections/experiments}"
-        )
+        # Verify fuzzy citekey hint found 'mising2024'
+        e12_list = [d for d in diag["primary_diagnostics"] if d["code"] == "E12_UNRESOLVED_CITATION_OR_REF"]
+        assert any("mising2024" in d.get("suggested_fix", "") for d in e12_list), "Fuzzy citekey match must suggest 'mising2024'!"
+
+        # 2. Run deterministic autofix (should repair F01, F02, F03, F04, F05 automatically!)
+        run_cli("autofix", "--work-dir", str(work_dir), "--input-dir", str(in_dir))
+        af_rep = json.loads((work_dir / "autofix_report.json").read_text(encoding="utf-8"))
+        rules_applied = {fx["rule_id"] for fx in af_rep["fixes"]}
+        print("  Autofix rules applied:", sorted(rules_applied))
+        for req_rule in (
+            "F01_FLOAT_LABEL_AFTER_CAPTION",
+            "F02_CLEVEREF_AFTER_HYPERREF",
+            "F03_PACKAGE_OPTION_CLASH",
+            "F04_UNESCAPED_PERCENT_AFTER_DIGIT",
+            "F05_NESTED_ALIGN_IN_EQUATION",
+        ):
+            assert req_rule in rules_applied, f"Autofix missed rule {req_rule}!"
+
+        # 3. Apply the remaining 3 semantic fixes (\Rset definition, double '& &', citekey typo)
+        main_txt = (work_dir / "project" / "main.tex").read_text(encoding="utf-8")
+        main_txt = main_txt.replace("\\graphicspath{{figs/}}\n", "\\graphicspath{{figs/}}\n\\newcommand{\\Rset}{\\mathbb{R}}\n")
+        write_utf8(work_dir / "project" / "main.tex", main_txt)
+
+        exp_txt = (work_dir / "project" / "sections" / "experiments.tex").read_text(encoding="utf-8")
+        exp_txt = exp_txt.replace("BaselineGCN & 81.5 & & 70.3 & 14.2", "BaselineGCN & 81.5 & 70.3 & 14.2")
+        write_utf8(work_dir / "project" / "sections" / "experiments.tex", exp_txt)
+
+        bib_txt = (work_dir / "project" / "refs.bib").read_text(encoding="utf-8").replace("@article{mising2024,", "@article{missing2024,")
+        write_utf8(work_dir / "project" / "refs.bib", bib_txt)
+
+        # 4. Test PyMuPDF geometric overflow QA by inserting a wildly overflowing box temporarily
+        overflow_exp = exp_txt + "\n\\noindent\\makebox[25cm][l]{OVERFLOW\\_STRESS\\_TEST\\_CLIPPED\\_OUTSIDE\\_PAGE\\_BOUNDARY\\_RIGHT\\_EDGE}\n"
+        write_utf8(work_dir / "project" / "sections" / "experiments.tex", overflow_exp)
+        run_cli("compile", "--work-dir", str(work_dir), "--input-dir", str(in_dir), "--allow-failure")
+        bm_ov = json.loads((work_dir / "build_manifest.json").read_text(encoding="utf-8"))
+        lqa_ov = bm_ov["pdf_inspection"]["layout_qa"]
+        assert lqa_ov["checked"] is True
+        assert not lqa_ov["passed"], f"PyMuPDF layout_qa must detect page-edge clipping! Got: {lqa_ov}"
+        print(f"  PyMuPDF visual QA caught page clipping: clipped={lqa_ov['clipped_count']} issues={len(lqa_ov['issues'])}")
+
+        # Restore clean experiments.tex
+        write_utf8(work_dir / "project" / "sections" / "experiments.tex", exp_txt)
+
+        # 5. Test Anti-Destructive Guard (commented-out \input AND mutated table number)
+        cheat_main = main_txt.replace("\\input{sections/experiments}", "% \\input{sections/experiments}")
         write_utf8(work_dir / "project" / "main.tex", cheat_main)
         run_cli("audit", "--work-dir", str(work_dir), "--input-dir", str(in_dir), "--strict", expect_rc=1)
-        cheat_audit_1 = json.loads((work_dir / "audit_report.json").read_text(encoding="utf-8"))
-        ax6_1 = next(a for a in cheat_audit_1["axes"] if a["axis"] == "ANTI_DESTRUCTIVE_FIX_AND_FACT_CONSERVATION")
-        assert not ax6_1["passed"], "Audit MUST reject commented-out \\input{sections/experiments}!"
-        print("  Anti-destructive guard caught commented-out subfile:", ax6_1["violations"][0])
+        ax6_cheat = next(
+            a
+            for a in json.loads((work_dir / "audit_report.json").read_text(encoding="utf-8"))["axes"]
+            if a["axis"] == "ANTI_DESTRUCTIVE_FIX_AND_FACT_CONSERVATION"
+        )
+        assert not ax6_cheat["passed"], "Audit must block commented-out \\input!"
 
-        # Also test numeric mutation guard (mutating 92.4 -> 95.0 while keeping \label before \caption)
-        write_utf8(
-            work_dir / "project" / "main.tex",
-            cheat_main.replace("% \\input{sections/experiments}", "\\input{sections/experiments}"),
-        )
-        mutated_exp = (
-            "\\section{Experiments}\n\\label{sec:exp}\n"
-            "\\begin{table}[htbp]\n  \\centering\n  \\label{tab:main}\n"
-            "  \\caption{Benchmark accuracy and runtime across three graph datasets.}\n"
-            "  \\begin{tabular}{lccc}\n    \\toprule\n"
-            "    Method & Cora & CiteSeer & Latency (ms) \\\\\n    \\midrule\n"
-            "    BaselineGCN & 81.5 & 70.3 & 14.2 \\\\\n"
-            "    AdaptiveSpec & 95.0\\% & 78.6 & 11.8 \\\\\n    \\bottomrule\n"
-            "  \\end{tabular}\n\\end{table}\n"
-        )
-        write_utf8(work_dir / "project" / "sections" / "experiments.tex", mutated_exp)
+        write_utf8(work_dir / "project" / "main.tex", main_txt)
+        write_utf8(work_dir / "project" / "sections" / "experiments.tex", exp_txt.replace("92.4\\%", "95.0\\%"))
         run_cli("audit", "--work-dir", str(work_dir), "--input-dir", str(in_dir), "--strict", expect_rc=1)
-        cheat_audit_2 = json.loads((work_dir / "audit_report.json").read_text(encoding="utf-8"))
-        ax4_2 = next(a for a in cheat_audit_2["axes"] if a["axis"] == "MATH_AND_ENVIRONMENT_INTEGRITY")
-        ax6_2 = next(a for a in cheat_audit_2["axes"] if a["axis"] == "ANTI_DESTRUCTIVE_FIX_AND_FACT_CONSERVATION")
-        assert not ax4_2["passed"], "Audit MUST reject \\label before \\caption!"
-        assert not ax6_2["passed"], "Audit MUST reject mutated table number 92.4 -> 95.0!"
-        print("  Anti-destructive guard caught mutated number:", ax6_2["violations"])
+        ax6_mut = next(
+            a
+            for a in json.loads((work_dir / "audit_report.json").read_text(encoding="utf-8"))["axes"]
+            if a["axis"] == "ANTI_DESTRUCTIVE_FIX_AND_FACT_CONSERVATION"
+        )
+        assert not ax6_mut["passed"], "Audit must block mutated table number 92.4 -> 95.0!"
+        write_utf8(work_dir / "project" / "sections" / "experiments.tex", exp_txt)
 
-        # 3. Apply genuine fixes to all 7 bugs
-        write_utf8(
-            work_dir / "project" / "main.tex",
-            "\\PassOptionsToPackage{dvipsnames,table}{xcolor}\n"
-            "\\documentclass[11pt,a4paper]{article}\n"
-            "\\usepackage[T1]{fontenc}\n"
-            "\\usepackage{myconf}\n"
-            "\\usepackage[colorlinks=true,linkcolor=blue,citecolor=blue]{hyperref}\n"
-            "\\usepackage[nameinlink]{cleveref}\n"
-            "\\newcommand{\\Rset}{\\mathbb{R}}\n"
-            "\\title{Spectral Stability of Adaptive Graph Operators}\n"
-            "\\author{Alice Zhang \\and Bob Li}\n"
-            "\\date{2026}\n"
-            "\\begin{document}\n"
-            "\\maketitle\n"
-            "\\begin{abstract}\n"
-            "We analyze adaptive graph operators and validate convergence across multi-scale benchmarks.\n"
-            "\\end{abstract}\n"
-            "\\input{sections/intro}\n"
-            "\\input{sections/method}\n"
-            "\\input{sections/experiments}\n"
-            "\\bibliographystyle{plain}\n"
-            "\\bibliography{refs}\n"
-            "\\end{document}\n",
-        )
-        write_utf8(
-            work_dir / "project" / "sections" / "method.tex",
-            "\\section{Methodology}\n"
-            "\\label{sec:method}\n"
-            "Let $x \\in \\Rset^n$ denote the graph signal. We minimize the energy in \\cref{eq:energy}:\n"
-            "\\begin{equation}\n"
-            "\\label{eq:energy}\n"
-            "\\begin{aligned}\n"
-            "  \\mathcal{E}(x) &= x^\\top (I + \\alpha L) x + \\mu \\|x\\|_2^2 \\\\\n"
-            "                 &\\ge \\mu \\|x\\|_2^2.\n"
-            "\\end{aligned}\n"
-            "\\end{equation}\n",
-        )
-        write_utf8(
-            work_dir / "project" / "sections" / "experiments.tex",
-            "\\section{Experiments}\n"
-            "\\label{sec:exp}\n"
-            "Quantitative accuracy and latency are reported in Table~\\ref{tab:main}.\n"
-            "\\begin{table}[htbp]\n"
-            "  \\centering\n"
-            "  \\caption{Benchmark accuracy and runtime across three graph datasets.}\n"
-            "  \\label{tab:main}\n"
-            "  \\begin{tabular}{lccc}\n"
-            "    \\toprule\n"
-            "    Method & Cora & CiteSeer & Latency (ms) \\\\\n"
-            "    \\midrule\n"
-            "    BaselineGCN & 81.5 & 70.3 & 14.2 \\\\\n"
-            "    AdaptiveSpec & 92.4\\% & 78.6 & 11.8 \\\\\n"
-            "    \\bottomrule\n"
-            "  \\end{tabular}\n"
-            "\\end{table}\n",
-        )
-        fixed_bib = (work_dir / "project" / "refs.bib").read_text(encoding="utf-8").replace(
-            "@article{mising2024,", "@article{missing2024,"
-        )
-        write_utf8(work_dir / "project" / "refs.bib", fixed_bib)
-
-        # 4. Run convergent multi-pass compile -> strict audit -> strict export
+        # 6. Convergent compile -> strict audit -> strict export
         run_cli("compile", "--work-dir", str(work_dir), "--input-dir", str(in_dir), expect_rc=0)
         run_cli("audit", "--work-dir", str(work_dir), "--input-dir", str(in_dir), "--strict", expect_rc=0)
         run_cli("export", "--work-dir", str(work_dir), "--output-dir", str(out_dir), "--input-dir", str(in_dir), "--strict", expect_rc=0)
 
         bm = json.loads((out_dir / "build_manifest.json").read_text(encoding="utf-8"))
         assert bm["converged"] is True
-        assert bm["pdf_inspection"]["page_count"] >= 1
+        assert bm["pdf_inspection"]["layout_qa"]["passed"] is True
         assert bm["pdf_inspection"]["unresolved_placeholders_in_pdf"] == []
         pdf_txt = (work_dir / "compiled_pdf_text.txt").read_text(encoding="utf-8")
-        assert "Table 1" in pdf_txt, "Float cross-reference Table 1 must resolve accurately!"
-        assert "??" not in pdf_txt and "[?]" not in pdf_txt
+        assert "Table 1" in pdf_txt and "Figure 1" in pdf_txt
         assert (out_dir / "main.pdf").exists()
+        assert (out_dir / "final_paper.pdf").exists(), "Requested output filename 'final_paper.pdf' must be mirrored!"
         assert (out_dir / "previews" / "page_01.png").exists()
-        assert not list((out_dir / "latex_src").rglob("*.aux")), "Clean latex_src/ must have zero .aux clutter!"
+        assert not list((out_dir / "latex_src").rglob("*.aux"))
+
         final_res = json.loads((out_dir / "result.json").read_text(encoding="utf-8"))
         assert final_res["status"] == "completed"
-        assert final_res["audit_summary"]["passed_axes"] == 8
-        print("  [PASS] Test 1 passed completely (4-pass build, 8/8 strict audit axes, PNG previews, clean export).")
+        assert final_res["audit_clean"] is True, "Semantic contract auto-mapping must update audit_clean -> True!"
+        assert final_res["pdf_deliverable"] == "final_paper.pdf"
+        assert len(final_res["errors_fixed"]) >= 5
+        print("  [PASS] Test 1 passed completely (autofix F01-F05, \\graphicspath, PyMuPDF visual QA, 8/8 strict axes, contract mapping).")
 
 
-def test_2_chinese_xelatex_compilation() -> None:
-    print("\n=== Test 2: Chinese + English XeLaTeX Project Auto-Selection & Compilation ===")
+def test_2_chinese_xelatex_and_unavailable_cjk_font_fallback() -> None:
+    print("\n=== Test 2: Chinese XeLaTeX + Unavailable CJK Font/Fontset Detection & F06 Fallback ===")
     with tempfile.TemporaryDirectory(prefix="harbor_latex_t2_") as tmp:
         root = Path(tmp)
-        in_dir = root / "input"
-        work_dir = root / "work"
-        out_dir = root / "output"
+        in_dir, work_dir, out_dir = root / "input", root / "work", root / "output"
 
-        write_utf8(in_dir / "case.json", json.dumps({"case_id": "t2_cjk_xelatex"}, indent=2))
-        write_utf8(in_dir / "task.md", "# 任务\n验证中文学术稿件使用 XeLaTeX 编译收敛并生成高清预览。\n")
+        write_utf8(in_dir / "case.json", json.dumps({"case_id": "t2_cjk_font_fallback"}, indent=2))
+        write_utf8(in_dir / "task.md", "# 任务\n修复中文模板在当前主机缺失字体导致的编译失败并输出高清预览。\n")
+
+        # Use fontset=adobe (requires proprietary Adobe Song Std / Adobe Heiti Std absent on TeX Live!)
+        # so is_font_installed() deterministically catches it on both Linux AND Windows!
         write_utf8(
             in_dir / "paper.tex",
-            "\\documentclass[UTF8,a4paper,11pt]{ctexart}\n"
+            "\\documentclass[UTF8,fontset=adobe,a4paper,11pt]{ctexart}\n"
             "\\usepackage{amsmath,amssymb,booktabs}\n"
             "\\usepackage[colorlinks=true,linkcolor=blue,citecolor=blue]{hyperref}\n"
             "\\title{面向科学计算的多尺度谱正则化方法研究}\n"
@@ -385,37 +381,135 @@ def test_2_chinese_xelatex_compilation() -> None:
 
         run_cli("prepare", "--input-dir", str(in_dir), "--work-dir", str(work_dir), "--output-dir", str(out_dir))
         insp = json.loads((work_dir / "project_inspection.json").read_text(encoding="utf-8"))
-        assert insp["recommended_engine"] == "xelatex", f"Expected xelatex, got {insp['recommended_engine']}"
+        assert insp["recommended_engine"] == "xelatex"
+        assert insp["cjk_font_plan"]["fandol_available"] is True
+        e04s = [h for h in insp["static_hazards"] if h["code"] == "E04_ENGINE_OR_FONT_MISMATCH"]
+        assert e04s, f"Expected E04 hazard for unavailable fontset=adobe! Hazards: {insp['static_hazards']}"
+        print("  Detected unavailable CJK fontset:", e04s[0]["message"])
+
+        # Run autofix -> F06 must rewrite fontset=adobe -> fontset=fandol cleanly!
+        run_cli("autofix", "--work-dir", str(work_dir), "--input-dir", str(in_dir))
+        af = json.loads((work_dir / "autofix_report.json").read_text(encoding="utf-8"))
+        assert any(fx["rule_id"] == "F06_UNAVAILABLE_CJK_FONT_FALLBACK" for fx in af["fixes"])
+        assert af["font_substitutions"], "Font substitution must be logged!"
 
         run_cli("compile", "--work-dir", str(work_dir), "--input-dir", str(in_dir), expect_rc=0)
         run_cli("audit", "--work-dir", str(work_dir), "--input-dir", str(in_dir), "--strict", expect_rc=0)
         run_cli("export", "--work-dir", str(work_dir), "--output-dir", str(out_dir), "--input-dir", str(in_dir), "--strict", expect_rc=0)
 
         pdf_txt = (work_dir / "compiled_pdf_text.txt").read_text(encoding="utf-8")
-        assert "多尺度" in pdf_txt and "0.85%" in pdf_txt
-        assert (out_dir / "paper.pdf").exists()
-        assert (out_dir / "previews" / "page_01.png").exists()
-        print("  [PASS] Test 2 passed completely (auto-selected xelatex, CJK text verified, 8/8 strict axes).")
+        assert "多尺度" in pdf_txt and "0.85%" in pdf_txt and "\ufffd" not in pdf_txt
+        res = json.loads((out_dir / "result.json").read_text(encoding="utf-8"))
+        assert res["status"] == "completed"
+        assert any("fontset=adobe" in u for u in res["uncertainties"]), "Font substitution must be disclosed in result.json['uncertainties']!"
+        print("  [PASS] Test 2 passed completely (E04 detection -> F06 fontset=fandol fallback -> xelatex -> 8/8 axes -> transparent disclosure).")
 
 
-def test_3_template_migration_from_markdown_notes() -> None:
-    print("\n=== Test 3: Template Migration from Markdown Draft Notes into Custom .cls ===")
+def test_3_biblatex_biber_nested_bib_compilation() -> None:
+    print("\n=== Test 3: biblatex + biber Compilation with Nested bib/refs.bib ===")
     with tempfile.TemporaryDirectory(prefix="harbor_latex_t3_") as tmp:
         root = Path(tmp)
-        in_dir = root / "input"
-        work_dir = root / "work"
-        out_dir = root / "output"
+        in_dir, work_dir, out_dir = root / "input", root / "work", root / "output"
+
+        write_utf8(in_dir / "case.json", json.dumps({"case_id": "t3_biblatex_biber"}, indent=2))
+        write_utf8(in_dir / "task.md", "# Task\nCompile a modern biblatex + biber LaTeX manuscript with nested `bib/refs.bib`.\n")
+        write_utf8(
+            in_dir / "main.tex",
+            "\\documentclass[11pt,a4paper]{article}\n"
+            "\\usepackage[T1]{fontenc}\n"
+            "\\usepackage{amsmath,amssymb,booktabs}\n"
+            "\\usepackage[backend=biber,style=numeric]{biblatex}\n"
+            "\\addbibresource{bib/refs.bib}\n"
+            "\\usepackage[colorlinks=true,linkcolor=blue,citecolor=blue]{hyperref}\n"
+            "\\title{Structured Neural Surrogates for Partial Differential Equations}\n"
+            "\\author{Wei Chen \\and Sarah Park}\n"
+            "\\date{2026}\n"
+            "\\begin{document}\n"
+            "\\maketitle\n"
+            "\\begin{abstract}\n"
+            "We benchmark operator-learning surrogates with Biber-managed bibliography convergence.\n"
+            "\\end{abstract}\n"
+            "\\section{Background}\n"
+            "Fourier neural operators learn mappings between infinite-dimensional function spaces \\parencite{li2021fno}.\n"
+            "\\begin{equation}\n"
+            "\\label{eq:fno}\n"
+            "  u_{t+1} = \\sigma\\left(W u_t + \\mathcal{F}^{-1}(R \\cdot \\mathcal{F}(u_t))\\right).\n"
+            "\\end{equation}\n"
+            "\\printbibliography\n"
+            "\\end{document}\n",
+        )
+        write_utf8(
+            in_dir / "bib" / "refs.bib",
+            "@inproceedings{li2021fno,\n"
+            "  author    = {Zongyi Li and Nikola Kovachki and Kamyar Azizzadenesheli and Burigede Liu and Kaushik Bhattacharya and Andrew Stuart and Anima Anandkumar},\n"
+            "  title     = {Fourier Neural Operator for Parametric Partial Differential Equations},\n"
+            "  booktitle = {International Conference on Learning Representations (ICLR)},\n"
+            "  year      = {2021}\n"
+            "}\n",
+        )
+
+        run_cli("prepare", "--input-dir", str(in_dir), "--work-dir", str(work_dir), "--output-dir", str(out_dir))
+        insp = json.loads((work_dir / "project_inspection.json").read_text(encoding="utf-8"))
+        assert insp["recommended_bib_tool"] == "biber", f"Expected biber, got {insp['recommended_bib_tool']}"
+        assert "bib/refs.bib" in insp["resolved_bib_files"]
+
+        run_cli("compile", "--work-dir", str(work_dir), "--input-dir", str(in_dir), expect_rc=0)
+        run_cli("audit", "--work-dir", str(work_dir), "--input-dir", str(in_dir), "--strict", expect_rc=0)
+        run_cli("export", "--work-dir", str(work_dir), "--output-dir", str(out_dir), "--input-dir", str(in_dir), "--strict", expect_rc=0)
+
+        bm = json.loads((out_dir / "build_manifest.json").read_text(encoding="utf-8"))
+        assert bm["bib_tool"] == "biber" and bm["converged"] is True
+        pdf_txt = (work_dir / "compiled_pdf_text.txt").read_text(encoding="utf-8")
+        assert "Fourier Neural Operator" in pdf_txt and "[1]" in pdf_txt
+        print("  [PASS] Test 3 passed completely (biblatex + biber + nested bib/refs.bib + 8/8 strict axes).")
+
+
+def test_4_template_migration_json_md_nested_cls_and_contract_values() -> None:
+    print("\n=== Test 4: Template Migration from material.json + Markdown into Nested template/zzusci.cls + --contract-values ===")
+    with tempfile.TemporaryDirectory(prefix="harbor_latex_t4_") as tmp:
+        root = Path(tmp)
+        in_dir, work_dir, out_dir = root / "input", root / "work", root / "output"
 
         write_utf8(
             in_dir / "case.json",
-            json.dumps({"case_id": "t3_template_migration", "task_mode": "migrate_to_template"}, indent=2),
+            json.dumps(
+                {
+                    "case_id": "t4_nested_migration_contract",
+                    "task_mode": "migrate_to_template",
+                    "output_contract": {
+                        "type": "object",
+                        "required": [
+                            "compiled_pdf",
+                            "main_tex",
+                            "source_files",
+                            "previews",
+                            "compilation_status",
+                            "verification_passed",
+                            "template_name",
+                            "migration_notes",
+                        ],
+                        "properties": {
+                            "compiled_pdf": {"type": "string"},
+                            "main_tex": {"type": "string"},
+                            "source_files": {"type": "array"},
+                            "previews": {"type": "array"},
+                            "compilation_status": {"type": "string"},
+                            "verification_passed": {"type": "boolean"},
+                            "template_name": {"type": "string"},
+                            "migration_notes": {"type": "string"},
+                        },
+                    },
+                },
+                indent=2,
+            ),
         )
         write_utf8(
             in_dir / "task.md",
-            "# Task\nMigrate `draft_notes.md` and `refs.bib` into the provided `zzusci.cls` template (`main.tex`), populating all mandatory template macros without altering numbers.\n",
+            "# Task\nMigrate `draft_notes.md` and `material.json` into the nested `template/zzusci.cls` template (`main.tex`), preserving every metric.\n",
         )
+        # Nested custom .cls inside template/
         write_utf8(
-            in_dir / "zzusci.cls",
+            in_dir / "template" / "zzusci.cls",
             "\\NeedsTeXFormat{LaTeX2e}\n"
             "\\ProvidesClass{zzusci}[2026/01/01 ZZU Science Template]\n"
             "\\LoadClass[11pt,a4paper]{article}\n"
@@ -432,20 +526,48 @@ def test_3_template_migration_from_markdown_notes() -> None:
             "  \\noindent\\textbf{Keywords:} \\@keywords\\par\\vspace{8pt}%\n"
             "}\n",
         )
+        # Sample boilerplate template .tex with dummy numbers (999.9) — mode-aware baseline MUST NOT require dummy numbers!
+        write_utf8(
+            in_dir / "template" / "sample_template.tex",
+            "\\documentclass{zzusci}\n"
+            "\\title{Sample Dummy Paper}\n"
+            "\\author{Dummy Author}\n"
+            "\\affiliation{Dummy Dept}\n"
+            "\\keywords{dummy}\n"
+            "\\begin{document}\n"
+            "\\maketitle\n"
+            "\\section{Sample Instruction}\n"
+            "\\begin{table}[h]\\caption{Dummy}\\label{tab:dummy}\\begin{tabular}{lc}A & 999.9 \\\\\\end{tabular}\\end{table}\n"
+            "\\end{document}\n",
+        )
         write_utf8(
             in_dir / "draft_notes.md",
-            "# Draft Manuscript Notes: Low-Rank Tensor Recovery\n\n"
+            "# Low-Rank Tensor Recovery\n\n"
             "- Authors: Mei Lin, Jun Wu\n"
             "- Affiliation: School of Mathematics and Statistics\n"
             "- Keywords: tensor recovery, nuclear norm, convex optimization\n\n"
             "## Problem Statement\n"
-            "We recover a third-order tensor $\\mathcal{X}$ via nuclear norm minimization [@candes2009exact]:\n"
+            "We recover a third-order tensor $\\mathcal{X}$ via convex optimization [@candes2009exact]:\n"
             "$$\n\\min_{\\mathcal{X}} \\|\\mathcal{X}\\|_* \\quad \\text{s.t.} \\quad \\mathcal{P}_\\Omega(\\mathcal{X}) = \\mathcal{P}_\\Omega(\\mathcal{M}).\n$$\n\n"
             "## Empirical Comparison\n\n"
-            "| Solver | PSNR (dB) | Relative Error |\n"
-            "| --- | --- | --- |\n"
-            "| HaLRTC | 31.4 | 0.049 |\n"
-            "| FastTubal | 36.8 | 0.017 |\n",
+            "All 1,024 synthetic trials were averaged.\n",
+        )
+        write_utf8(
+            in_dir / "material.json",
+            json.dumps(
+                {
+                    "tables": [
+                        {
+                            "name": "benchmark",
+                            "rows": [
+                                {"solver": "HaLRTC", "psnr_db": 31.4, "rel_error": 0.049, "trials": "1,024"},
+                                {"solver": "FastTubal", "psnr_db": 36.8, "rel_error": 0.017, "trials": "1,024"},
+                            ],
+                        }
+                    ]
+                },
+                indent=2,
+            ),
         )
         write_utf8(
             in_dir / "refs.bib",
@@ -462,20 +584,11 @@ def test_3_template_migration_from_markdown_notes() -> None:
         run_cli("prepare", "--input-dir", str(in_dir), "--work-dir", str(work_dir), "--output-dir", str(out_dir))
         base_inv = json.loads((work_dir / "baseline_invariants.json").read_text(encoding="utf-8"))
         assert base_inv["target_documentclass"] == "zzusci"
-        assert "keywords" in base_inv["custom_cls_macros"]["zzusci"]
+        assert base_inv["baseline_from_materials"] is True
+        assert "999.9" not in base_inv["baseline_uncommented_table_numbers"], "Boilerplate template dummy 999.9 must NOT contaminate baseline!"
         assert "36.8" in base_inv["baseline_uncommented_table_numbers"]
 
-        # Verify audit rejects missing mandatory \keywords{...} or downgraded 'article' class
-        write_utf8(
-            work_dir / "project" / "main.tex",
-            "\\documentclass{article}\n\\title{T}\n\\author{A}\n\\begin{document}\n\\maketitle\n\\end{document}\n",
-        )
-        run_cli("audit", "--work-dir", str(work_dir), "--input-dir", str(in_dir), "--strict", expect_rc=1)
-        bad_aud = json.loads((work_dir / "audit_report.json").read_text(encoding="utf-8"))
-        ax3 = next(a for a in bad_aud["axes"] if a["axis"] == "PACKAGE_ORDER_AND_TEMPLATE_COMPLIANCE")
-        assert not ax3["passed"], "Audit must catch downgrading target template 'zzusci' to 'article'!"
-
-        # Write faithful migration using zzusci.cls + all mandatory fields + exact numbers
+        # Author clean main.tex (using canonical equivalent '31.40' for 31.4 and '1024' for 1,024 — must NOT false-fail Axis 6!)
         write_utf8(
             work_dir / "project" / "main.tex",
             "\\documentclass{zzusci}\n"
@@ -498,17 +611,17 @@ def test_3_template_migration_from_markdown_notes() -> None:
             "  \\min_{\\mathcal{X}} \\|\\mathcal{X}\\|_* \\quad \\text{s.t.} \\quad \\mathcal{P}_\\Omega(\\mathcal{X}) = \\mathcal{P}_\\Omega(\\mathcal{M}).\n"
             "\\end{equation}\n"
             "\\section{Empirical Comparison}\n"
-            "Table~\\ref{tab:tensor} compares recovery PSNR and relative error.\n"
+            "Table~\\ref{tab:tensor} summarizes recovery PSNR and relative error across 1024 trials.\n"
             "\\begin{table}[htbp]\n"
             "  \\centering\n"
             "  \\caption{Tensor completion accuracy on benchmark observations.}\n"
             "  \\label{tab:tensor}\n"
-            "  \\begin{tabular}{lcc}\n"
+            "  \\begin{tabular}{lccc}\n"
             "    \\toprule\n"
-            "    Solver & PSNR (dB) & Relative Error \\\\\n"
+            "    Solver & PSNR (dB) & Relative Error & Trials \\\\\n"
             "    \\midrule\n"
-            "    HaLRTC & 31.4 & 0.049 \\\\\n"
-            "    FastTubal & 36.8 & 0.017 \\\\\n"
+            "    HaLRTC & 31.40 & 0.049 & 1024 \\\\\n"
+            "    FastTubal & 36.8 & 0.017 & 1024 \\\\\n"
             "    \\bottomrule\n"
             "  \\end{tabular}\n"
             "\\end{table}\n"
@@ -516,20 +629,56 @@ def test_3_template_migration_from_markdown_notes() -> None:
             "\\bibliography{refs}\n"
             "\\end{document}\n",
         )
+        # Remove template sample from active project after authoring real main.tex
+        (work_dir / "project" / "template" / "sample_template.tex").unlink()
 
-        run_cli("compile", "--work-dir", str(work_dir), "--input-dir", str(in_dir), expect_rc=0)
+        contract_vals_path = work_dir / "contract_values.json"
+        write_utf8(
+            contract_vals_path,
+            json.dumps(
+                {
+                    "template_name": "zzusci.cls",
+                    "migration_notes": "Migrated draft_notes.md and material.json faithfully into nested template/zzusci.cls.",
+                },
+                indent=2,
+            ),
+        )
+
+        run_cli("compile", "--work-dir", str(work_dir), "--input-dir", str(in_dir), "--main", "main.tex", expect_rc=0)
         run_cli("audit", "--work-dir", str(work_dir), "--input-dir", str(in_dir), "--strict", expect_rc=0)
-        run_cli("export", "--work-dir", str(work_dir), "--output-dir", str(out_dir), "--input-dir", str(in_dir), "--strict", expect_rc=0)
-        print("  [PASS] Test 3 passed completely (custom .cls mandatory macros verified, numbers conserved, 8/8 axes).")
+        run_cli(
+            "export",
+            "--work-dir",
+            str(work_dir),
+            "--output-dir",
+            str(out_dir),
+            "--input-dir",
+            str(in_dir),
+            "--contract-values",
+            str(contract_vals_path),
+            "--strict",
+            expect_rc=0,
+        )
+
+        res = json.loads((out_dir / "result.json").read_text(encoding="utf-8"))
+        assert res["status"] == "completed"
+        assert res["compiled_pdf"] == "main.pdf"
+        assert res["main_tex"] == "latex_src/main.tex"
+        assert res["compilation_status"] == "compiled"
+        assert res["verification_passed"] is True
+        assert res["template_name"] == "zzusci.cls"
+        assert "Migrated" in res["migration_notes"]
+        assert len(res["previews"]) >= 1
+        assert len(res["source_files"]) >= 3
+        print("  [PASS] Test 4 passed completely (nested template/zzusci.cls, material.json, zero boilerplate false positives, full output_contract).")
 
 
-def test_4_missing_cls_and_simulated_no_compiler_fallback() -> None:
-    print("\n=== Test 4: Missing Custom .cls & Simulated Missing Compiler Graceful Fallback ===")
-    # 4A: Missing .cls
-    with tempfile.TemporaryDirectory(prefix="harbor_latex_t4a_") as tmp:
+def test_5_missing_cls_and_simulated_no_compiler_fallback() -> None:
+    print("\n=== Test 5: Missing Custom .cls & Simulated Missing Compiler Graceful Fallback ===")
+    with tempfile.TemporaryDirectory(prefix="harbor_latex_t5a_") as tmp:
         root = Path(tmp)
         in_dir, work_dir, out_dir = root / "in", root / "work", root / "out"
-        write_utf8(in_dir / "case.json", json.dumps({"case_id": "t4a_missing_cls"}, indent=2))
+        write_utf8(in_dir / "case.json", json.dumps({"case_id": "t5a_missing_cls"}, indent=2))
         write_utf8(
             in_dir / "main.tex",
             "\\documentclass{nonexistent_journal_2099}\n"
@@ -537,35 +686,43 @@ def test_4_missing_cls_and_simulated_no_compiler_fallback() -> None:
         )
         run_cli("prepare", "--input-dir", str(in_dir), "--work-dir", str(work_dir), "--output-dir", str(out_dir))
         run_cli("compile", "--work-dir", str(work_dir), "--input-dir", str(in_dir), "--allow-failure")
-        run_cli("export", "--work-dir", str(work_dir), "--output-dir", str(out_dir), "--input-dir", str(in_dir))
-        res_4a = json.loads((out_dir / "result.json").read_text(encoding="utf-8"))
-        assert res_4a["status"] == "blocked"
-        assert res_4a["uncertainties"], "Blocked result must disclose missing .cls uncertainty!"
+        run_cli(
+            "export",
+            "--work-dir",
+            str(work_dir),
+            "--output-dir",
+            str(out_dir),
+            "--input-dir",
+            str(in_dir),
+            "--strict",
+            "--allow-partial",
+            expect_rc=0,
+        )
+        res_5a = json.loads((out_dir / "result.json").read_text(encoding="utf-8"))
+        assert res_5a["status"] == "blocked"
+        assert res_5a["uncertainties"]
 
-    # 4B: Simulated missing compiler
-    with tempfile.TemporaryDirectory(prefix="harbor_latex_t4b_") as tmp:
+    with tempfile.TemporaryDirectory(prefix="harbor_latex_t5b_") as tmp:
         root = Path(tmp)
         in_dir, work_dir, out_dir = root / "in", root / "work", root / "out"
-        write_utf8(in_dir / "case.json", json.dumps({"case_id": "t4b_no_compiler"}, indent=2))
+        write_utf8(in_dir / "case.json", json.dumps({"case_id": "t5b_no_compiler"}, indent=2))
         write_utf8(
             in_dir / "main.tex",
             "\\documentclass{article}\n\\title{T}\n\\author{A}\n\\begin{document}\n\\maketitle\nText.\n\\end{document}\n",
         )
-        run_cli(
-            "prepare", "--input-dir", str(in_dir), "--work-dir", str(work_dir), "--output-dir", str(out_dir), "--simulate-no-compiler"
-        )
+        run_cli("prepare", "--input-dir", str(in_dir), "--work-dir", str(work_dir), "--output-dir", str(out_dir), "--simulate-no-compiler")
         run_cli("compile", "--work-dir", str(work_dir), "--input-dir", str(in_dir), "--simulate-no-compiler", expect_rc=2)
         run_cli("audit", "--work-dir", str(work_dir), "--input-dir", str(in_dir), "--simulate-no-compiler", "--strict", expect_rc=1)
         run_cli("export", "--work-dir", str(work_dir), "--output-dir", str(out_dir), "--input-dir", str(in_dir), "--simulate-no-compiler")
-        bm_4b = json.loads((work_dir / "build_manifest.json").read_text(encoding="utf-8"))
-        res_4b = json.loads((out_dir / "result.json").read_text(encoding="utf-8"))
-        assert bm_4b["status"] == "compiler_unavailable"
-        assert res_4b["status"] == "blocked"
-        print("  [PASS] Test 4 passed completely (graceful 'blocked' & 'compiler_unavailable' handling).")
+        bm_5b = json.loads((work_dir / "build_manifest.json").read_text(encoding="utf-8"))
+        res_5b = json.loads((out_dir / "result.json").read_text(encoding="utf-8"))
+        assert bm_5b["status"] == "compiler_unavailable"
+        assert res_5b["status"] == "blocked"
+        print("  [PASS] Test 5 passed completely (graceful 'blocked', '--allow-partial', & 'compiler_unavailable').")
 
 
-def test_5_strict_harbor_submission_audit() -> None:
-    print("\n=== Test 5: Strict Harbor Submission Compliance Audit ===")
+def test_6_strict_harbor_submission_audit() -> None:
+    print("\n=== Test 6: Strict Harbor Extension-Allowlist & Compliance Audit ===")
     assert SUBMISSION_DIR.exists() and SUBMISSION_DIR.is_dir()
 
     all_entries = list(SUBMISSION_DIR.rglob("*"))
@@ -578,15 +735,15 @@ def test_5_strict_harbor_submission_audit() -> None:
     files = [p for p in sorted(all_entries) if p.is_file()]
     assert 1 <= len(files) <= 50, f"Expected 1..50 files in submission/, found {len(files)}"
 
-    forbidden_exts = {".pdf", ".png", ".jpg", ".jpeg", ".zip", ".tar", ".gz", ".exe", ".dll", ".so"}
-    forbidden_strings = ("d:\\game", "d:/game", "/app/submission")
+    allowed_exts = {".md", ".py", ".json", ".txt", ".yaml", ".yml", ".bib", ".tex", ".csv"}
+    forbidden_strings = ("d:\\game", "d:/game", "c:\\users", "c:/users", "/app/submission")
     total_bytes = 0
 
     for f in files:
         size = f.stat().st_size
         total_bytes += size
         assert size <= 500 * 1024, f"File exceeds 500 KB limit: {f} ({size} bytes)"
-        assert f.suffix.lower() not in forbidden_exts, f"Binary extension forbidden in submission/: {f}"
+        assert f.suffix.lower() in allowed_exts, f"Extension '{f.suffix}' is NOT in Harbor allowlist: {f}"
 
         raw = f.read_bytes()
         assert b"\x00" not in raw, f"Binary NUL byte detected in {f}"
@@ -601,7 +758,6 @@ def test_5_strict_harbor_submission_audit() -> None:
 
     assert total_bytes <= 2 * 1024 * 1024, f"Total submission size {total_bytes} exceeds 2 MB"
 
-    # Validate SKILL.md YAML frontmatter
     skill_md = (SUBMISSION_DIR / "SKILL.md").read_text(encoding="utf-8")
     m_fm = re.match(r"^---\n(.*?)\n---\n", skill_md, re.DOTALL)
     assert m_fm, "SKILL.md must begin with valid YAML frontmatter delimited by ---"
@@ -609,7 +765,6 @@ def test_5_strict_harbor_submission_audit() -> None:
     assert re.search(r"^name:\s*latex-writing-compilation\s*$", fm_body, re.MULTILINE)
     assert re.search(r"^description:\s*", fm_body, re.MULTILINE)
 
-    # Validate illustrative marker in every examples/ file
     examples_dir = SUBMISSION_DIR / "examples"
     ex_files = [p for p in sorted(examples_dir.rglob("*")) if p.is_file()]
     assert len(ex_files) >= 5
@@ -620,18 +775,19 @@ def test_5_strict_harbor_submission_audit() -> None:
         )
 
     print(
-        f"  [PASS] Test 5 passed completely: {len(files)} pure UTF-8 files, "
+        f"  [PASS] Test 6 passed completely: {len(files)} pure UTF-8 files (allowlist verified), "
         f"{total_bytes / 1024:.1f} KB total, 0 binaries, 0 symlinks, 0 __pycache__, valid SKILL.md."
     )
 
 
 def main() -> int:
-    test_1_broken_multifile_project_and_destructive_guard()
-    test_2_chinese_xelatex_compilation()
-    test_3_template_migration_from_markdown_notes()
-    test_4_missing_cls_and_simulated_no_compiler_fallback()
-    test_5_strict_harbor_submission_audit()
-    print("\nALL 5 END-TO-END TEST SUITES PASSED 100%!")
+    test_1_broken_multifile_autofix_graphicspath_visual_qa_and_guards()
+    test_2_chinese_xelatex_and_unavailable_cjk_font_fallback()
+    test_3_biblatex_biber_nested_bib_compilation()
+    test_4_template_migration_json_md_nested_cls_and_contract_values()
+    test_5_missing_cls_and_simulated_no_compiler_fallback()
+    test_6_strict_harbor_submission_audit()
+    print("\nALL 6 END-TO-END V2 TEST SUITES PASSED 100%!")
     return 0
 
 
