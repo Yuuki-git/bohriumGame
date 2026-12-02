@@ -812,10 +812,12 @@ def test_harbor_submission_compliance() -> None:
     # 2. <= 50 files
     assert len(files) <= 50, f"Too many files in submission/: {len(files)} > 50"
 
-    # 3. UTF-8 text only, <= 500KB/file, <= 2MB total, no hardcoded local paths
+    # 3. Allowlisted extensions ONLY, UTF-8 text only, <= 500KB/file, <= 2MB total, no hardcoded local paths
+    allowed_exts = {".md", ".py", ".json", ".txt", ".yaml", ".yml", ".bib", ".tex", ".csv"}
     total_bytes = 0
     forbidden_path_re = re.compile(r"d:\\GAME|d:/GAME|/app/submission", re.I)
     for f in files:
+        assert f.suffix.lower() in allowed_exts, f"Disallowed file extension in submission/: {f} ({f.suffix})"
         raw = f.read_bytes()
         sz = len(raw)
         total_bytes += sz
@@ -828,14 +830,23 @@ def test_harbor_submission_compliance() -> None:
 
     assert total_bytes <= 2 * 1024 * 1024, f"Total submission size exceeds 2MB: {total_bytes} bytes"
 
-    # 4. Valid SKILL.md frontmatter
-    skill_md = (SUBMISSION_DIR / "SKILL.md").read_text(encoding="utf-8")
+    # 4. Valid SKILL.md frontmatter + V3 lean size/line/strict constraints
+    skill_path = SUBMISSION_DIR / "SKILL.md"
+    skill_bytes = skill_path.read_bytes()
+    skill_md = skill_bytes.decode("utf-8")
+    skill_lines = skill_md.splitlines()
+    assert len(skill_lines) <= 125, f"SKILL.md exceeds 125 lines: {len(skill_lines)}"
+    assert len(skill_bytes) <= 10 * 1024, f"SKILL.md exceeds 10 KB: {len(skill_bytes)} bytes"
+    assert "--strict" not in skill_md, "SKILL.md must have ZERO '--strict' occurrences in V3!"
     fm_match = re.match(r"^---\r?\n([\s\S]*?)\r?\n---", skill_md)
     assert fm_match, "SKILL.md missing YAML frontmatter!"
     fm = fm_match.group(1)
     assert re.search(r"^name:\s*academic-language-polishing\s*$", fm, re.M), "SKILL.md frontmatter name mismatch!"
-    assert re.search(r"^description:\s*.{40,}", fm, re.M), "SKILL.md frontmatter description missing or too short!"
-    assert "DO NOT TRIGGER" in fm or "do not" in fm.lower(), "SKILL.md description should state non-trigger boundary!"
+    desc_m = re.search(r"^description:\s*(.+)$", fm, re.M)
+    assert desc_m and len(desc_m.group(1).strip().strip('"\'')) >= 80, (
+        "SKILL.md frontmatter description missing or < 80 chars!"
+    )
+    assert "DO NOT TRIGGER" in fm, "SKILL.md description must explicitly include 'DO NOT TRIGGER' boundary!"
 
     # 5. All example files clearly marked as illustrative only
     examples_dir = SUBMISSION_DIR / "examples"
@@ -847,8 +858,9 @@ def test_harbor_submission_compliance() -> None:
         assert "ILLUSTRATIVE EXAMPLE ONLY" in txt, f"Example file missing illustrative disclaimer: {ef.name}"
 
     print(
-        f"  [OK] Harbor compliance PASSED: {len(files)}/50 UTF-8 text files, "
-        f"{total_bytes / 1024:.1f} KB / 2048 KB total, 0 symlinks, 0 __pycache__, 0 hardcoded paths!"
+        f"  [OK] Harbor compliance PASSED: {len(files)}/50 UTF-8 text files (allowlisted exts only), "
+        f"{total_bytes / 1024:.1f} KB / 2048 KB total, SKILL.md={len(skill_lines)} lines / {len(skill_bytes)} bytes / 0 --strict, "
+        f"0 symlinks, 0 __pycache__, 0 hardcoded paths!"
     )
 
 
@@ -1032,6 +1044,738 @@ def test_stress_matrix() -> None:
     print("  [OK] Stress matrix (negative signs, author-year, weakening/stripping, over-rewrite, multi-batch partial, GBK, CJK-EN-JA, PDF) passed 100%!")
 
 
+# ---------------------------------------------------------------------------
+# TEST 8: V3 Sparse apply-edits Workflow + 4-Pillar Audit Summary
+# ---------------------------------------------------------------------------
+def test_v3_sparse_apply_edits_and_4pillar_audit() -> None:
+    print("[Test 8] Running V3 sparse apply-edits workflow & 4-pillar audit report test...")
+    with tempfile.TemporaryDirectory(prefix="polish_t8_") as tmp:
+        root = Path(tmp)
+        in_dir, work_dir, out_dir = root / "in", root / "work", root / "out"
+        in_dir.mkdir()
+
+        write_json(in_dir / "case.json", {"case_id": "CASE-V3-SPARSE-008", "target_genre": "journal_paper"})
+        (in_dir / "task.md").write_text("Minimally polish this manuscript, editing only defective sentences.\n", encoding="utf-8")
+        (in_dir / "draft.md").write_text(
+            "## Introduction\n\n"
+            "Catalytic water splitting offers a clean pathway for hydrogen production [1]. "
+            "The experimental data shows stable performance over 100 h at 25 °C. "
+            "Previous reports established clear kinetic benchmarks [2].\n\n"
+            "## Results\n\n"
+            "Sample A retained 96.4% of its initial current density after 500 cycles. "
+            "There is two main mechanisms that contributes to lower overpotential. "
+            "Control experiments verified reproducibility across three independent batches.\n",
+            encoding="utf-8",
+        )
+
+        run_cli([
+            "prepare",
+            "--input-dir", str(in_dir),
+            "--work-dir", str(work_dir),
+            "--output-dir", str(out_dir),
+            "--max-sents-per-batch", "3",
+        ])
+        units = read_json(work_dir / "manuscript_units.json")
+        sents = units["sentences"]
+        total_n = len(sents)
+        assert total_n >= 6, f"Expected >= 6 sentences, got {total_n}"
+        assert len(units["batch_plan"]) >= 2, "Expected >= 2 batches to exercise multi-batch sparse apply-edits"
+
+        target_1 = next(s for s in sents if "data shows" in s["original"])
+        target_2 = next(s for s in sents if "There is two main mechanisms" in s["original"])
+
+        # Supply ONLY 2 modified sent_ids in sparse patch JSON!
+        sparse_patch = {
+            "edits": [
+                {
+                    "sent_id": target_1["sent_id"],
+                    "polished": "The experimental data show stable performance over 100 h at 25 °C.",
+                    "edit_types": ["grammar_agreement"],
+                    "rationale": "Corrected plural subject-verb agreement ('data shows' -> 'data show') while preserving 100 h and 25 °C.",
+                    "needs_author_confirmation": False,
+                },
+                {
+                    "sent_id": target_2["sent_id"],
+                    "polished": "Two main mechanisms contribute to lower overpotential.",
+                    "edit_types": ["grammar_agreement", "conciseness_redundancy"],
+                    "rationale": "Fixed subject-verb agreement ('There is two ... that contributes' -> 'Two ... contribute') and tightened dummy-there construction.",
+                    "needs_author_confirmation": False,
+                },
+            ]
+        }
+        patch_path = work_dir / "sparse_patch.json"
+        write_json(patch_path, sparse_patch)
+
+        ap_proc = run_cli(["apply-edits", "--work-dir", str(work_dir), "--edits-file", str(patch_path)])
+        assert f"patched=2 untouched_no_change={total_n - 2}" in ap_proc.stdout, f"Unexpected apply-edits stdout: {ap_proc.stdout}"
+
+        # Run non-strict V3 audit & verify 0 CRITICAL / 0 ERROR and 4-pillar summary
+        run_cli(["audit", "--work-dir", str(work_dir)], expect_code=0)
+        aud = read_json(work_dir / "audit_report.json")
+        assert aud["passed"] is True
+        assert aud["summary"]["critical_count"] == 0 and aud["summary"]["error_count"] == 0
+        assert aud["summary"]["covered_sentences"] == total_n
+        assert aud["summary"]["modified_sentences"] == 2
+        assert aud["summary"]["unchanged_sentences"] == total_n - 2
+        for pillar in ("改得对", "说得像", "没改坏", "讲得清"):
+            assert pillar in aud["pillar_summary"], f"Missing pillar '{pillar}' in audit_report.json"
+            assert aud["pillar_summary"][pillar]["status"] == "PASS"
+
+        aud_md = (work_dir / "audit_report.md").read_text(encoding="utf-8")
+        for pillar in ("改得对", "说得像", "没改坏", "讲得清"):
+            assert pillar in aud_md, f"Missing pillar '{pillar}' in audit_report.md"
+
+        # Non-blocking export -> status MUST be "completed"
+        run_cli(["export", "--work-dir", str(work_dir), "--output-dir", str(out_dir)], expect_code=0)
+        res = read_json(out_dir / "result.json")
+        assert res["status"] == "completed", f"Expected completed status, got {res['status']}"
+        assert res["summary_metrics"]["modified_sentences"] == 2
+        assert res["summary_metrics"]["unchanged_sentences"] == total_n - 2
+
+        polished_md = (out_dir / "polished_manuscript.md").read_text(encoding="utf-8")
+        assert "The experimental data show stable performance over 100 h at 25 °C." in polished_md
+        assert "Two main mechanisms contribute to lower overpotential." in polished_md
+        assert "Catalytic water splitting offers a clean pathway for hydrogen production [1]." in polished_md
+        assert "Control experiments verified reproducibility across three independent batches." in polished_md
+
+        # Verify subsequent single-batch repair preserves earlier edits on untouched sent_ids
+        repair_path = work_dir / "repair_patch.json"
+        write_json(repair_path, {"edits": [{
+            "sent_id": target_1["sent_id"],
+            "polished": "The experimental data show stable performance over 100 h at 25 °C.",
+            "edit_types": ["grammar_agreement"],
+            "rationale": "Confirmed plural agreement ('data show') while preserving 100 h and 25 °C.",
+            "needs_author_confirmation": False,
+        }]})
+        run_cli(["apply-edits", "--work-dir", str(work_dir), "--edits-file", str(repair_path), "--batch", "batch_01"])
+        run_cli(["audit", "--work-dir", str(work_dir)], expect_code=0)
+        assert read_json(work_dir / "audit_report.json")["summary"]["modified_sentences"] == 2
+        print(f"  [OK] V3 sparse apply-edits (2/{total_n} patched, {total_n - 2} preserved verbatim as no_change) + 4-pillar audit passed!")
+
+
+# ---------------------------------------------------------------------------
+# TEST 9: V3 Output Contract (Flat Description + JSON Schema + --contract-values + Auto-Mirroring + <60KB)
+# ---------------------------------------------------------------------------
+def test_v3_output_contract_flat_schema_and_mirroring() -> None:
+    print("[Test 9] Running V3 output_contract (flat description, JSON Schema, --contract-values, auto-mirroring, <60KB)...")
+    scripts_dir = str(SUBMISSION_DIR / "scripts")
+    if scripts_dir not in sys.path:
+        sys.path.insert(0, scripts_dir)
+    from common import find_contract_placeholder_leaks
+
+    # 9A: Flat description output_contract + --contract-values + requested output filename auto-mirroring
+    with tempfile.TemporaryDirectory(prefix="polish_t9a_") as tmp:
+        root = Path(tmp)
+        in_dir, work_dir, out_dir = root / "in", root / "work", root / "out"
+        in_dir.mkdir()
+
+        case_flat = {
+            "case_id": "CASE-V3-FLAT-009A",
+            "target_genre": "journal_paper",
+            "output_contract": {
+                "polished_text": "润色后的稿件",
+                "change_log": "array",
+                "custom_note": "string",
+                "custom_eval_tag": "v3-tag",
+            },
+        }
+        write_json(in_dir / "case.json", case_flat)
+        (in_dir / "task.md").write_text(
+            "Polish this research excerpt and save the clean manuscript to /app/output/custom_polished.md "
+            "and tabular edits to /app/output/custom_changes.csv.\n",
+            encoding="utf-8",
+        )
+        (in_dir / "draft.md").write_text(
+            "## Results\n\n"
+            "The film exhibit high transmittance of 91.2% at 550 nm. "
+            "All measurements were performed at 298 K.\n",
+            encoding="utf-8",
+        )
+
+        run_cli(["prepare", "--input-dir", str(in_dir), "--work-dir", str(work_dir), "--output-dir", str(out_dir)])
+        units = read_json(work_dir / "manuscript_units.json")
+        t_sent = next(s for s in units["sentences"] if "film exhibit" in s["original"])
+        write_json(work_dir / "patch.json", {
+            "edits": [{
+                "sent_id": t_sent["sent_id"],
+                "polished": "The film exhibited high transmittance of 91.2% at 550 nm.",
+                "edit_types": ["grammar_agreement", "tense_voice"],
+                "rationale": "Corrected subject-verb agreement and past tense ('film exhibit' -> 'film exhibited') while preserving 91.2% and 550 nm.",
+                "needs_author_confirmation": False,
+            }]
+        })
+        run_cli(["apply-edits", "--work-dir", str(work_dir), "--edits-file", str(work_dir / "patch.json")])
+        run_cli(["audit", "--work-dir", str(work_dir)], expect_code=0)
+
+        cv_path = work_dir / "contract_values.json"
+        write_json(cv_path, {"custom_note": "All optical metrics (91.2%, 550 nm, 298 K) verified unchanged."})
+        run_cli(["export", "--work-dir", str(work_dir), "--output-dir", str(out_dir), "--contract-values", str(cv_path)])
+
+        res_path = out_dir / "result.json"
+        res_size = res_path.stat().st_size
+        assert res_size < 60 * 1024, f"result.json exceeds 60 KB: {res_size} bytes"
+        res = read_json(res_path)
+
+        assert res["status"] == "completed"
+        assert res["polished_text"] != "润色后的稿件" and "exhibited high transmittance of 91.2%" in res["polished_text"]
+        assert isinstance(res["change_log"], list) and len(res["change_log"]) >= 2
+        assert res["custom_note"] == "All optical metrics (91.2%, 550 nm, 298 K) verified unchanged."
+        assert res["custom_eval_tag"] == "v3-tag"
+        for k, v in res.items():
+            assert v is not None, f"Top-level null detected in result.json for key '{k}'"
+        leaks = find_contract_placeholder_leaks(case_flat, res)
+        assert not leaks, f"Placeholder leaks detected: {leaks}"
+
+        # Verify auto-mirrored requested filenames
+        mirrored_md = out_dir / "custom_polished.md"
+        mirrored_csv = out_dir / "custom_changes.csv"
+        assert mirrored_md.is_file(), "Expected auto-mirrored /app/output/custom_polished.md"
+        assert "exhibited high transmittance of 91.2%" in mirrored_md.read_text(encoding="utf-8")
+        assert mirrored_csv.is_file(), "Expected auto-mirrored /app/output/custom_changes.csv"
+        assert "sent_id,section_path,modified" in mirrored_csv.read_text(encoding="utf-8")
+
+    # 9B: JSON Schema properties + required contract coercion + <60KB stress compaction
+    with tempfile.TemporaryDirectory(prefix="polish_t9b_") as tmp:
+        root = Path(tmp)
+        in_dir, work_dir, out_dir = root / "in", root / "work", root / "out"
+        in_dir.mkdir()
+
+        case_schema = {
+            "case_id": "CASE-V3-SCHEMA-009B",
+            "target_genre": "journal_paper",
+            "output_contract": {
+                "type": "object",
+                "required": [
+                    "polished_manuscript",
+                    "edits",
+                    "audit_passed",
+                    "total_modified",
+                    "terminology_map",
+                    "coerced_array_field",
+                    "extra_required_field",
+                ],
+                "properties": {
+                    "polished_manuscript": {"type": "string", "description": "Clean polished manuscript"},
+                    "edits": {"type": "array", "items": {"type": "object"}},
+                    "audit_passed": {"type": "boolean"},
+                    "total_modified": {"type": "integer"},
+                    "terminology_map": {"type": "object"},
+                    "coerced_array_field": {"type": "array"},
+                },
+            },
+        }
+        write_json(in_dir / "case.json", case_schema)
+        (in_dir / "task.md").write_text("Polish this long synthetic draft under JSON Schema output contract.\n", encoding="utf-8")
+
+        # Generate a long draft (~80 sentences) to also verify compact < 60 KB result.json!
+        long_paras = ["## Experimental Summary\n"]
+        long_paras.append("The catalyst show steady activity of 15.6 mA cm^-2 over 48 h.")
+        for idx in range(1, 75):
+            long_paras.append(
+                f"Run {idx} recorded reproducible faradaic efficiency of {85 + (idx % 10)}.{idx % 9}% "
+                f"under identical ambient conditions with negligible drift across replicate electrodes."
+            )
+        (in_dir / "long_draft.md").write_text("\n\n".join(long_paras) + "\n", encoding="utf-8")
+
+        run_cli(["prepare", "--input-dir", str(in_dir), "--work-dir", str(work_dir), "--output-dir", str(out_dir)])
+        units = read_json(work_dir / "manuscript_units.json")
+        t_sent = next(s for s in units["sentences"] if "catalyst show" in s["original"])
+        write_json(work_dir / "patch.json", {
+            "edits": [{
+                "sent_id": t_sent["sent_id"],
+                "polished": "The catalyst showed steady activity of 15.6 mA cm^-2 over 48 h.",
+                "edit_types": ["grammar_agreement", "tense_voice"],
+                "rationale": "Fixed subject-verb agreement and past tense ('catalyst show' -> 'catalyst showed') while preserving 15.6 mA cm^-2 and 48 h.",
+                "needs_author_confirmation": False,
+            }]
+        })
+        run_cli(["apply-edits", "--work-dir", str(work_dir), "--edits-file", str(work_dir / "patch.json")])
+        run_cli(["audit", "--work-dir", str(work_dir)], expect_code=0)
+
+        cv_path = work_dir / "cv_schema.json"
+        write_json(cv_path, {
+            "coerced_array_field": "single-entry-coerced-to-array",
+            "extra_required_field": "All 75 sentences verified under minimal-edit policy.",
+        })
+        run_cli(["export", "--work-dir", str(work_dir), "--output-dir", str(out_dir), "--contract-values", str(cv_path)])
+
+        res_path = out_dir / "result.json"
+        res_size = res_path.stat().st_size
+        assert res_size < 60 * 1024, f"Compacted result.json exceeded 60 KB: {res_size} bytes"
+        res = read_json(res_path)
+
+        assert res["status"] == "completed"
+        assert isinstance(res["polished_manuscript"], str) and "The catalyst showed steady activity" in res["polished_manuscript"]
+        assert isinstance(res["edits"], list) and len(res["edits"]) >= 1
+        assert res["audit_passed"] is True
+        assert isinstance(res["total_modified"], int) and res["total_modified"] == 1
+        assert isinstance(res["terminology_map"], dict)
+        assert res["coerced_array_field"] == ["single-entry-coerced-to-array"], (
+            f"Expected JSON Schema array coercion on --contract-values, got {res['coerced_array_field']!r}"
+        )
+        assert res["extra_required_field"] == "All 75 sentences verified under minimal-edit policy."
+        for k, v in res.items():
+            assert v is not None, f"Top-level null detected in schema result.json for key '{k}'"
+        assert not find_contract_placeholder_leaks(case_schema, res)
+        print(f"  [OK] V3 output_contract (flat + JSON Schema + coercion + mirroring + compact {res_size / 1024:.1f} KB < 60 KB) passed!")
+
+
+# ---------------------------------------------------------------------------
+# TEST 10: V3 Polymorphic Ingestion (JATS .xml + material.json)
+# ---------------------------------------------------------------------------
+def test_v3_polymorphic_jats_xml_and_material_json() -> None:
+    print("[Test 10] Running V3 polymorphic ingestion tests (JATS .xml + material.json)...")
+
+    # 10A: JATS .xml ingestion end-to-end
+    with tempfile.TemporaryDirectory(prefix="polish_t10a_") as tmp:
+        root = Path(tmp)
+        in_dir, work_dir, out_dir = root / "in", root / "work", root / "out"
+        in_dir.mkdir()
+
+        write_json(in_dir / "case.json", {"case_id": "CASE-V3-JATS-10A", "target_genre": "journal_paper"})
+        (in_dir / "task.md").write_text("Polish the JATS XML research article with minimal edits.\n", encoding="utf-8")
+        jats_xml = """<?xml version="1.0" encoding="UTF-8"?>
+<article>
+  <front>
+    <article-meta>
+      <title-group><article-title>Thermal Stability of Layered Oxides</article-title></title-group>
+      <abstract>
+        <p>The layered oxide samples shows excellent structural retention at 600 °C.</p>
+      </abstract>
+    </article-meta>
+  </front>
+  <body>
+    <sec>
+      <title>Introduction</title>
+      <p>Layered transition-metal oxides remain central to high-energy cathodes [1].</p>
+    </sec>
+    <sec>
+      <title>Results</title>
+      <p>Capacity retention reached 94.2% after 200 cycles (p = 0.018).</p>
+    </sec>
+  </body>
+  <back>
+    <ref-list>
+      <ref id="r1"><mixed-citation>Doe J. Reference entry that should not pollute prose.</mixed-citation></ref>
+    </ref-list>
+  </back>
+</article>
+"""
+        (in_dir / "article.xml").write_text(jats_xml, encoding="utf-8")
+
+        run_cli(["prepare", "--input-dir", str(in_dir), "--work-dir", str(work_dir), "--output-dir", str(out_dir)])
+        units = read_json(work_dir / "manuscript_units.json")
+        orig_joined = "\n".join(s["original"] for s in units["sentences"])
+        assert "Thermal Stability of Layered Oxides" in orig_joined
+        assert "samples shows excellent structural retention" in orig_joined
+        assert "Capacity retention reached 94.2%" in orig_joined
+        assert "Reference entry that should not pollute prose" not in orig_joined
+
+        t_sent = next(s for s in units["sentences"] if "samples shows" in s["original"])
+        write_json(work_dir / "patch.json", {
+            "edits": [{
+                "sent_id": t_sent["sent_id"],
+                "polished": "The layered oxide samples showed strong structural retention at 600 °C.",
+                "edit_types": ["grammar_agreement", "tense_voice"],
+                "rationale": "Fixed plural subject-verb agreement and past tense ('samples shows' -> 'samples showed') while preserving 600 °C.",
+                "needs_author_confirmation": False,
+            }]
+        })
+        run_cli(["apply-edits", "--work-dir", str(work_dir), "--edits-file", str(work_dir / "patch.json")])
+        run_cli(["audit", "--work-dir", str(work_dir)], expect_code=0)
+        run_cli(["export", "--work-dir", str(work_dir), "--output-dir", str(out_dir)], expect_code=0)
+        res = read_json(out_dir / "result.json")
+        assert res["status"] == "completed"
+        assert "samples showed strong structural retention at 600 °C." in (out_dir / "polished_manuscript.md").read_text(encoding="utf-8")
+
+    # 10B: material.json with sections[].paragraphs[] AND top-level abstract (ensuring abstract doesn't shadow sections!)
+    with tempfile.TemporaryDirectory(prefix="polish_t10b_") as tmp:
+        root = Path(tmp)
+        in_dir, work_dir, out_dir = root / "in", root / "work", root / "out"
+        in_dir.mkdir()
+
+        write_json(in_dir / "case.json", {"case_id": "CASE-V3-MATJSON-10B", "target_genre": "journal_paper"})
+        (in_dir / "task.md").write_text("Polish the JSON structured material manuscript.\n", encoding="utf-8")
+        write_json(in_dir / "material.json", {
+            "title": "Electrocatalytic Nitrate Reduction",
+            "abstract": "Copper-nickel alloys achieve selective ammonia synthesis at low overpotential.",
+            "sections": [
+                {
+                    "heading": "Methods",
+                    "paragraphs": [
+                        {"id": "p1", "text": "Electrodes was annealed under argon flow at 450 °C for 2 h."}
+                    ],
+                },
+                {
+                    "heading": "Results",
+                    "paragraphs": [
+                        {"id": "p2", "text": "Ammonia faradaic efficiency reached 92.8% at -0.35 V."}
+                    ],
+                },
+            ],
+        })
+
+        run_cli(["prepare", "--input-dir", str(in_dir), "--work-dir", str(work_dir), "--output-dir", str(out_dir)])
+        units = read_json(work_dir / "manuscript_units.json")
+        orig_joined = "\n".join(s["original"] for s in units["sentences"])
+        assert "Copper-nickel alloys achieve" in orig_joined
+        assert "Electrodes was annealed" in orig_joined
+        assert "92.8% at -0.35 V" in orig_joined
+
+        t_sent = next(s for s in units["sentences"] if "Electrodes was annealed" in s["original"])
+        write_json(work_dir / "patch.json", {
+            "edits": [{
+                "sent_id": t_sent["sent_id"],
+                "polished": "Electrodes were annealed under argon flow at 450 °C for 2 h.",
+                "edit_types": ["grammar_agreement"],
+                "rationale": "Corrected plural subject-verb agreement ('Electrodes was annealed' -> 'Electrodes were annealed') while preserving 450 °C and 2 h.",
+                "needs_author_confirmation": False,
+            }]
+        })
+        run_cli(["apply-edits", "--work-dir", str(work_dir), "--edits-file", str(work_dir / "patch.json")])
+        run_cli(["audit", "--work-dir", str(work_dir)], expect_code=0)
+        run_cli(["export", "--work-dir", str(work_dir), "--output-dir", str(out_dir)], expect_code=0)
+        assert read_json(out_dir / "result.json")["status"] == "completed"
+        assert "Electrodes were annealed under argon flow at 450 °C for 2 h." in (out_dir / "polished_manuscript.md").read_text(encoding="utf-8")
+
+    # 10C: material.json with top-level paragraphs[]
+    with tempfile.TemporaryDirectory(prefix="polish_t10c_") as tmp:
+        root = Path(tmp)
+        in_dir, work_dir, out_dir = root / "in", root / "work", root / "out"
+        in_dir.mkdir()
+
+        write_json(in_dir / "case.json", {"case_id": "CASE-V3-MATPARA-10C", "target_genre": "journal_paper"})
+        (in_dir / "task.md").write_text("Polish the paragraphs array in material.json.\n", encoding="utf-8")
+        write_json(in_dir / "material.json", {
+            "paragraphs": [
+                {"section": "Introduction", "text": "Membrane selectivity depend on pore diameter distribution."},
+                {"section": "Discussion", "text": "These results may suggest size-exclusion transport at 300 K."},
+            ]
+        })
+
+        run_cli(["prepare", "--input-dir", str(in_dir), "--work-dir", str(work_dir), "--output-dir", str(out_dir)])
+        units = read_json(work_dir / "manuscript_units.json")
+        t_sent = next(s for s in units["sentences"] if "selectivity depend" in s["original"])
+        write_json(work_dir / "patch.json", {
+            "edits": [{
+                "sent_id": t_sent["sent_id"],
+                "polished": "Membrane selectivity depends on pore diameter distribution.",
+                "edit_types": ["grammar_agreement"],
+                "rationale": "Fixed singular subject-verb agreement ('selectivity depend' -> 'selectivity depends').",
+                "needs_author_confirmation": False,
+            }]
+        })
+        run_cli(["apply-edits", "--work-dir", str(work_dir), "--edits-file", str(work_dir / "patch.json")])
+        run_cli(["audit", "--work-dir", str(work_dir)], expect_code=0)
+        run_cli(["export", "--work-dir", str(work_dir), "--output-dir", str(out_dir)], expect_code=0)
+        assert read_json(out_dir / "result.json")["status"] == "completed"
+        assert "Membrane selectivity depends on pore diameter distribution." in (out_dir / "polished_manuscript.md").read_text(encoding="utf-8")
+
+    print("  [OK] V3 polymorphic JATS .xml and material.json (sections[].paragraphs[] & paragraphs[]) ingestion passed 100%!")
+
+
+# ---------------------------------------------------------------------------
+# TEST 11: V3.1 Adversarial Defenses (5-Class Flat Placeholders, Safe Coercion,
+# Scalar/Bool Fuzzy Ban, 170KB+ Compaction Ceiling, Multi-Batch Materialization)
+# ---------------------------------------------------------------------------
+def test_v31_adversarial_defenses() -> None:
+    print("[Test 11] Running V3.1 adversarial defenses (5-class placeholders, coercion, fuzzy ban, 170KB compaction, multi-batch --batch)...")
+    scripts_dir = str(SUBMISSION_DIR / "scripts")
+    if scripts_dir not in sys.path:
+        sys.path.insert(0, scripts_dir)
+    from common import (
+        _coerce_contract_value,
+        compact_result_payload,
+        find_contract_placeholder_leaks,
+    )
+
+    # 11A: 5-class Harbor flat-contract placeholders + literal tags + unified leak checker
+    with tempfile.TemporaryDirectory(prefix="polish_t11a_") as tmp:
+        root = Path(tmp)
+        in_dir, work_dir, out_dir = root / "in", root / "work", root / "out"
+        in_dir.mkdir()
+
+        case_flat_5 = {
+            "case_id": "CASE-V31-FLAT5-11A",
+            "target_genre": "journal_paper",
+            "output_contract": {
+                "verdict": "pass|partial|fail",
+                "alt_verdict": "supported|unsupported|uncertain",
+                "artifacts": "files",
+                "deliverables": "files",
+                "evidence_locations": "source_id + paragraph_id + quote",
+                "unreported": "items not reported",
+                "gaps": "missing items",
+                "methods_draft": "methods section with steps",
+                "parameters": "extracted parameters with sources",
+                "items": [],
+                "tags": ["string"],
+                "rows": [{"k": "string"}],
+                "format": "json",
+                "output_format": "markdown",
+            },
+        }
+        write_json(in_dir / "case.json", case_flat_5)
+        (in_dir / "task.md").write_text("Polish this manuscript under Harbor flat 5-class contract.\n", encoding="utf-8")
+        (in_dir / "draft.md").write_text(
+            "## Results\n\n"
+            "The alloy samples shows stable strength of 512 MPa at 300 °C. "
+            "Control tests verified reproducibility across three lots.\n",
+            encoding="utf-8",
+        )
+
+        run_cli(["prepare", "--input-dir", str(in_dir), "--work-dir", str(work_dir), "--output-dir", str(out_dir)])
+        units = read_json(work_dir / "manuscript_units.json")
+        t_sent = next(s for s in units["sentences"] if "samples shows" in s["original"])
+        write_json(work_dir / "patch.json", {
+            "edits": [{
+                "sent_id": t_sent["sent_id"],
+                "polished": "The alloy samples showed stable strength of 512 MPa at 300 °C.",
+                "edit_types": ["grammar_agreement", "tense_voice"],
+                "rationale": "Corrected subject-verb agreement and past tense ('samples shows' -> 'samples showed') while preserving 512 MPa and 300 °C.",
+                "needs_author_confirmation": False,
+            }]
+        })
+        run_cli(["apply-edits", "--work-dir", str(work_dir), "--edits-file", str(work_dir / "patch.json")])
+        run_cli(["audit", "--work-dir", str(work_dir), "--strict"], expect_code=0)
+        run_cli(["export", "--work-dir", str(work_dir), "--output-dir", str(out_dir)], expect_code=0)
+
+        res_path = out_dir / "result.json"
+        assert res_path.stat().st_size <= 58000
+        res = read_json(res_path)
+        assert res["status"] == "completed"
+        assert res["verdict"] == "pass", f"Expected verdict='pass', got {res['verdict']!r}"
+        assert res["alt_verdict"] == "pass", f"Expected alt_verdict='pass', got {res['alt_verdict']!r}"
+        assert isinstance(res["artifacts"], list) and len(res["artifacts"]) >= 3 and "files" not in res["artifacts"]
+        assert isinstance(res["deliverables"], list) and len(res["deliverables"]) >= 3 and "files" not in res["deliverables"]
+        assert isinstance(res["evidence_locations"], list) and len(res["evidence_locations"]) >= 1
+        assert "sent_id" in res["evidence_locations"][0] and "quote" in res["evidence_locations"][0]
+        assert isinstance(res["unreported"], list)
+        assert isinstance(res["gaps"], list)
+        assert res["methods_draft"] != "methods section with steps"
+        assert isinstance(res["parameters"], list)
+        assert res["items"] == []
+        assert res["tags"] == []
+        assert res["rows"] == []
+        assert res["format"] == "json"
+        assert res["output_format"] == "markdown"
+        leaks = find_contract_placeholder_leaks(case_flat_5, res)
+        assert not leaks, f"Unexpected placeholder leaks: {leaks}"
+
+        # Verify leak checker catches all 5 placeholder classes if leaked raw
+        raw_leaked = {
+            "verdict": "pass|partial|fail",
+            "alt_verdict": "supported|unsupported|uncertain",
+            "artifacts": "files",
+            "deliverables": "files",
+            "evidence_locations": "source_id + paragraph_id + quote",
+            "unreported": "items not reported",
+            "gaps": "missing items",
+            "methods_draft": "methods section with steps",
+            "parameters": "extracted parameters with sources",
+            "items": [],
+            "tags": ["string"],
+            "rows": [{"k": "string"}],
+            "format": "json",
+            "output_format": "markdown",
+        }
+        detected = find_contract_placeholder_leaks(case_flat_5, raw_leaked)
+        for must_catch in ("verdict", "alt_verdict", "artifacts", "evidence_locations", "unreported", "gaps", "methods_draft", "parameters", "tags", "rows"):
+            assert any(must_catch in msg for msg in detected), f"Leak checker missed '{must_catch}'; detected={detected}"
+
+    # 11B: Safe string scalar coercion + Scalar/Boolean fuzzy-match ban
+    assert _coerce_contract_value("false", "boolean") is False
+    assert _coerce_contract_value("False", "boolean") is False
+    assert _coerce_contract_value("no", "boolean") is False
+    assert _coerce_contract_value("0", "boolean") is False
+    assert _coerce_contract_value("off", "boolean") is False
+    assert _coerce_contract_value("", "boolean") is False
+    assert _coerce_contract_value("true", "boolean") is True
+    assert _coerce_contract_value("yes", "boolean") is True
+    assert _coerce_contract_value("1", "boolean") is True
+    assert _coerce_contract_value("on", "boolean") is True
+    assert _coerce_contract_value("12", "integer") == 12 and type(_coerce_contract_value("12", "integer")) is int
+    assert _coerce_contract_value("9.5", "number") == 9.5
+
+    with tempfile.TemporaryDirectory(prefix="polish_t11b_") as tmp:
+        root = Path(tmp)
+        in_dir, work_dir, out_dir = root / "in", root / "work", root / "out"
+        in_dir.mkdir()
+
+        case_scalar = {
+            "case_id": "CASE-V31-SCALAR-11B",
+            "target_genre": "journal_paper",
+            "output_contract": {
+                "is_manuscript_corrupted": "boolean",
+                "has_unresolved_audit_errors": "boolean",
+                "is_conflict_free": "boolean",
+                "change_ratio": "number",
+                "polished_score": "number",
+                "audit_passed": "boolean",
+                "total_sentences": "integer",
+                "modified_sentences": "integer",
+                "mean_edit_ratio": "number",
+                "explicit_false_str": "boolean",
+                "explicit_true_str": "boolean",
+                "explicit_int_str": "integer",
+                "explicit_num_str": "number",
+            },
+        }
+        write_json(in_dir / "case.json", case_scalar)
+        (in_dir / "task.md").write_text("Polish this excerpt and populate scalar contract fields.\n", encoding="utf-8")
+        (in_dir / "draft.md").write_text(
+            "## Discussion\n\n"
+            "The measurements confirms high selectivity of 88.5% at 400 °C. "
+            "Additional tests reproduced these values consistently.\n",
+            encoding="utf-8",
+        )
+
+        run_cli(["prepare", "--input-dir", str(in_dir), "--work-dir", str(work_dir), "--output-dir", str(out_dir)])
+        units = read_json(work_dir / "manuscript_units.json")
+        t_sent = next(s for s in units["sentences"] if "measurements confirms" in s["original"])
+        write_json(work_dir / "patch.json", {
+            "edits": [{
+                "sent_id": t_sent["sent_id"],
+                "polished": "The measurements confirm high selectivity of 88.5% at 400 °C.",
+                "edit_types": ["grammar_agreement"],
+                "rationale": "Fixed plural subject-verb agreement ('measurements confirms' -> 'measurements confirm') while preserving 88.5% and 400 °C.",
+                "needs_author_confirmation": False,
+            }]
+        })
+        run_cli(["apply-edits", "--work-dir", str(work_dir), "--edits-file", str(work_dir / "patch.json")])
+        run_cli(["audit", "--work-dir", str(work_dir), "--strict"], expect_code=0)
+
+        cv_path = work_dir / "cv_scalar.json"
+        write_json(cv_path, {
+            "explicit_false_str": "false",
+            "explicit_true_str": "yes",
+            "explicit_int_str": "12",
+            "explicit_num_str": "9.5",
+        })
+        run_cli(["export", "--work-dir", str(work_dir), "--output-dir", str(out_dir), "--contract-values", str(cv_path)])
+
+        res = read_json(out_dir / "result.json")
+        assert res["is_manuscript_corrupted"] is False, f"Polluted is_manuscript_corrupted={res['is_manuscript_corrupted']!r}"
+        assert res["has_unresolved_audit_errors"] is False, f"Polluted has_unresolved_audit_errors={res['has_unresolved_audit_errors']!r}"
+        assert res["is_conflict_free"] is False
+        assert res["change_ratio"] == 0, f"Polluted change_ratio={res['change_ratio']!r}"
+        assert res["polished_score"] == 0, f"Polluted polished_score={res['polished_score']!r}"
+        assert res["audit_passed"] is True
+        assert isinstance(res["total_sentences"], int) and res["total_sentences"] >= 2
+        assert res["modified_sentences"] == 1
+        assert isinstance(res["mean_edit_ratio"], (int, float))
+        assert res["explicit_false_str"] is False
+        assert res["explicit_true_str"] is True
+        assert res["explicit_int_str"] == 12 and type(res["explicit_int_str"]) is int
+        assert res["explicit_num_str"] == 9.5
+        assert not find_contract_placeholder_leaks(case_scalar, res)
+
+    # 11C: Extreme 170+ KB uncertainty + protected_keys compaction hard ceiling (<= 58,000 bytes)
+    huge_payload: Dict[str, Any] = {
+        "case_id": "CASE-V31-COMPACT-11C",
+        "status": "partial",
+        "output_contract": {
+            "case_id": "CASE-V31-COMPACT-11C",
+            "huge_protected_note": "string",
+            "huge_protected_list": "array",
+        },
+        "skill_name": "academic-language-polishing",
+        "deliverables": {"polished_manuscript": "/app/output/polished_manuscript.md"},
+        "audit_summary": {"passed": True, "critical_count": 0, "error_count": 0, "warning_count": 0},
+        "uncertainty": [
+            {
+                "category": f"stress_warning_{i:04d}",
+                "severity": "warning",
+                "detail": f"Synthetic large uncertainty payload record #{i} " + ("X" * 260),
+            }
+            for i in range(550)
+        ],
+        "huge_protected_note": "P" * 70000,
+        "huge_protected_list": [{"idx": i, "text": "Q" * 320} for i in range(180)],
+    }
+    raw_bytes = len((json.dumps(huge_payload, ensure_ascii=False, indent=2) + "\n").encode("utf-8"))
+    assert raw_bytes > 250000, f"Stress payload too small: {raw_bytes}"
+    comp, was_compacted, final_bytes = compact_result_payload(
+        huge_payload,
+        max_bytes=58000,
+        protected_keys=["huge_protected_note", "huge_protected_list"],
+    )
+    actual_bytes = len((json.dumps(comp, ensure_ascii=False, indent=2) + "\n").encode("utf-8"))
+    assert was_compacted is True
+    assert actual_bytes == final_bytes
+    assert final_bytes <= 58000, f"Compaction failed hard ceiling: {final_bytes} > 58000 bytes"
+    assert comp["case_id"] == "CASE-V31-COMPACT-11C"
+    assert comp["status"] == "partial"
+    assert comp["output_contract"] == huge_payload["output_contract"]
+    assert comp["uncertainty_total"] == 550
+    assert comp["uncertainty_full_file"] == "audit_report.json"
+    assert isinstance(comp["uncertainty"], list) and len(comp["uncertainty"]) <= 15
+    assert isinstance(comp["huge_protected_note"], str)
+    assert isinstance(comp["huge_protected_list"], list)
+
+    # 11D: Multi-batch `apply-edits --batch batch_01` auto-materializes clean `batch_02`
+    with tempfile.TemporaryDirectory(prefix="polish_t11d_") as tmp:
+        root = Path(tmp)
+        in_dir, work_dir, out_dir = root / "in", root / "work", root / "out"
+        in_dir.mkdir()
+
+        write_json(in_dir / "case.json", {"case_id": "CASE-V31-BATCH-11D", "target_genre": "journal_paper"})
+        (in_dir / "task.md").write_text("Polish this 30-sentence manuscript with minimal edits.\n", encoding="utf-8")
+        lines_30 = ["## Experimental Data", ""]
+        lines_30.append("The catalytic results shows reproducible output of 12.4 mA cm^-2 across tests.")
+        for idx in range(2, 31):
+            lines_30.append(f"Trial {idx} maintained stable performance at {200 + idx} K without measurable degradation.")
+        (in_dir / "draft30.md").write_text("\n\n".join(lines_30) + "\n", encoding="utf-8")
+
+        run_cli([
+            "prepare",
+            "--input-dir", str(in_dir),
+            "--work-dir", str(work_dir),
+            "--output-dir", str(out_dir),
+            "--max-sents-per-batch", "25",
+        ])
+        units = read_json(work_dir / "manuscript_units.json")
+        assert len(units["batch_plan"]) == 2, f"Expected 2 batches, got {len(units['batch_plan'])}"
+        b2_pol = Path(units["batch_plan"][1]["polished_path"])
+        assert not b2_pol.is_file()
+
+        t_sent = next(s for s in units["sentences"] if "results shows" in s["original"])
+        patch_p = work_dir / "patch_b1.json"
+        write_json(patch_p, {
+            "edits": [{
+                "sent_id": t_sent["sent_id"],
+                "polished": "The catalytic results show reproducible output of 12.4 mA cm^-2 across tests.",
+                "edit_types": ["grammar_agreement"],
+                "rationale": "Corrected plural subject-verb agreement ('results shows' -> 'results show') while preserving 12.4 mA cm^-2.",
+                "needs_author_confirmation": False,
+            }]
+        })
+        ap_proc = run_cli(["apply-edits", "--work-dir", str(work_dir), "--edits-file", str(patch_p), "--batch", "batch_01"])
+        assert "materialized_other_batches=1" in ap_proc.stdout
+        assert b2_pol.is_file(), "Expected batch_02_polished.json to be auto-materialized from scaffold!"
+        b2_data = read_json(b2_pol)
+        assert all(
+            e["edit_types"] == ["no_change"] and e["rationale"] == "Retained verbatim under minimal-edit policy."
+            for e in b2_data["edits"]
+        )
+
+        run_cli(["audit", "--work-dir", str(work_dir), "--strict"], expect_code=0)
+        aud = read_json(work_dir / "audit_report.json")
+        assert aud["passed"] is True
+        assert aud["summary"]["covered_sentences"] == aud["summary"]["total_sentences"]
+        assert aud["summary"]["modified_sentences"] == 1
+
+        run_cli(["export", "--work-dir", str(work_dir), "--output-dir", str(out_dir)], expect_code=0)
+        res = read_json(out_dir / "result.json")
+        assert res["status"] == "completed", f"Expected completed status after --batch auto-materialization, got {res['status']}"
+        assert (out_dir / "result.json").stat().st_size <= 58000
+
+    print(
+        f"  [OK] V3.1 adversarial defenses passed 100% (5-class flat placeholders, safe coercion, "
+        f"scalar/bool fuzzy ban, compaction {raw_bytes // 1024} KB -> {final_bytes} B <= 58 KB, multi-batch --batch materialization)!"
+    )
+
+
 def main() -> int:
     test_markdown_e2e_and_8class_fault_injection()
     test_latex_roundtrip()
@@ -1039,8 +1783,12 @@ def main() -> int:
     test_chinese_academic_polishing()
     test_edge_cases_conflicts_and_acronyms()
     test_stress_matrix()
+    test_v3_sparse_apply_edits_and_4pillar_audit()
+    test_v3_output_contract_flat_schema_and_mirroring()
+    test_v3_polymorphic_jats_xml_and_material_json()
+    test_v31_adversarial_defenses()
     test_harbor_submission_compliance()
-    print("\nALL 7 TEST SUITES PASSED 100%!")
+    print("\nALL 11 TEST SUITES PASSED 100%!")
     return 0
 
 

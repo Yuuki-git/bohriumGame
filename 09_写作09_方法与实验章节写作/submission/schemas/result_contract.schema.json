@@ -22,7 +22,7 @@
       "type": "string",
       "enum": ["completed", "completed_with_author_confirmations", "partial", "failed"]
     },
-    "output_contract": { "type": "object" },
+    "output_contract": { "type": ["object", "array"] },
     "summary": { "type": "string" },
     "deliverables": {
       "type": "array",

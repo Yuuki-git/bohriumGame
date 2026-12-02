@@ -796,7 +796,11 @@ def segment_manuscript(work_dir: Path, max_sents_per_batch: int = 25, max_chars_
     fmt = pm["format"]
 
     if fmt == "markdown":
-        raw_text, _, _ = read_text_with_meta(src_path)
+        if src_path.suffix.lower() in (".xml", ".nxml", ".html", ".htm"):
+            from case_bootstrap import _extract_xml_or_html_text
+            raw_text = _extract_xml_or_html_text(src_path)
+        else:
+            raw_text, _, _ = read_text_with_meta(src_path)
         raw_blocks = _segment_markdown(raw_text)
     elif fmt == "latex":
         raw_text, _, _ = read_text_with_meta(src_path)
@@ -807,14 +811,9 @@ def segment_manuscript(work_dir: Path, max_sents_per_batch: int = 25, max_chars_
         raw_text = _extract_pdf_text(src_path)
         raw_blocks = _segment_plain_text(raw_text)
     elif fmt == "json":
+        from case_bootstrap import _extract_json_manuscript_text
         obj = read_json(src_path)
-        # Re-use extracted text
-        raw_text = ""
-        if isinstance(obj, dict):
-            for k in ("manuscript", "text", "content", "draft", "body", "abstract", "source_text"):
-                if isinstance(obj.get(k), str) and obj[k].strip():
-                    raw_text = obj[k]
-                    break
+        raw_text = _extract_json_manuscript_text(obj)
         if not raw_text:
             raw_text, _, _ = read_text_with_meta(src_path)
         raw_blocks = _segment_markdown(raw_text)

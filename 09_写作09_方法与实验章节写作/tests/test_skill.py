@@ -24,7 +24,13 @@ SCRIPTS_DIR = SUBMISSION_DIR / "scripts"
 WORKFLOW_CLI = SCRIPTS_DIR / "methods_workflow.py"
 
 sys.path.insert(0, str(SCRIPTS_DIR))
-from common import values_scientifically_equal  # noqa: E402
+from common import (  # noqa: E402
+    _lookup_semantic_value,
+    find_contract_placeholder_leaks,
+    is_placeholder_descriptor,
+    preserve_output_contract,
+    values_scientifically_equal,
+)
 
 
 def _run_cli(args: list[str], expect_code: int = 0) -> subprocess.CompletedProcess[str]:
@@ -788,11 +794,734 @@ def test_multimodal_pdf_toml_env_and_cli_extraction() -> None:
 
 
 # ---------------------------------------------------------------------------
-# Test 4: Strict Harbor Submission Compliance Validator
+# Test 5: V3 Flat Description Dict output_contract + Filename Mirroring + Status Guard
+# ---------------------------------------------------------------------------
+
+def test_v3_flat_dict_contract_and_filename_mirroring() -> None:
+    print("[TEST 5] Verifying V3 flat-dict output_contract, literal tags, status guard, and filename mirroring...")
+    # Ensure real status values and literal metadata tags are NEVER flagged as placeholders
+    for real_status in ("completed", "completed_with_author_confirmations", "partial", "blocked", "failed"):
+        assert not is_placeholder_descriptor(real_status, "status"), f"False placeholder for status '{real_status}'"
+    assert not is_placeholder_descriptor("v3.0", "deliverable_version")
+    assert not is_placeholder_descriptor("ch09-eval-tag", "custom_eval_tag")
+    assert not is_placeholder_descriptor("md", "format")
+    assert not is_placeholder_descriptor(3, "max_retries")
+    assert not is_placeholder_descriptor(True, "allow_partial")
+    # Ensure schema/type placeholders ARE caught
+    for ph in ("string", "array", "object", "复现核查清单", "章节结构", "string (markdown)", None, ""):
+        assert is_placeholder_descriptor(ph), f"Failed to detect placeholder '{ph}'"
+
+    with tempfile.TemporaryDirectory(prefix="case5_flat_contract_") as tmp_root:
+        root = Path(tmp_root)
+        input_dir = root / "input"
+        work_dir = root / "work"
+        output_dir = root / "output"
+        _populate_case1_inputs(input_dir)
+
+        # Overwrite case.json with a V3 flat description dict + literal tags + required_top_level_fields
+        flat_case = {
+            "case_id": "v3_flat_contract_05",
+            "title": "Flat Contract Verification Case",
+            "language": "en",
+            "output_contract": {
+                "methods_draft": "string",
+                "experiments_draft": "string (markdown)",
+                "parameter_table": "array",
+                "reproducibility_checklist": "复现核查清单",
+                "sections": "章节结构",
+                "deliverable_version": "v3.0",
+                "custom_eval_tag": "ch09-eval-tag",
+                "max_retries": 2,
+                "allow_partial": True,
+                "format": "md",
+                "required_top_level_fields": ["format", "deliverable_version", "custom_eval_tag"],
+            },
+        }
+        (input_dir / "case.json").write_text(json.dumps(flat_case, ensure_ascii=False, indent=2), encoding="utf-8")
+        (input_dir / "task.md").write_text(
+            "# Task\nWrite a complete Methods & Experiments section. "
+            "Save the final writeup to `/app/output/final_methods_writeup.md` and export parameters to `hyperparams_summary.csv`.\n",
+            encoding="utf-8",
+        )
+
+        _run_cli(["prepare", "--input-dir", str(input_dir), "--work-dir", str(work_dir), "--output-dir", str(output_dir)])
+        scaffold = json.loads((work_dir / "methods_experiments_draft.json").read_text(encoding="utf-8"))
+        clean_draft = _author_clean_case1_draft(scaffold)
+        (work_dir / "methods_experiments_draft.json").write_text(
+            json.dumps(clean_draft, ensure_ascii=False, indent=2), encoding="utf-8"
+        )
+        _run_cli(["export", "--input-dir", str(input_dir), "--work-dir", str(work_dir), "--output-dir", str(output_dir)])
+
+        res = json.loads((output_dir / "result.json").read_text(encoding="utf-8"))
+        assert res["case_id"] == "v3_flat_contract_05"
+        assert res["status"] == "completed_with_author_confirmations"
+
+        # Verify all flat-dict schema keys populated at top level with real data, ZERO null, ZERO leaked placeholders
+        assert isinstance(res["methods_draft"], str) and len(res["methods_draft"]) > 80
+        assert res["methods_draft"] != "string"
+        assert isinstance(res["experiments_draft"], str) and len(res["experiments_draft"]) > 80
+        assert isinstance(res["parameter_table"], list) and len(res["parameter_table"]) >= 3
+        assert isinstance(res["reproducibility_checklist"], list) and len(res["reproducibility_checklist"]) >= 2
+        assert res["reproducibility_checklist"] != "复现核查清单"
+        assert isinstance(res["sections"], list) and len(res["sections"]) >= 5
+        assert res["sections"] != "章节结构"
+
+        # Verify literal contract metadata tags preserved intact (NOT clobbered by fuzzy aliases!)
+        assert res["deliverable_version"] == "v3.0"
+        assert res["custom_eval_tag"] == "ch09-eval-tag"
+        assert res["max_retries"] == 2
+        assert res["allow_partial"] is True
+        assert res["format"] == "md"
+
+        for k in ("methods_draft", "experiments_draft", "parameter_table", "reproducibility_checklist", "sections"):
+            assert res[k] is not None, f"Null leaked in top-level key '{k}'"
+
+        # Verify requested filename mirroring from task.md + audit_report.md export
+        assert (output_dir / "final_methods_writeup.md").exists() and (output_dir / "final_methods_writeup.md").stat().st_size > 200
+        assert (output_dir / "hyperparams_summary.csv").exists() and (output_dir / "hyperparams_summary.csv").stat().st_size > 50
+        assert (output_dir / "audit_report.md").exists() and (output_dir / "audit_report.md").stat().st_size > 200
+        # Ensure input files were NOT falsely mirrored to output
+        assert not (output_dir / "results_baselines.csv").exists()
+        print("  -> PASS: Flat-dict output_contract, literal metadata preservation, and filename mirroring verified.")
+
+
+# ---------------------------------------------------------------------------
+# Test 6: V3 JSON Schema Contract + --contract-values Override + Compact < 60 KB result.json
+# ---------------------------------------------------------------------------
+
+def test_v3_json_schema_contract_override_and_compact_result() -> None:
+    print("[TEST 6] Verifying JSON Schema output_contract, --contract-values override, and compact < 60 KB result.json...")
+    with tempfile.TemporaryDirectory(prefix="case6_schema_compact_") as tmp_root:
+        root = Path(tmp_root)
+        input_dir = root / "input"
+        work_dir = root / "work"
+        output_dir = root / "output"
+        _populate_case1_inputs(input_dir)
+
+        schema_case = {
+            "case_id": "v3_json_schema_06",
+            "title": "JSON Schema & Compact Result Verification",
+            "language": "en",
+            "output_contract": {
+                "schema": {
+                    "type": "object",
+                    "required": [
+                        "methods_draft",
+                        "manuscript",
+                        "parameter_table",
+                        "experimental_setup",
+                        "audit_passed",
+                        "parameter_count",
+                        "bespoke_question_answer",
+                    ],
+                    "properties": {
+                        "methods_draft": {"type": "string"},
+                        "manuscript": {"type": "string"},
+                        "parameter_table": {"type": "array"},
+                        "experimental_setup": {"type": "object"},
+                        "audit_passed": {"type": "boolean"},
+                        "parameter_count": {"type": "integer"},
+                        "bespoke_question_answer": {"type": "string"},
+                    },
+                },
+            },
+        }
+        (input_dir / "case.json").write_text(json.dumps(schema_case, indent=2), encoding="utf-8")
+        _run_cli(["prepare", "--input-dir", str(input_dir), "--work-dir", str(work_dir), "--output-dir", str(output_dir)])
+
+        scaffold = json.loads((work_dir / "methods_experiments_draft.json").read_text(encoding="utf-8"))
+        huge_draft = _author_clean_case1_draft(scaffold)
+        # Inject > 85 KB verbose academic narrative to test compact < 60 KB result.json budgeting
+        filler = " Detailed spectroscopic calibration trace confirms stable convergence across folds. " * 450
+        huge_draft["prose_sections"]["methods_overview_and_steps"] += filler
+        huge_draft["prose_sections"]["experimental_setup_and_regimes"] += filler
+        huge_draft["prose_sections"]["datasets_or_materials_description"] += filler
+        (work_dir / "methods_experiments_draft.json").write_text(
+            json.dumps(huge_draft, ensure_ascii=False, indent=2), encoding="utf-8"
+        )
+
+        cv_path = work_dir / "custom_overrides.json"
+        cv_path.write_text(
+            json.dumps({
+                "bespoke_question_answer": "Effective runtime lr=3e-4 from run_train.log:4 overrides config.yaml:10 (0.0001).",
+                "extra_eval_note": "Verified via --contract-values",
+            }, indent=2),
+            encoding="utf-8",
+        )
+
+        _run_cli([
+            "export",
+            "--input-dir", str(input_dir),
+            "--work-dir", str(work_dir),
+            "--output-dir", str(output_dir),
+            "--contract-values", str(cv_path),
+        ])
+
+        result_path = output_dir / "result.json"
+        result_bytes = result_path.stat().st_size
+        assert result_bytes < 60 * 1024, f"result.json ({result_bytes} bytes) exceeded 60 KB budget!"
+
+        # Sibling full-text manuscript must retain complete untruncated prose (> 80 KB)
+        md_bytes = (output_dir / "methods_and_experiments.md").stat().st_size
+        assert md_bytes > 80 * 1024, f"Expected full untruncated sibling manuscript > 80 KB, got {md_bytes} bytes"
+
+        res = json.loads(result_path.read_text(encoding="utf-8"))
+        assert isinstance(res["methods_draft"], str) and len(res["methods_draft"]) > 50
+        assert isinstance(res["manuscript"], str) and len(res["manuscript"]) > 50
+        assert isinstance(res["parameter_table"], list) and len(res["parameter_table"]) >= 1
+        assert isinstance(res["experimental_setup"], dict) and "training_or_preparation_regime" in res["experimental_setup"]
+        assert res["audit_passed"] is True
+        assert isinstance(res["parameter_count"], int) and res["parameter_count"] >= 3
+        assert res["bespoke_question_answer"].startswith("Effective runtime lr=3e-4")
+        assert res["extra_eval_note"] == "Verified via --contract-values"
+        print(f"  -> PASS: JSON Schema coercion, --contract-values override, and compact result.json ({result_bytes} bytes vs {md_bytes} bytes MD) verified.")
+
+
+# ---------------------------------------------------------------------------
+# Test 7: Incremental Patch CLI (patch / patch-section / patch-draft) & Non-Blocking Export
+# ---------------------------------------------------------------------------
+
+def test_v3_incremental_patch_and_nonblocking_export() -> None:
+    print("[TEST 7] Verifying incremental patch CLI, soft/hard audit separation, and non-blocking export...")
+    with tempfile.TemporaryDirectory(prefix="case7_patch_nonblock_") as tmp_root:
+        root = Path(tmp_root)
+        input_dir = root / "input"
+        work_dir = root / "work"
+        output_dir = root / "output"
+        _populate_case1_inputs(input_dir)
+
+        _run_cli(["prepare", "--input-dir", str(input_dir), "--work-dir", str(work_dir), "--output-dir", str(output_dir)])
+
+        # 1) Non-strict audit on unedited scaffold exits 0 and separates HARD vs SOFT findings + writes audit_report.md
+        _run_cli(["audit", "--work-dir", str(work_dir)], expect_code=0)
+        rep_before = json.loads((work_dir / "audit_report.json").read_text(encoding="utf-8"))
+        assert not rep_before["passed"] and rep_before["error_count"] > 0
+        assert "four_pillar_summary" in rep_before
+        for zh_pillar in ("写得全", "写得准", "做得着", "说得住"):
+            assert zh_pillar in rep_before["four_pillar_summary"]
+        audit_md = (work_dir / "audit_report.md").read_text(encoding="utf-8")
+        assert "写得全" in audit_md and "实际效果" in audit_md
+
+        # 2) Non-blocking export on incomplete draft MUST succeed (exit 0) and write partial result.json + deliverables
+        _run_cli(["export", "--input-dir", str(input_dir), "--work-dir", str(work_dir), "--output-dir", str(output_dir)], expect_code=0)
+        partial_res = json.loads((output_dir / "result.json").read_text(encoding="utf-8"))
+        assert partial_res["status"] == "partial"
+        assert len(partial_res["deliverables"]) >= 5
+        assert len(partial_res["manual_review_items"]) > 0
+        assert len(partial_res["uncertainty"]) > 0
+        assert (output_dir / "audit_report.md").exists()
+
+        # 3) Incrementally patch sections using patch, patch-section, and patch-draft aliases
+        scaffold = json.loads((work_dir / "methods_experiments_draft.json").read_text(encoding="utf-8"))
+        target_clean = _author_clean_case1_draft(scaffold)
+
+        # Patch 1: method_steps via --patch-file using 'patch-section' alias
+        steps_file = work_dir / "p_steps.json"
+        steps_file.write_text(json.dumps(target_clean["method_steps"], ensure_ascii=False, indent=2), encoding="utf-8")
+        _run_cli(["patch-section", "--work-dir", str(work_dir), "--section", "method_steps", "--patch-file", str(steps_file)])
+
+        # Patch 2: single prose subsection via --text-file (zero JSON escaping!)
+        sec1_md = work_dir / "sec1.md"
+        sec1_md.write_text(target_clean["prose_sections"]["methods_overview_and_steps"], encoding="utf-8")
+        _run_cli([
+            "patch",
+            "--work-dir", str(work_dir),
+            "--section", "prose_sections.methods_overview_and_steps",
+            "--text-file", str(sec1_md),
+        ])
+
+        # Patch 3: upsert single parameter row by ID via 'patch-draft' alias
+        _run_cli([
+            "patch-draft",
+            "--work-dir", str(work_dir),
+            "--section", "parameter_table",
+            "--upsert-id", "P01",
+            "--json", json.dumps({"notes": "Upserted provenance note [AUTHOR_CONFIRM: CONF_001]"}),
+        ])
+        patched_mid = json.loads((work_dir / "methods_experiments_draft.json").read_text(encoding="utf-8"))
+        p01_row = next(r for r in patched_mid["parameter_table"] if r["param_id"] == "P01")
+        assert "Upserted provenance note" in p01_row["notes"]
+        # Ensure untouched prose subsections were NOT wiped out
+        assert "DRAFT_PLACEHOLDER" in patched_mid["prose_sections"]["experimental_setup_and_regimes"]
+
+        # Patch 4: remaining structured pillars & prose via small bounded JSON patch files
+        rest_patch = work_dir / "p_rest.json"
+        rest_patch.write_text(
+            json.dumps({
+                "experimental_setup": target_clean["experimental_setup"],
+                "datasets_or_materials": target_clean["datasets_or_materials"],
+                "baselines_and_controls": target_clean["baselines_and_controls"],
+                "reproducibility_and_limitations": target_clean["reproducibility_and_limitations"],
+                "prose_sections": {
+                    k: v for k, v in target_clean["prose_sections"].items() if k != "methods_overview_and_steps"
+                },
+            }, ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+        _run_cli(["patch", "--work-dir", str(work_dir), "--patch-file", str(rest_patch)])
+
+        # Audit should now PASS with 0 hard errors!
+        _run_cli(["audit", "--work-dir", str(work_dir)], expect_code=0)
+        rep_after = json.loads((work_dir / "audit_report.json").read_text(encoding="utf-8"))
+        assert rep_after["passed"] and rep_after["error_count"] == 0, f"Expected clean audit after patches, got {rep_after['findings']}"
+        final_draft = json.loads((work_dir / "methods_experiments_draft.json").read_text(encoding="utf-8"))
+        assert sum(1 for c in final_draft["change_log"] if c["action"] == "incremental_patch") == 4
+        print("  -> PASS: Incremental patch CLI, HARD/SOFT audit separation, and non-blocking export verified.")
+
+
+# ---------------------------------------------------------------------------
+# Test 8: Polymorphic Input Ingestion (JATS XML, material.json, corpus-manifest, HTML, Multi-PDF, Inline case.json)
+# ---------------------------------------------------------------------------
+
+def test_v3_polymorphic_ingestion_and_zero_fake_pages() -> None:
+    print("[TEST 8] Verifying polymorphic ingestion (JATS .nxml, material.json, corpus-manifest, HTML, Multi-PDF, inline case.json) & zero fake p.1...")
+    import pymupdf  # type: ignore
+
+    with tempfile.TemporaryDirectory(prefix="case8_polymorphic_") as tmp_root:
+        root = Path(tmp_root)
+        input_dir = root / "input"
+        work_dir = root / "work"
+        output_dir = root / "output"
+        input_dir.mkdir(parents=True, exist_ok=True)
+
+        # Inline protocol inside case.json
+        (input_dir / "case.json").write_text(
+            json.dumps({
+                "case_id": "polymorphic_v3_08",
+                "title": "Polymorphic Source Ingestion Case",
+                "output_contract": {"format": "md"},
+                "protocol": "Calcination at 450 °C for 2 h.",
+            }, indent=2),
+            encoding="utf-8",
+        )
+        (input_dir / "task.md").write_text("# Task\nSynthesize methods from polymorphic sources.\n", encoding="utf-8")
+
+        # JATS XML with <sup>, <sub>, <table-wrap>, <fig>, paragraph @id
+        (input_dir / "article.nxml").write_text(
+            '<?xml version="1.0" encoding="UTF-8"?>\n'
+            '<article><body>\n'
+            '  <sec id="s2"><title>Materials and Methods</title>\n'
+            '    <p id="m_p2">Models were trained with learning rate of 3×10<sup>-4</sup> in H<sub>2</sub>O buffer at pH 7.4 and 37 °C for 24 h.</p>\n'
+            '  </sec>\n'
+            '  <table-wrap id="tab1"><caption><p>Baseline comparison</p></caption>\n'
+            '    <table><thead><tr><th>Method</th><th>RMSE</th></tr></thead>\n'
+            '    <tbody><tr><td>JATS-Baseline</td><td>0.051</td></tr></tbody></table>\n'
+            '  </table-wrap>\n'
+            '  <fig id="fig1"><label>Figure 1</label><caption><p>Concentration sweep at 25 mM.</p></caption></fig>\n'
+            '</body></article>\n',
+            encoding="utf-8",
+        )
+
+        # material.json with paragraphs (no page field!) and tables
+        (input_dir / "material.json").write_text(
+            json.dumps({
+                "paragraphs": [
+                    {"paragraph_id": "mat_p1", "text": "Effective training used batch_size=64, weight_decay=0.01, dropout=0.15."}
+                ],
+                "tables": [
+                    {"table_id": "mat_t1", "headers": ["Model", "F1"], "rows": [["Mat-Baseline", "0.83"]]}
+                ],
+            }, indent=2),
+            encoding="utf-8",
+        )
+
+        # corpus-manifest.json
+        (input_dir / "corpus-manifest.json").write_text(
+            json.dumps({
+                "documents": [
+                    {"id": "doc_meta_1", "text": "Hardware node: NVIDIA H100 80GB; PyTorch 2.3.0; 3 seeds: 7, 13, 29"}
+                ]
+            }, indent=2),
+            encoding="utf-8",
+        )
+
+        # HTML lab protocol note
+        (input_dir / "lab_note.html").write_text(
+            "<html><body><h2>Centrifugation</h2><p>Spin at 8000 rpm for 10 min with n = 4 replicates.</p></body></html>",
+            encoding="utf-8",
+        )
+
+        # Multi-PDF (2 PDFs, first has 2 pages)
+        doc_a = pymupdf.open()
+        p1 = doc_a.new_page()
+        p1.insert_text((50, 80), "PDF-A Page 1: Preheating at 120 °C for 1 h.")
+        p2 = doc_a.new_page()
+        p2.insert_text((50, 80), "PDF-A Page 2: Buffer concentration 50 mM.")
+        doc_a.save(str(input_dir / "doc_a.pdf"))
+        doc_a.close()
+
+        doc_b = pymupdf.open()
+        pb1 = doc_b.new_page()
+        pb1.insert_text((50, 80), "PDF-B Page 1: Annealing at 300 °C for 3 h.")
+        doc_b.save(str(input_dir / "doc_b.pdf"))
+        doc_b.close()
+
+        _run_cli(["prepare", "--input-dir", str(input_dir), "--work-dir", str(work_dir), "--output-dir", str(output_dir)])
+        extracted = json.loads((work_dir / "extracted_facts.json").read_text(encoding="utf-8"))
+        facts = extracted["facts"]
+
+        sources_seen = {f["source_file"] for f in facts}
+        for expected_src in ("article.nxml", "material.json", "corpus-manifest.json", "lab_note.html", "case.json", "doc_a.pdf", "doc_b.pdf"):
+            assert expected_src in sources_seen, f"Missing extracted facts from polymorphic source '{expected_src}'! Seen: {sources_seen}"
+
+        # Verify JATS sub/sup/formula & paragraph_id preserved cleanly
+        jats_facts = [f for f in facts if f["source_file"] == "article.nxml"]
+        assert any(f["canonical_key"] == "learning_rate" and f["location_type"] == "jats_paragraph_id" and f["locator"] == "article.nxml#m_p2" for f in jats_facts), (
+            f"Expected learning_rate from JATS #m_p2, got {jats_facts}"
+        )
+        assert any(f["canonical_key"] == "ph" and float(f["value"]) == 7.4 for f in jats_facts)
+        assert any(f["location_type"] == "jats_table" and f["raw_key"] == "JATS-Baseline" for f in jats_facts)
+        assert any(f["location_type"] == "jats_figure_caption" and f["canonical_key"] == "concentration" for f in jats_facts)
+
+        # CRITICAL ANTI-FABRICATION CHECK: ZERO fake page=1 or p.1 on ANY non-PDF source!
+        non_pdf_facts = [f for f in facts if not f["source_file"].lower().endswith(".pdf")]
+        assert len(non_pdf_facts) >= 10
+        for nf in non_pdf_facts:
+            assert nf.get("page") is None, f"Fabricated non-null page on non-PDF fact: {nf}"
+            assert "p.1" not in str(nf.get("locator", "")).lower() and "page_1" not in str(nf.get("locator", "")).lower(), (
+                f"Fabricated page locator on non-PDF fact: {nf}"
+            )
+            assert nf.get("location_type") and nf["location_type"] != "pdf_page", f"Wrong location_type on non-PDF fact: {nf}"
+
+        # Verify Multi-PDF real integer pages preserved
+        pdf_a_pages = {f["page"] for f in facts if f["source_file"] == "doc_a.pdf"}
+        pdf_b_pages = {f["page"] for f in facts if f["source_file"] == "doc_b.pdf"}
+        assert pdf_a_pages == {1, 2}, f"Expected pages {{1, 2}} from doc_a.pdf, got {pdf_a_pages}"
+        assert pdf_b_pages == {1}, f"Expected page {{1}} from doc_b.pdf, got {pdf_b_pages}"
+        assert all(f["location_type"] == "pdf_page" for f in facts if f["source_file"].endswith(".pdf"))
+        print(f"  -> PASS: Polymorphic ingestion across 7 source types verified ({len(facts)} facts, 0 fake non-PDF pages).")
+
+
+# ---------------------------------------------------------------------------
+# Test 9: V3.1 Adversarial Regression — List-Shaped output_contract (prepare -> export)
+# ---------------------------------------------------------------------------
+
+def test_v31_list_shaped_output_contract() -> None:
+    print("[TEST 9] Verifying V3.1 list-shaped output_contract full prepare -> export without crash...")
+    with tempfile.TemporaryDirectory(prefix="case9_list_contract_") as tmp_root:
+        root = Path(tmp_root)
+        input_dir = root / "input"
+        work_dir = root / "work"
+        output_dir = root / "output"
+        _populate_case1_inputs(input_dir)
+
+        list_contract = ["methods_draft", "parameter_table", "uncertainty"]
+        case_obj = {
+            "case_id": "v31_list_contract_09",
+            "title": "List-Shaped Output Contract Case",
+            "language": "en",
+            "output_contract": list_contract,
+        }
+        (input_dir / "case.json").write_text(json.dumps(case_obj, indent=2), encoding="utf-8")
+
+        _run_cli(["prepare", "--input-dir", str(input_dir), "--work-dir", str(work_dir), "--output-dir", str(output_dir)])
+        early = json.loads((output_dir / "result.json").read_text(encoding="utf-8"))
+        assert early["case_id"] == "v31_list_contract_09"
+        assert early["output_contract"] == list_contract
+
+        scaffold = json.loads((work_dir / "methods_experiments_draft.json").read_text(encoding="utf-8"))
+        clean_draft = _author_clean_case1_draft(scaffold)
+        (work_dir / "methods_experiments_draft.json").write_text(
+            json.dumps(clean_draft, ensure_ascii=False, indent=2), encoding="utf-8"
+        )
+        _run_cli(["export", "--input-dir", str(input_dir), "--work-dir", str(work_dir), "--output-dir", str(output_dir)])
+
+        res = json.loads((output_dir / "result.json").read_text(encoding="utf-8"))
+        assert res["output_contract"] == list_contract
+        assert isinstance(res["methods_draft"], str) and len(res["methods_draft"]) > 80
+        assert isinstance(res["parameter_table"], list) and len(res["parameter_table"]) >= 3
+        assert isinstance(res["uncertainty"], list)
+        assert find_contract_placeholder_leaks(case_obj, res) == []
+        print("  -> PASS: List-shaped output_contract prepare -> export verified cleanly.")
+
+
+# ---------------------------------------------------------------------------
+# Test 10: V3.1 Adversarial Regression — 5-Class Harbor Flat Placeholders & Array Templates
+# ---------------------------------------------------------------------------
+
+def test_v31_harbor_5class_flat_placeholders_and_array_templates() -> None:
+    print("[TEST 10] Verifying V3.1 5-class Harbor flat placeholders, array templates, and leak checker...")
+    # Class (a): Pipe enums
+    for pipe_ph in ("pass|partial|fail", "supported|unsupported|uncertain", "low | medium | high"):
+        assert is_placeholder_descriptor(pipe_ph, "verdict"), f"Missed pipe enum placeholder: {pipe_ph}"
+    # Class (b): Single-word collection/type nouns on non-literal keys
+    for noun in (
+        "files", "items", "entries", "records", "notes", "sections", "tables",
+        "quotes", "citations", "gaps", "conflicts", "parameters", "paths",
+        "path", "text", "markdown", "json",
+    ):
+        assert is_placeholder_descriptor(noun, "custom_output"), f"Missed single-word noun placeholder: {noun}"
+    # Literal tag keys MUST still keep format/version/tag literals intact
+    assert not is_placeholder_descriptor("json", "format")
+    assert not is_placeholder_descriptor("markdown", "output_format")
+    assert not is_placeholder_descriptor("md", "format")
+    assert not is_placeholder_descriptor(["md", "tex", "docx"], "format")
+    assert not is_placeholder_descriptor("v3.1", "deliverable_version")
+    assert not is_placeholder_descriptor("ch09-tag", "custom_eval_tag")
+    assert not is_placeholder_descriptor("pass", "verdict")
+    assert not is_placeholder_descriptor("supported", "verdict")
+    # Class (c): Plus-joined field specs
+    for plus_ph in ("source_id + line_number + quote", "source_id + paragraph_id + quote"):
+        assert is_placeholder_descriptor(plus_ph, "evidence_locations"), f"Missed plus-joined placeholder: {plus_ph}"
+    # Class (d): Short descriptive English phrases
+    for phrase_ph in (
+        "methods section with steps",
+        "extracted parameters with sources",
+        "missing items",
+        "items not reported",
+    ):
+        assert is_placeholder_descriptor(phrase_ph, "field"), f"Missed English phrase placeholder: {phrase_ph}"
+    # Class (e): Array & object templates
+    for arr_ph in ([], ["string"], [{"item": "string", "source": "string"}], [{"k": "string"}]):
+        assert is_placeholder_descriptor(arr_ph, "parameters_arr"), f"Missed array template placeholder: {arr_ph}"
+
+    # Verify find_contract_placeholder_leaks catches every leaked class when raw values escape
+    leaked_case = {
+        "case_id": "leak_probe",
+        "output_contract": {
+            "methods_draft": "methods section with steps",
+            "parameters": "extracted parameters with sources",
+            "gaps": "missing items",
+            "unreported": "items not reported",
+            "artifacts": "files",
+            "evidence_locations": "source_id + line_number + quote",
+            "verdict": "pass|partial|fail",
+            "param_list": ["string"],
+            "rows": [{"k": "string"}],
+        },
+    }
+    leaked_result = dict(leaked_case["output_contract"])
+    caught = find_contract_placeholder_leaks(leaked_case, leaked_result)
+    assert len(caught) == len(leaked_case["output_contract"]), f"Leak checker missed placeholders: {caught}"
+
+    # Verify pipe-enum verdict alignment for supported|unsupported|uncertain
+    supported_res = preserve_output_contract(
+        {"case_id": "enum_probe", "output_contract": {"verdict": "supported|unsupported|uncertain"}},
+        {"status": "completed", "summary": "Done", "audit_summary": {"passed": True}},
+    )
+    assert supported_res["verdict"] == "supported"
+    assert find_contract_placeholder_leaks(
+        {"case_id": "enum_probe", "output_contract": {"verdict": "supported|unsupported|uncertain"}},
+        supported_res,
+    ) == []
+
+    # Full end-to-end prepare -> export on 5-class Harbor flat contract + array templates
+    with tempfile.TemporaryDirectory(prefix="case10_harbor_flat_") as tmp_root:
+        root = Path(tmp_root)
+        input_dir = root / "input"
+        work_dir = root / "work"
+        output_dir = root / "output"
+        _populate_case1_inputs(input_dir)
+
+        harbor_case = {
+            "case_id": "v31_harbor_flat_10",
+            "title": "Harbor 5-Class Flat Contract Stress Case",
+            "language": "en",
+            "output_contract": {
+                "methods_draft": "methods section with steps",
+                "parameters": "extracted parameters with sources",
+                "gaps": "missing items",
+                "unreported": "items not reported",
+                "artifacts": "files",
+                "evidence_locations": "source_id + line_number + quote",
+                "verdict": "pass|partial|fail",
+                "parameters_arr": [],
+                "param_list": ["string"],
+                "rows": [{"k": "string"}],
+                "format": "md",
+                "deliverable_version": "v3.1",
+                "custom_eval_tag": "harbor-5class-check",
+                "required_top_level_fields": ["format", "deliverable_version", "custom_eval_tag"],
+            },
+        }
+        (input_dir / "case.json").write_text(json.dumps(harbor_case, indent=2), encoding="utf-8")
+
+        _run_cli(["prepare", "--input-dir", str(input_dir), "--work-dir", str(work_dir), "--output-dir", str(output_dir)])
+        scaffold = json.loads((work_dir / "methods_experiments_draft.json").read_text(encoding="utf-8"))
+        clean_draft = _author_clean_case1_draft(scaffold)
+        (work_dir / "methods_experiments_draft.json").write_text(
+            json.dumps(clean_draft, ensure_ascii=False, indent=2), encoding="utf-8"
+        )
+        _run_cli(["export", "--input-dir", str(input_dir), "--work-dir", str(work_dir), "--output-dir", str(output_dir)])
+
+        res = json.loads((output_dir / "result.json").read_text(encoding="utf-8"))
+        assert find_contract_placeholder_leaks(harbor_case, res) == []
+        assert res["audit_summary"]["contract_placeholder_leaks"] == []
+
+        assert isinstance(res["methods_draft"], str) and len(res["methods_draft"]) > 80
+        assert res["methods_draft"] != "methods section with steps"
+        assert isinstance(res["parameters"], list) and len(res["parameters"]) >= 3
+        assert isinstance(res["gaps"], list) and len(res["gaps"]) >= 1
+        assert isinstance(res["unreported"], list) and len(res["unreported"]) >= 1
+        assert isinstance(res["artifacts"], list) and len(res["artifacts"]) >= 5
+        assert isinstance(res["evidence_locations"], list) and len(res["evidence_locations"]) >= 3
+        assert res["verdict"] == "pass"
+        assert isinstance(res["parameters_arr"], list) and len(res["parameters_arr"]) >= 3
+        assert isinstance(res["param_list"], list) and len(res["param_list"]) >= 3
+        assert res["param_list"] != ["string"]
+        assert res["rows"] == []
+        # Literal tags preserved intact
+        assert res["format"] == "md"
+        assert res["deliverable_version"] == "v3.1"
+        assert res["custom_eval_tag"] == "harbor-5class-check"
+        print("  -> PASS: All 5 Harbor flat-contract placeholder classes & array templates resolved with 0 leaks.")
+
+
+# ---------------------------------------------------------------------------
+# Test 11: V3.1 Adversarial Regression — Scalar/Bool Fuzzy Ban & --contract-values Coercion
+# ---------------------------------------------------------------------------
+
+def test_v31_scalar_bool_fuzzy_ban_and_contract_value_coercion() -> None:
+    print("[TEST 11] Verifying V3.1 scalar/bool fuzzy-match ban and safe --contract-values coercion...")
+    rich_pool_zero_conflicts = {
+        "manuscript": "## Methods\nFull grounded methods prose.",
+        "parameter_table": [{"canonical_key": "learning_rate", "value": "3e-4"}],
+        "parameter_count": 1,
+        "fact_count": 12,
+        "limitations": [{"limitation_id": "LIM1", "failure_scenario": "OOD molecules"}],
+        "conflicts": [],
+        "audit_summary": {"passed": True, "error_count": 0},
+        "audit_passed": True,
+        "change_records": [{"action": "patch_1"}, {"action": "patch_2"}],
+    }
+    rich_pool_with_conflict = {
+        **rich_pool_zero_conflicts,
+        "conflicts": [{"conflict_id": "CONF_001", "canonical_key": "learning_rate"}],
+    }
+
+    # Direct lookup guard: fuzzy matching MUST NEVER trigger on scalar/boolean keys (0 conflicts OR >0 conflicts)
+    for bad_key, exp_t in (
+        ("is_parameter_verified", "boolean"),
+        ("limitation_severity_score", "number"),
+        ("is_conflict_free", "boolean"),
+        ("is_manuscript_corrupted", "boolean"),
+        ("has_unresolved_audit_errors", "boolean"),
+        ("change_ratio", "number"),
+    ):
+        hit0, val0 = _lookup_semantic_value(bad_key, rich_pool_zero_conflicts, expected_type=exp_t)
+        assert not hit0 and val0 is None, f"Scalar/bool key '{bad_key}' was fuzzily polluted (0 conflicts): {(hit0, val0)}"
+        hit1, val1 = _lookup_semantic_value(bad_key, rich_pool_with_conflict, expected_type=exp_t)
+        assert not hit1 and val1 is None, f"Scalar/bool key '{bad_key}' was fuzzily polluted (>0 conflicts): {(hit1, val1)}"
+        hit_any, val_any = _lookup_semantic_value(bad_key, rich_pool_with_conflict, expected_type="any")
+        assert not hit_any and val_any is None, f"Scalar/bool key '{bad_key}' bypassed regex guard on expected_type='any'"
+
+    # Exact scalar aliases MUST still map cleanly
+    assert _lookup_semantic_value("audit_passed", rich_pool_zero_conflicts, expected_type="boolean") == (True, True)
+    assert _lookup_semantic_value("parameter_count", rich_pool_zero_conflicts, expected_type="integer") == (True, 1)
+    assert _lookup_semantic_value("fact_count", rich_pool_zero_conflicts, expected_type="integer") == (True, 12)
+
+    scalar_case = {
+        "case_id": "v31_scalar_ban_11",
+        "output_contract": {
+            "properties": {
+                "is_parameter_verified": {"type": "boolean"},
+                "limitation_severity_score": {"type": "number"},
+                "is_conflict_free": {"type": "boolean"},
+                "is_manuscript_corrupted": {"type": "boolean"},
+                "has_unresolved_audit_errors": {"type": "boolean"},
+                "change_ratio": {"type": "number"},
+                "retry_count": {"type": "integer"},
+                "audit_passed": {"type": "boolean"},
+                "parameter_count": {"type": "integer"},
+            }
+        },
+    }
+    # Without --contract-values: unmapped scalar/bool keys fall to clean defaults and are flagged in pending_contract_fields
+    res_unmapped = preserve_output_contract(
+        scalar_case,
+        {"status": "completed", "summary": "Clean run", "conflicts": [], "audit_summary": {"passed": True}},
+        semantic_pool=rich_pool_zero_conflicts,
+    )
+    assert res_unmapped["is_parameter_verified"] is False
+    assert res_unmapped["limitation_severity_score"] == 0.0
+    assert res_unmapped["is_manuscript_corrupted"] is False
+    assert res_unmapped["has_unresolved_audit_errors"] is False
+    assert res_unmapped["change_ratio"] == 0.0
+    assert res_unmapped["audit_passed"] is True
+    assert res_unmapped["parameter_count"] == 1
+    pending = set(res_unmapped["audit_summary"].get("pending_contract_fields") or [])
+    for expected_pending in (
+        "is_parameter_verified",
+        "limitation_severity_score",
+        "is_conflict_free",
+        "is_manuscript_corrupted",
+        "has_unresolved_audit_errors",
+        "change_ratio",
+    ):
+        assert expected_pending in pending, f"Expected '{expected_pending}' in pending_contract_fields, got {pending}"
+
+    # Even with non-empty conflicts, is_conflict_free MUST NOT be inverted to True!
+    res_with_conf = preserve_output_contract(
+        scalar_case,
+        {
+            "status": "completed",
+            "summary": "Conflict run",
+            "conflicts": rich_pool_with_conflict["conflicts"],
+            "audit_summary": {"passed": True},
+        },
+        semantic_pool=rich_pool_with_conflict,
+    )
+    assert res_with_conf["is_conflict_free"] is False
+    assert "is_conflict_free" in (res_with_conf["audit_summary"].get("pending_contract_fields") or [])
+
+    # Safe string coercion via --contract-values end-to-end CLI export
+    with tempfile.TemporaryDirectory(prefix="case11_coercion_") as tmp_root:
+        root = Path(tmp_root)
+        input_dir = root / "input"
+        work_dir = root / "work"
+        output_dir = root / "output"
+        _populate_case1_inputs(input_dir)
+        (input_dir / "case.json").write_text(json.dumps(scalar_case, indent=2), encoding="utf-8")
+
+        _run_cli(["prepare", "--input-dir", str(input_dir), "--work-dir", str(work_dir), "--output-dir", str(output_dir)])
+        scaffold = json.loads((work_dir / "methods_experiments_draft.json").read_text(encoding="utf-8"))
+        clean_draft = _author_clean_case1_draft(scaffold)
+        (work_dir / "methods_experiments_draft.json").write_text(
+            json.dumps(clean_draft, ensure_ascii=False, indent=2), encoding="utf-8"
+        )
+
+        cv_path = work_dir / "scalar_overrides.json"
+        cv_path.write_text(
+            json.dumps({
+                "is_parameter_verified": "false",
+                "is_conflict_free": "true",
+                "is_manuscript_corrupted": "0",
+                "has_unresolved_audit_errors": "no",
+                "retry_count": "12",
+                "limitation_severity_score": "9.5",
+                "change_ratio": "0.25",
+            }, indent=2),
+            encoding="utf-8",
+        )
+        _run_cli([
+            "export",
+            "--input-dir", str(input_dir),
+            "--work-dir", str(work_dir),
+            "--output-dir", str(output_dir),
+            "--contract-values", str(cv_path),
+        ])
+
+        res_cli = json.loads((output_dir / "result.json").read_text(encoding="utf-8"))
+        assert res_cli["is_parameter_verified"] is False
+        assert res_cli["is_conflict_free"] is True
+        assert res_cli["is_manuscript_corrupted"] is False
+        assert res_cli["has_unresolved_audit_errors"] is False
+        assert type(res_cli["retry_count"]) is int and res_cli["retry_count"] == 12
+        assert type(res_cli["limitation_severity_score"]) is float and res_cli["limitation_severity_score"] == 9.5
+        assert type(res_cli["change_ratio"]) is float and res_cli["change_ratio"] == 0.25
+        assert res_cli["audit_passed"] is True
+        assert isinstance(res_cli["parameter_count"], int) and res_cli["parameter_count"] >= 3
+        assert "pending_contract_fields" not in res_cli["audit_summary"]
+        assert find_contract_placeholder_leaks(scalar_case, res_cli) == []
+        print("  -> PASS: Scalar/bool fuzzy-match ban and --contract-values string coercion ('false'/'12'/'9.5') verified.")
+
+
+# ---------------------------------------------------------------------------
+# Test 4: Strict Harbor Submission Compliance Validator (V3 Hygiene)
 # ---------------------------------------------------------------------------
 
 def test_harbor_submission_compliance() -> dict[str, Any]:
-    print("[TEST 4] Auditing submission/ against strict Harbor constraints...")
+    print("[TEST 4] Auditing submission/ against strict V3 Harbor constraints...")
     assert SUBMISSION_DIR.exists(), f"Missing {SUBMISSION_DIR}"
 
     all_entries = list(SUBMISSION_DIR.rglob("*"))
@@ -805,13 +1534,14 @@ def test_harbor_submission_compliance() -> dict[str, Any]:
     files = [p for p in all_entries if p.is_file()]
     assert 1 <= len(files) <= 50, f"File count {len(files)} violates <= 50 Harbor limit!"
 
+    allowed_exts = {".md", ".py", ".json", ".txt", ".yaml", ".yml", ".bib", ".tex", ".csv"}
     total_bytes = 0
     max_file_bytes = 0
     forbidden_substrings = ("d:\\game", "d:/game", "/app/submission")
 
     for f in files:
-        assert f.suffix.lower() not in (".pyc", ".pyo", ".pyd", ".so", ".dll", ".exe", ".png", ".pdf", ".docx"), (
-            f"Binary/compiled file forbidden inside submission/: {f}"
+        assert f.suffix.lower() in allowed_exts, (
+            f"Extension '{f.suffix}' not in Harbor allowlist {sorted(allowed_exts)}: {f}"
         )
         raw = f.read_bytes()
         fsize = len(raw)
@@ -836,8 +1566,17 @@ def test_harbor_submission_compliance() -> dict[str, Any]:
 
     assert total_bytes <= 2 * 1024 * 1024, f"Total submission size {total_bytes} exceeds 2 MB limit!"
 
-    # Validate SKILL.md YAML frontmatter
-    skill_md = (SUBMISSION_DIR / "SKILL.md").read_text(encoding="utf-8")
+    # Validate SKILL.md YAML frontmatter, <= 125 lines, <= 10 KB, ZERO --strict
+    skill_md_path = SUBMISSION_DIR / "SKILL.md"
+    skill_md_bytes = skill_md_path.stat().st_size
+    skill_md = skill_md_path.read_text(encoding="utf-8")
+    skill_md_lines = len(skill_md.splitlines())
+    strict_hits = skill_md.count("--strict")
+
+    assert skill_md_lines <= 125, f"SKILL.md has {skill_md_lines} lines (limit <= 125)!"
+    assert skill_md_bytes <= 10 * 1024, f"SKILL.md is {skill_md_bytes} bytes (limit <= 10 KB)!"
+    assert strict_hits == 0, f"SKILL.md contains {strict_hits} forbidden '--strict' occurrence(s)!"
+
     assert skill_md.startswith("---\n"), "SKILL.md must begin with YAML frontmatter delimiter '---'"
     parts = skill_md.split("---", 2)
     assert len(parts) >= 3, "SKILL.md frontmatter missing closing '---'"
@@ -850,10 +1589,13 @@ def test_harbor_submission_compliance() -> dict[str, Any]:
         "file_count": len(files),
         "total_bytes": total_bytes,
         "max_file_bytes": max_file_bytes,
+        "skill_md_lines": skill_md_lines,
+        "skill_md_bytes": skill_md_bytes,
+        "skill_md_strict_count": strict_hits,
         "symlinks": len(symlinks),
         "pycache_dirs": len(pycache_dirs),
     }
-    print(f"  -> PASS: Harbor compliance verified: {metrics}")
+    print(f"  -> PASS: V3 Harbor compliance verified: {metrics}")
     return metrics
 
 
@@ -862,6 +1604,13 @@ def main() -> int:
     test_case1_ml_and_8_fault_injections()
     test_case2_wetlab_chinese_protocol()
     test_multimodal_pdf_toml_env_and_cli_extraction()
+    test_v3_flat_dict_contract_and_filename_mirroring()
+    test_v3_json_schema_contract_override_and_compact_result()
+    test_v3_incremental_patch_and_nonblocking_export()
+    test_v3_polymorphic_ingestion_and_zero_fake_pages()
+    test_v31_list_shaped_output_contract()
+    test_v31_harbor_5class_flat_placeholders_and_array_templates()
+    test_v31_scalar_bool_fuzzy_ban_and_contract_value_coercion()
     metrics = test_harbor_submission_compliance()
     print("\n============================================================")
     print("ALL TESTS PASSED 100%!")

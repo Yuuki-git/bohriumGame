@@ -16,6 +16,7 @@ from common import (
     SCHEMA_VERSION,
     SKILL_NAME,
     analyze_language_profile,
+    compact_result_payload,
     detect_spelling_variants,
     load_style_profiles,
     preserve_output_contract,
@@ -25,7 +26,7 @@ from common import (
     write_json_atomic,
 )
 
-MANUSCRIPT_EXTS = {".md", ".markdown", ".txt", ".tex", ".docx", ".pdf", ".json"}
+MANUSCRIPT_EXTS = {".md", ".markdown", ".txt", ".tex", ".docx", ".pdf", ".json", ".xml", ".nxml", ".html", ".htm"}
 GLOSSARY_NAME_HINTS = ("glossary", "terminology", "terms", "lexicon", "style", "dict", "术语", "词汇", "风格")
 
 
@@ -93,11 +94,24 @@ def _extract_json_manuscript_text(data: Any) -> str:
     if isinstance(data, str):
         return data
     if isinstance(data, dict):
-        for key in ("manuscript", "text", "content", "draft", "body", "abstract", "source_text"):
+        for key in ("manuscript", "text", "content", "draft", "body", "source_text", "passage"):
             if key in data and isinstance(data[key], str) and data[key].strip():
                 return data[key]
+
+        title = str(data.get("title") or "").strip()
+        abstract = str(data.get("abstract") or "").strip() if isinstance(data.get("abstract"), str) else ""
+
         if "sections" in data and isinstance(data["sections"], list):
             chunks: List[str] = []
+            if title:
+                chunks.append(f"# {title}")
+            has_abs_sec = any(
+                isinstance(s, dict) and str(s.get("heading") or s.get("title") or "").strip().lower() == "abstract"
+                for s in data["sections"]
+            )
+            if abstract and not has_abs_sec:
+                chunks.append("## Abstract")
+                chunks.append(abstract)
             for sec in data["sections"]:
                 if isinstance(sec, dict):
                     heading = sec.get("heading") or sec.get("title") or ""
@@ -106,10 +120,90 @@ def _extract_json_manuscript_text(data: Any) -> str:
                         chunks.append(f"## {heading}")
                     if body:
                         chunks.append(str(body))
-                elif isinstance(sec, str):
-                    chunks.append(sec)
-            return "\n\n".join(chunks)
+                    elif isinstance(sec.get("paragraphs"), list):
+                        for p in sec["paragraphs"]:
+                            pt = p.get("text") or p.get("content") if isinstance(p, dict) else str(p)
+                            if pt and str(pt).strip():
+                                chunks.append(str(pt).strip())
+                elif isinstance(sec, str) and sec.strip():
+                    chunks.append(sec.strip())
+            if chunks:
+                return "\n\n".join(chunks)
+
+        if "paragraphs" in data and isinstance(data["paragraphs"], list):
+            chunks = []
+            if title:
+                chunks.append(f"# {title}")
+            if abstract:
+                chunks.append("## Abstract")
+                chunks.append(abstract)
+            last_sec = ""
+            for p in data["paragraphs"]:
+                if isinstance(p, dict):
+                    sec_name = str(p.get("section") or p.get("heading") or "").strip()
+                    if sec_name and sec_name != last_sec:
+                        chunks.append(f"## {sec_name}")
+                        last_sec = sec_name
+                    pt = p.get("text") or p.get("content")
+                    if pt and str(pt).strip():
+                        chunks.append(str(pt).strip())
+                elif isinstance(p, str) and p.strip():
+                    chunks.append(p.strip())
+            if chunks:
+                return "\n\n".join(chunks)
+
+        if abstract:
+            return f"# {title}\n\n## Abstract\n\n{abstract}" if title else abstract
     return ""
+
+
+def _extract_xml_or_html_text(path: Path) -> str:
+    import html as html_mod
+    import xml.etree.ElementTree as ET
+
+    raw, _, _ = read_text_with_meta(path)
+    if path.suffix.lower() in (".xml", ".nxml"):
+        try:
+            root = ET.fromstring(raw)
+            chunks: List[str] = []
+
+            def _walk_xml(node: ET.Element, in_para: bool = False, in_ref_list: bool = False) -> None:
+                tag = node.tag.split("}", 1)[-1].lower()
+                if tag == "ref-list" or in_ref_list:
+                    return
+                if tag == "article-title":
+                    t = re.sub(r"\s+", " ", "".join(node.itertext())).strip()
+                    if t:
+                        chunks.append(f"# {t}")
+                    return
+                if tag == "title":
+                    t = re.sub(r"\s+", " ", "".join(node.itertext())).strip()
+                    if t:
+                        chunks.append(f"## {t}")
+                    return
+                if tag == "abstract":
+                    has_title = any(c.tag.split("}", 1)[-1].lower() == "title" for c in list(node))
+                    if not has_title:
+                        chunks.append("## Abstract")
+                    for child in list(node):
+                        _walk_xml(child, in_para=in_para, in_ref_list=in_ref_list)
+                    return
+                if tag == "p" and not in_para:
+                    t = re.sub(r"\s+", " ", "".join(node.itertext())).strip()
+                    if t:
+                        chunks.append(t)
+                    return
+                for child in list(node):
+                    _walk_xml(child, in_para=in_para or (tag == "p"), in_ref_list=in_ref_list)
+
+            _walk_xml(root)
+            if chunks:
+                return "\n\n".join(chunks)
+        except Exception:
+            pass
+    cleaned = re.sub(r"<(script|style)[^>]*>.*?</\1>", "", raw, flags=re.DOTALL | re.IGNORECASE)
+    cleaned = re.sub(r"</?(?:p|div|br|h[1-6]|li)[^>]*>", "\n\n", cleaned, flags=re.IGNORECASE)
+    return html_mod.unescape(re.sub(r"<[^>]+>", " ", cleaned))
 
 
 def _read_manuscript_preview(path: Path) -> Tuple[str, str, str, List[Dict[str, Any]]]:
@@ -120,6 +214,10 @@ def _read_manuscript_preview(path: Path) -> Tuple[str, str, str, List[Dict[str, 
     if ext == ".pdf":
         txt, anom = _extract_pdf_preview(path)
         return txt, "pdf", "binary-pdf", anom
+    if ext in (".xml", ".nxml", ".html", ".htm"):
+        _, enc, anom = read_text_with_meta(path)
+        txt = _extract_xml_or_html_text(path)
+        return txt, "markdown", enc, anom
     txt, enc, anom = read_text_with_meta(path)
     if ext == ".tex":
         return txt, "latex", enc, anom
@@ -143,19 +241,24 @@ def _is_glossary_filename(path: Path) -> bool:
 
 def _discover_files(input_dir: Path, case_data: Dict[str, Any]) -> Tuple[List[Path], List[Path]]:
     manuscripts: List[Path] = []
+    explicit_primaries: set[Path] = set()
     glossaries: List[Path] = []
     seen: set[Path] = set()
 
-    def _register(p: Path, force_glossary: bool = False) -> None:
+    def _register(p: Path, force_glossary: bool = False, is_explicit_primary: bool = False) -> None:
         rp = p.resolve()
         if not rp.is_file() or rp in seen:
+            if is_explicit_primary and rp.is_file():
+                explicit_primaries.add(rp)
             return
-        if rp.name.lower() in ("case.json", "task.md", "instructions.md", "prompt.md"):
+        if rp.name.lower() in ("case.json", "task.md", "instructions.md", "prompt.md", "corpus-manifest.json"):
             return
         seen.add(rp)
         if force_glossary or _is_glossary_filename(rp):
             glossaries.append(rp)
         elif rp.suffix.lower() in MANUSCRIPT_EXTS:
+            if is_explicit_primary:
+                explicit_primaries.add(rp)
             manuscripts.append(rp)
 
     # First prioritize explicitly referenced paths inside case.json
@@ -165,7 +268,7 @@ def _discover_files(input_dir: Path, case_data: Dict[str, Any]) -> Tuple[List[Pa
             cand = Path(val)
             if not cand.is_absolute():
                 cand = input_dir / cand
-            _register(cand)
+            _register(cand, is_explicit_primary=True)
 
     for key in ("materials", "files", "inputs", "artifacts", "documents"):
         val = case_data.get(key)
@@ -177,7 +280,11 @@ def _discover_files(input_dir: Path, case_data: Dict[str, Any]) -> Tuple[List[Pa
                     if not cand.is_absolute():
                         cand = input_dir / cand
                     role = str(item.get("role", "")).lower() if isinstance(item, dict) else ""
-                    _register(cand, force_glossary=("gloss" in role or "term" in role or "style" in role))
+                    _register(
+                        cand,
+                        force_glossary=("gloss" in role or "term" in role or "style" in role),
+                        is_explicit_primary=("primary" in role or "manuscript" in role),
+                    )
 
     for key in ("glossary_file", "glossary_path", "terminology_file", "style_file"):
         val = case_data.get(key)
@@ -187,15 +294,49 @@ def _discover_files(input_dir: Path, case_data: Dict[str, Any]) -> Tuple[List[Pa
                 cand = input_dir / cand
             _register(cand, force_glossary=True)
 
+    # Also inspect corpus-manifest.json if present for referenced material files
+    corpus_manifest = input_dir / "corpus-manifest.json"
+    if corpus_manifest.is_file():
+        try:
+            cm_obj = read_json(corpus_manifest)
+            if isinstance(cm_obj, dict):
+                for key in ("primary_material", "primary", "manuscript"):
+                    val = cm_obj.get(key)
+                    raw_p = val if isinstance(val, str) else (val.get("path") if isinstance(val, dict) else None)
+                    if isinstance(raw_p, str) and raw_p.strip():
+                        cand = Path(raw_p)
+                        if not cand.is_absolute():
+                            cand = input_dir / cand
+                        _register(cand, is_explicit_primary=True)
+                for key in ("materials", "documents", "files", "items"):
+                    val = cm_obj.get(key)
+                    if isinstance(val, list):
+                        for item in val:
+                            raw_p = item if isinstance(item, str) else (item.get("path") if isinstance(item, dict) else None)
+                            if isinstance(raw_p, str) and raw_p.strip():
+                                cand = Path(raw_p)
+                                if not cand.is_absolute():
+                                    cand = input_dir / cand
+                                role = str(item.get("role", "")).lower() if isinstance(item, dict) else ""
+                                _register(cand, is_explicit_primary=("primary" in role))
+        except Exception:
+            pass
+
     # Recursive discovery across input_dir
     if input_dir.exists():
         for p in sorted(input_dir.rglob("*")):
             if p.is_file():
                 _register(p)
 
-    # Prioritize structured editable formats over PDF if both exist
-    format_rank = {".tex": 0, ".md": 1, ".markdown": 1, ".docx": 2, ".txt": 3, ".json": 4, ".pdf": 5}
-    manuscripts.sort(key=lambda x: (format_rank.get(x.suffix.lower(), 9), str(x)))
+    # Prioritize explicit primary declarations, then structured editable formats over PDF
+    format_rank = {
+        ".tex": 0, ".md": 1, ".markdown": 1, ".docx": 2,
+        ".xml": 3, ".nxml": 3, ".html": 4, ".htm": 4,
+        ".txt": 5, ".json": 6, ".pdf": 7,
+    }
+    manuscripts.sort(
+        key=lambda x: (0 if x in explicit_primaries else 1, format_rank.get(x.suffix.lower(), 9), str(x))
+    )
     return manuscripts, glossaries
 
 
@@ -411,6 +552,13 @@ def bootstrap_case(input_dir: Path, work_dir: Path, output_dir: Path) -> Dict[st
     write_json_atomic(work_dir / "manifest.json", manifest)
 
     # Early honest partial checkpoint in /app/output/result.json
+    early_uncertainties = uncertainty + [
+        {
+            "category": "partial_checkpoint",
+            "severity": "info",
+            "detail": "Early bootstrap checkpoint written prior to segmentation, polishing, audit, and export.",
+        }
+    ]
     early_payload = preserve_output_contract(
         case_data,
         {
@@ -440,17 +588,20 @@ def bootstrap_case(input_dir: Path, work_dir: Path, output_dir: Path) -> Dict[st
             "terminology_summary": {},
             "audit_summary": {"passed": False, "note": "Audit not yet executed."},
             "change_records": [],
-            "uncertainty": uncertainty
-            + [
-                {
-                    "category": "partial_checkpoint",
-                    "severity": "info",
-                    "detail": "Early bootstrap checkpoint written prior to segmentation, polishing, audit, and export.",
-                }
-            ],
+            "uncertainty": early_uncertainties,
             "author_confirmation_items": [],
         },
+        auto_alias_pool={
+            "verdict": "partial",
+            "artifacts": [],
+            "deliverables_files": [],
+            "evidence_locations": [],
+            "unreported": early_uncertainties,
+            "gaps": early_uncertainties,
+            "uncertainty": early_uncertainties,
+        },
     )
+    early_payload, _, _ = compact_result_payload(early_payload, max_bytes=58000)
     write_json_atomic(output_dir / "result.json", early_payload)
     return manifest
 

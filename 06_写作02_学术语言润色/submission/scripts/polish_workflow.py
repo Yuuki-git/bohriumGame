@@ -2,11 +2,12 @@
 """Unified CLI orchestrator for the academic-language-polishing Harbor skill.
 
 Subcommands:
-  prepare    - Bootstrap case inputs, detect genre/glossary, segment manuscript, scaffold bounded batches, write early partial result.json
-  lock-terms - Merge supplied glossary + mined terms/acronyms, flag internal conflicts, emit terminology_locked.json
-  audit      - Run deterministic 8-axis polishing audit (--strict exits 1 on any CRITICAL/ERROR)
-  export     - Reassemble clean manuscript in original format + sentence change log + confirmation checklist + Harbor result.json
-  status     - Report current batch completion and audit state
+  prepare     - Bootstrap case inputs, detect genre/glossary, segment manuscript, scaffold bounded batches, write early partial result.json
+  lock-terms  - Merge supplied glossary + mined terms/acronyms, flag internal conflicts, emit terminology_locked.json
+  apply-edits - Sparsely patch only modified sent_ids onto no_change scaffolds (preserves untouched sentences verbatim)
+  audit       - Run deterministic 8-axis polishing audit (--strict exits 1 on any CRITICAL/ERROR)
+  export      - Non-blocking export of clean manuscript, sentence change log, checklist, and compact Harbor result.json
+  status      - Report current batch completion and audit state
 """
 
 from __future__ import annotations
@@ -21,10 +22,132 @@ from typing import List, Optional
 
 from audit_polishing import audit_polishing
 from case_bootstrap import bootstrap_case
-from common import read_json
+from common import read_json, write_json_atomic
 from export_polished import export_polished
 from lock_terminology import lock_terminology
 from segment_manuscript import segment_manuscript
+
+
+def apply_sparse_edits(
+    work_dir: Path,
+    edits_file: Path,
+    target_batch: Optional[str] = None,
+    materialize_other_batches: bool = True,
+) -> dict:
+    """Apply sparse sent_id patches onto scaffold-backed batch_*_polished.json files.
+
+    Unmentioned sentences are preserved verbatim as `no_change`, eliminating the need
+    for DeepSeek to re-emit unchanged sentences and cutting output tokens by >70%.
+    When `--batch` targets one batch on a multi-batch manuscript, any other batch
+    that has not yet been materialized is automatically materialized from its
+    `no_change` scaffold (unless `materialize_other_batches=False`) so clean
+    batches never cause partial export degradation.
+    """
+    units = read_json(work_dir / "manuscript_units.json")
+    raw = read_json(edits_file)
+
+    patch_map: dict = {}
+    if isinstance(raw, dict) and isinstance(raw.get("edits"), list):
+        for item in raw["edits"]:
+            if isinstance(item, dict) and item.get("sent_id"):
+                patch_map[str(item["sent_id"]).strip()] = item
+    elif isinstance(raw, list):
+        for item in raw:
+            if isinstance(item, dict) and item.get("sent_id"):
+                patch_map[str(item["sent_id"]).strip()] = item
+    elif isinstance(raw, dict):
+        for sid, val in raw.items():
+            if isinstance(val, dict):
+                cp = dict(val)
+                cp.setdefault("sent_id", str(sid).strip())
+                patch_map[str(sid).strip()] = cp
+            elif isinstance(val, str):
+                patch_map[str(sid).strip()] = {"sent_id": str(sid).strip(), "polished": val}
+
+    known_sids = {s["sent_id"] for s in units.get("sentences", [])}
+    unknown_sids = sorted(sid for sid in patch_map if sid not in known_sids)
+
+    batches_updated = 0
+    batches_materialized = 0
+    patched_count = 0
+    total_sents_in_scope = 0
+
+    for binfo in units.get("batch_plan", []):
+        bid = binfo["batch_id"]
+        scaff_path = Path(binfo["scaffold_path"])
+        pol_path = Path(binfo["polished_path"])
+        if target_batch and bid != target_batch:
+            if materialize_other_batches and not pol_path.is_file() and scaff_path.is_file():
+                scaff_doc = read_json(scaff_path)
+                scaff_edits = scaff_doc.get("edits", [])
+                for entry in scaff_edits:
+                    if not entry.get("edit_types"):
+                        entry["edit_types"] = ["no_change"]
+                    if not entry.get("rationale") and str(entry.get("polished", "")).strip() == str(entry.get("original", "")).strip():
+                        entry["rationale"] = "Retained verbatim under minimal-edit policy."
+                write_json_atomic(pol_path, {"batch_id": bid, "edits": scaff_edits})
+                batches_materialized += 1
+            continue
+        base_doc = read_json(pol_path) if pol_path.is_file() else read_json(scaff_path)
+        edits_list = base_doc.get("edits", [])
+        for entry in edits_list:
+            total_sents_in_scope += 1
+            sid = str(entry.get("sent_id", "")).strip()
+            if sid in patch_map:
+                p = patch_map[sid]
+                orig = str(entry.get("original", ""))
+                new_pol = str(p.get("polished", entry.get("polished", orig)))
+                entry["polished"] = new_pol
+                if "edit_types" in p and isinstance(p["edit_types"], list) and p["edit_types"]:
+                    entry["edit_types"] = list(p["edit_types"])
+                elif "edit_types" in p and isinstance(p["edit_types"], str) and p["edit_types"].strip():
+                    entry["edit_types"] = [p["edit_types"].strip()]
+                elif new_pol.strip() == orig.strip():
+                    entry["edit_types"] = ["no_change"]
+                elif entry.get("edit_types") == ["no_change"]:
+                    entry["edit_types"] = []
+                if "rationale" in p:
+                    entry["rationale"] = str(p["rationale"])
+                elif new_pol.strip() == orig.strip() and not entry.get("rationale"):
+                    entry["rationale"] = "Retained verbatim under minimal-edit policy."
+                if "needs_author_confirmation" in p:
+                    entry["needs_author_confirmation"] = bool(p["needs_author_confirmation"])
+                if "confirmation_note" in p:
+                    entry["confirmation_note"] = str(p["confirmation_note"])
+                patched_count += 1
+            else:
+                # Ensure default clean no_change baseline
+                if not entry.get("edit_types"):
+                    entry["edit_types"] = ["no_change"]
+                if not entry.get("rationale") and str(entry.get("polished", "")).strip() == str(entry.get("original", "")).strip():
+                    entry["rationale"] = "Retained verbatim under minimal-edit policy."
+        write_json_atomic(pol_path, {"batch_id": bid, "edits": edits_list})
+        batches_updated += 1
+
+    return {
+        "batches_updated": batches_updated,
+        "batches_materialized": batches_materialized,
+        "total_sentences_covered": total_sents_in_scope,
+        "patched_sentences": patched_count,
+        "untouched_no_change_sentences": max(0, total_sents_in_scope - patched_count),
+        "unknown_sent_ids": unknown_sids,
+    }
+
+
+def cmd_apply_edits(args: argparse.Namespace) -> int:
+    res = apply_sparse_edits(
+        args.work_dir,
+        args.edits_file,
+        args.batch,
+        materialize_other_batches=not getattr(args, "no_materialize_other_batches", False),
+    )
+    extra = f" materialized_other_batches={res['batches_materialized']}" if res["batches_materialized"] else ""
+    print(
+        f"[apply-edits] batches={res['batches_updated']} covered={res['total_sentences_covered']} "
+        f"patched={res['patched_sentences']} untouched_no_change={res['untouched_no_change_sentences']} "
+        f"unknown={len(res['unknown_sent_ids'])}{extra}"
+    )
+    return 0
 
 
 def cmd_prepare(args: argparse.Namespace) -> int:
@@ -70,11 +193,15 @@ def cmd_audit(args: argparse.Namespace) -> int:
 
 
 def cmd_export(args: argparse.Namespace) -> int:
-    res = export_polished(args.work_dir, args.output_dir, args.polished_file, args.allow_partial)
+    res = export_polished(args.work_dir, args.output_dir, args.polished_file, args.allow_partial, args.contract_values)
+    deliv = res.get("deliverables")
+    ms_out = deliv.get("polished_manuscript") if isinstance(deliv, dict) else (deliv[0] if isinstance(deliv, list) and deliv else deliv)
+    aud_s = res.get("audit_summary")
+    aud_passed = aud_s.get("passed") if isinstance(aud_s, dict) else res.get("audit_passed")
     print(
         f"[export] case_id={res['case_id']} status={res['status']} "
-        f"manuscript={res['deliverables']['polished_manuscript']} "
-        f"audit_passed={res['audit_summary']['passed']}"
+        f"manuscript={ms_out} "
+        f"audit_passed={aud_passed}"
     )
     return 0
 
@@ -118,6 +245,17 @@ def build_parser() -> argparse.ArgumentParser:
     p_lock.add_argument("--overrides", default=None, type=Path)
     p_lock.set_defaults(func=cmd_lock_terms)
 
+    p_ap = sub.add_parser("apply-edits", help="Sparsely patch only modified sent_ids onto no_change scaffolds.")
+    p_ap.add_argument("--work-dir", default="/app/work", type=Path)
+    p_ap.add_argument("--edits-file", required=True, type=Path)
+    p_ap.add_argument("--batch", default=None, type=str)
+    p_ap.add_argument(
+        "--no-materialize-other-batches",
+        action="store_true",
+        help="When --batch is specified, do not auto-materialize missing sibling batches from no_change scaffolds.",
+    )
+    p_ap.set_defaults(func=cmd_apply_edits)
+
     p_aud = sub.add_parser("audit", help="Run deterministic 8-axis polishing audit.")
     p_aud.add_argument("--work-dir", default="/app/work", type=Path)
     p_aud.add_argument("--polished-file", default=None, type=Path)
@@ -129,6 +267,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_exp.add_argument("--output-dir", default="/app/output", type=Path)
     p_exp.add_argument("--polished-file", default=None, type=Path)
     p_exp.add_argument("--allow-partial", action="store_true")
+    p_exp.add_argument("--contract-values", default=None, type=Path)
     p_exp.set_defaults(func=cmd_export)
 
     p_st = sub.add_parser("status", help="Display current workflow progress.")

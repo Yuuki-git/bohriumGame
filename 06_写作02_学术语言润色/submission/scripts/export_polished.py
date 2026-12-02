@@ -9,7 +9,8 @@ import sys
 sys.dont_write_bytecode = True
 
 import argparse
-import shutil
+import csv
+import io
 import subprocess
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -19,7 +20,10 @@ from common import (
     SCHEMA_VERSION,
     SKILL_NAME,
     classify_epistemic_strength,
+    compact_result_payload,
     compute_edit_ratio,
+    discover_requested_output_files,
+    find_contract_placeholder_leaks,
     generate_word_diff,
     preserve_output_contract,
     probe_environment,
@@ -298,6 +302,7 @@ def export_polished(
     output_dir: Path,
     polished_file: Optional[Path] = None,
     allow_partial: bool = False,
+    contract_values_path: Optional[Path] = None,
 ) -> Dict[str, Any]:
     output_dir.mkdir(parents=True, exist_ok=True)
     manifest = read_json(work_dir / "manifest.json")
@@ -529,8 +534,161 @@ def export_polished(
     else:
         status = "failed"
 
-    # 5. Build Harbor contract-preserving result.json
+    # 5. Auto-mirror explicit deliverable filenames requested in case.json / task.md
     case_data = manifest.get("case_data", {})
+    task_text = str(manifest.get("task_text") or "")
+    requested_files = discover_requested_output_files(case_data, task_text)
+    main_text_for_mirror = ""
+    main_ms_path = deliverables.get("polished_manuscript_markdown") or deliverables.get("polished_manuscript")
+    if main_ms_path and Path(main_ms_path).is_file() and Path(main_ms_path).suffix.lower() != ".docx":
+        main_text_for_mirror = Path(main_ms_path).read_text(encoding="utf-8", errors="replace")
+
+    standard_names = {
+        "result.json", "polished_manuscript.md", "polished_manuscript.tex", "polished_manuscript.txt",
+        "polished_manuscript.docx", "sentence_change_log.md", "sentence_change_log.json",
+        "terminology_registry.md", "terminology_registry.json", "author_confirmation_checklist.md",
+        "audit_report.md", "audit_report.json",
+    }
+    mirrored_files: List[str] = []
+    for rel in requested_files:
+        if rel in standard_names:
+            continue
+        dst = output_dir / rel
+        if dst.exists():
+            continue
+        ext = dst.suffix.lower()
+        low = dst.name.lower()
+        if ext in (".md", ".txt", ".tex"):
+            if "change" in low or "diff" in low or "log" in low:
+                write_text_atomic(dst, changelog_md.read_text(encoding="utf-8"))
+            elif "term" in low or "gloss" in low:
+                write_text_atomic(dst, term_md.read_text(encoding="utf-8"))
+            else:
+                write_text_atomic(dst, main_text_for_mirror or changelog_md.read_text(encoding="utf-8"))
+            mirrored_files.append(rel)
+        elif ext == ".json":
+            if "term" in low or "gloss" in low:
+                write_json_atomic(dst, locked)
+            else:
+                write_json_atomic(dst, {"case_id": manifest["case_id"], "records": change_records})
+            mirrored_files.append(rel)
+        elif ext == ".csv":
+            buf = io.StringIO()
+            if "term" in low or "gloss" in low:
+                writer = csv.writer(buf)
+                writer.writerow(["concept", "preferred_form", "acronym", "forbidden_variants", "authority", "needs_author_confirmation"])
+                for t in locked.get("terms", []):
+                    writer.writerow([
+                        t.get("concept", ""),
+                        t.get("preferred_form", ""),
+                        t.get("acronym", ""),
+                        "; ".join(t.get("forbidden_variants", [])),
+                        t.get("authority", ""),
+                        t.get("needs_author_confirmation", False),
+                    ])
+            else:
+                writer = csv.writer(buf)
+                writer.writerow(["sent_id", "section_path", "modified", "edit_types", "original", "polished", "rationale", "needs_author_confirmation"])
+                for r in change_records:
+                    writer.writerow([
+                        r["sent_id"],
+                        r["section_path"],
+                        r["modified"],
+                        "; ".join(r["edit_types"]),
+                        r["original"],
+                        r["polished"],
+                        r["rationale"],
+                        r["needs_author_confirmation"],
+                    ])
+            write_text_atomic(dst, buf.getvalue())
+            mirrored_files.append(rel)
+    if mirrored_files:
+        deliverables["mirrored_requested_files"] = mirrored_files
+
+    # 6. Build Harbor contract-preserving, zero-placeholder-leak compact result.json
+    explicit_cv = read_json(contract_values_path) if (contract_values_path and contract_values_path.is_file()) else None
+    summary_metrics_obj = {
+        "total_sentences": aud_sum["total_sentences"],
+        "covered_sentences": aud_sum["covered_sentences"],
+        "modified_sentences": aud_sum["modified_sentences"],
+        "unchanged_sentences": aud_sum["unchanged_sentences"],
+        "mean_edit_ratio": aud_sum["mean_edit_ratio"],
+        "author_confirmation_count": len(confirm_items),
+    }
+    audit_summary_obj = {
+        "passed": audit_report["passed"],
+        "critical_count": aud_sum["critical_count"],
+        "error_count": aud_sum["error_count"],
+        "warning_count": aud_sum["warning_count"],
+        "pillar_summary": audit_report.get("pillar_summary", {}),
+        "axis_counts": audit_report["axis_counts"],
+    }
+    verdict_val = "pass" if (status == "completed" and audit_report["passed"]) else ("partial" if status == "partial" else "fail")
+    deliverable_file_list: List[str] = []
+    for dv in deliverables.values():
+        if isinstance(dv, str) and dv.strip():
+            deliverable_file_list.append(dv)
+        elif isinstance(dv, list):
+            for item in dv:
+                if isinstance(item, str) and item.strip():
+                    deliverable_file_list.append(item)
+    src_label = Path(units["source_file"]).name if units.get("source_file") else manifest["case_id"]
+    ev_source_recs = [r for r in change_records if r["modified"]] or change_records[:10]
+    evidence_locations = [
+        {
+            "source_id": src_label,
+            "sent_id": r["sent_id"],
+            "section_path": r["section_path"],
+            "quote": r["original"][:240],
+            "polished": r["polished"][:240],
+        }
+        for r in ev_source_recs[:25]
+    ]
+    auto_alias_pool = {
+        "verdict": verdict_val,
+        "polished_text": main_text_for_mirror[:12000],
+        "polished_manuscript": main_text_for_mirror[:12000],
+        "polished_manuscript_path": deliverables.get("polished_manuscript") or "",
+        "revised_text": main_text_for_mirror[:12000],
+        "polished_draft": main_text_for_mirror[:12000],
+        "output_text": main_text_for_mirror[:12000],
+        "change_records": change_records,
+        "change_log": change_records,
+        "changes": change_records,
+        "edit_log": change_records,
+        "edits": change_records,
+        "terminology": locked,
+        "glossary": locked,
+        "terminology_registry": locked,
+        "author_confirmation_items": confirm_items,
+        "manual_review_items": confirm_items,
+        "confirmation_checklist": confirm_items,
+        "audit_summary": audit_summary_obj,
+        "audit_report": audit_summary_obj,
+        "audit_passed": audit_report["passed"],
+        "summary": summary_metrics_obj,
+        "summary_metrics": summary_metrics_obj,
+        "total_sentences": aud_sum["total_sentences"],
+        "modified_sentences": aud_sum["modified_sentences"],
+        "total_modified": aud_sum["modified_sentences"],
+        "unchanged_sentences": aud_sum["unchanged_sentences"],
+        "author_confirmation_count": len(confirm_items),
+        "mean_edit_ratio": aud_sum["mean_edit_ratio"],
+        "uncertainty": uncertainties,
+        "limitations": uncertainties,
+        "unreported": uncertainties,
+        "gaps": uncertainties,
+        "missing_items": uncertainties,
+        "unreported_items": uncertainties,
+        "evidence_locations": evidence_locations,
+        "evidence": evidence_locations,
+        "deliverables": deliverables,
+        "deliverables_files": deliverable_file_list,
+        "artifacts": deliverable_file_list,
+        "output_files": deliverable_file_list,
+        "files": deliverable_file_list,
+        "sources": manifest.get("sources", []),
+    }
     payload = preserve_output_contract(
         case_data,
         {
@@ -543,31 +701,28 @@ def export_polished(
             "language_profile": manifest["language_profile"],
             "sources": manifest.get("sources", []),
             "deliverables": deliverables,
-            "summary_metrics": {
-                "total_sentences": aud_sum["total_sentences"],
-                "covered_sentences": aud_sum["covered_sentences"],
-                "modified_sentences": aud_sum["modified_sentences"],
-                "unchanged_sentences": aud_sum["unchanged_sentences"],
-                "mean_edit_ratio": aud_sum["mean_edit_ratio"],
-                "author_confirmation_count": len(confirm_items),
-            },
+            "summary_metrics": summary_metrics_obj,
             "terminology_summary": {
                 "spelling_standard": locked.get("spelling_standard", "unspecified"),
                 "locked_terms_count": len(locked.get("terms", [])),
                 "locked_acronyms_count": len(locked.get("acronyms", [])),
                 "glossary_conflicts_count": len(locked.get("conflicts", [])),
             },
-            "audit_summary": {
-                "passed": audit_report["passed"],
-                "critical_count": aud_sum["critical_count"],
-                "error_count": aud_sum["error_count"],
-                "warning_count": aud_sum["warning_count"],
-                "axis_counts": audit_report["axis_counts"],
-            },
+            "audit_summary": audit_summary_obj,
             "change_records": change_records,
             "uncertainty": uncertainties,
             "author_confirmation_items": confirm_items,
         },
+        auto_alias_pool=auto_alias_pool,
+        contract_values=explicit_cv if isinstance(explicit_cv, dict) else None,
+    )
+    leaks = find_contract_placeholder_leaks(case_data, payload)
+    if leaks and isinstance(payload.get("audit_summary"), dict):
+        payload["audit_summary"]["contract_placeholder_leaks"] = leaks
+    payload, _, _ = compact_result_payload(
+        payload,
+        max_bytes=58000,
+        protected_keys=list(explicit_cv.keys()) if isinstance(explicit_cv, dict) else None,
     )
 
     write_json_atomic(output_dir / "result.json", payload)
@@ -580,12 +735,17 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--output-dir", default="/app/output", type=Path)
     parser.add_argument("--polished-file", default=None, type=Path)
     parser.add_argument("--allow-partial", action="store_true")
+    parser.add_argument("--contract-values", default=None, type=Path)
     args = parser.parse_args(argv)
-    res = export_polished(args.work_dir, args.output_dir, args.polished_file, args.allow_partial)
+    res = export_polished(args.work_dir, args.output_dir, args.polished_file, args.allow_partial, args.contract_values)
+    deliv = res.get("deliverables")
+    ms_out = deliv.get("polished_manuscript") if isinstance(deliv, dict) else (deliv[0] if isinstance(deliv, list) and deliv else deliv)
+    aud_s = res.get("audit_summary")
+    aud_passed = aud_s.get("passed") if isinstance(aud_s, dict) else res.get("audit_passed")
     print(
         f"[export] case_id={res['case_id']} status={res['status']} "
-        f"manuscript={res['deliverables']['polished_manuscript']} "
-        f"audit_passed={res['audit_summary']['passed']}"
+        f"manuscript={ms_out} "
+        f"audit_passed={aud_passed}"
     )
     return 0
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Unified CLI orchestrator for Methods & Experiments Section Writer."""
+"""Unified CLI orchestrator for Methods & Experiments Section Writer (V3)."""
 
 from __future__ import annotations
 
@@ -12,9 +12,10 @@ from pathlib import Path
 
 from audit_methods_experiments import run_audit
 from case_bootstrap import run_bootstrap
-from extract_artifacts import run_extraction
 from export_sections import run_export
+from extract_artifacts import run_extraction
 from init_section_scaffold import build_scaffold
+from patch_draft import apply_draft_patch, load_patch_payload
 
 
 def cmd_prepare(args: argparse.Namespace) -> int:
@@ -47,12 +48,38 @@ def cmd_scaffold(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_patch(args: argparse.Namespace) -> int:
+    val, basis = load_patch_payload(
+        patch_file=args.patch_file,
+        json_str=args.json_str,
+        text_file=args.text_file,
+        text_str=args.text_str,
+    )
+    res = apply_draft_patch(
+        args.work_dir,
+        section=args.section,
+        patch_value=val,
+        mode=args.mode,
+        upsert_id=args.upsert_id,
+        note=args.note,
+        source_basis=basis,
+    )
+    print(
+        f"[patch] OK | target={res['target']} | mode={res['mode']} | "
+        f"remaining_placeholders={res['remaining_placeholders']}"
+    )
+    return 0
+
+
 def cmd_audit(args: argparse.Namespace) -> int:
     report = run_audit(args.work_dir, strict=args.strict)
-    tag = "PASS" if report["passed"] else "FAIL"
-    print(f"[audit] {tag} | errors={report['error_count']} warnings={report['warning_count']}")
+    tag = "PASS" if report["passed"] else "REPAIR_NEEDED"
+    print(
+        f"[audit] {tag} | critical={report.get('critical_count', 0)} "
+        f"errors={report['error_count']} warnings={report['warning_count']}"
+    )
     for f in report["findings"]:
-        print(f"  - [{f['severity']}] {f['axis']}::{f['code']} @ {f['location']}: {f['message']}")
+        print(f"  - [{f.get('tier', 'HARD')}/{f['severity']}] {f['axis']}::{f['code']} @ {f['location']}: {f['message']}")
     if args.strict and not report["passed"]:
         return 1
     return 0
@@ -69,10 +96,11 @@ def cmd_export(args: argparse.Namespace) -> int:
         work_dir=args.work_dir,
         output_dir=args.output_dir,
         formats_override=formats,
+        contract_values_path=args.contract_values,
     )
     print(
         f"[export] status={result['status']} | deliverables={len(result['deliverables'])} | "
-        f"case_id={result['case_id']}"
+        f"audit_passed={result['audit_summary']['passed']} | case_id={result['case_id']}"
     )
     return 0
 
@@ -80,15 +108,31 @@ def cmd_export(args: argparse.Namespace) -> int:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="methods_workflow.py",
-        description="Source-grounded Methods & Experiments authoring, 8-axis auditing, and export workflow.",
+        description="Source-grounded Methods & Experiments authoring, incremental patching, 8-axis audit, and non-blocking export.",
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
-    p_prep = sub.add_parser("prepare", help="Bootstrap case, extract artifacts, and build initial scaffold.")
+    p_prep = sub.add_parser("prepare", help="Bootstrap case, extract polymorphic artifacts, and build initial scaffold.")
     p_prep.add_argument("--input-dir", required=True, type=Path, help="Input directory (/input)")
     p_prep.add_argument("--work-dir", required=True, type=Path, help="Working directory (/app/work)")
     p_prep.add_argument("--output-dir", required=True, type=Path, help="Output directory (/app/output)")
     p_prep.set_defaults(func=cmd_prepare)
+
+    p_patch = sub.add_parser(
+        "patch",
+        aliases=["patch-draft", "patch-section"],
+        help="Incrementally patch one section, subsection, or item in methods_experiments_draft.json.",
+    )
+    p_patch.add_argument("--work-dir", required=True, type=Path, help="Working directory (/app/work)")
+    p_patch.add_argument("--section", "--field", dest="section", default="", help="Dotted section/field path")
+    p_patch.add_argument("--patch-file", type=Path, default=None, help="JSON file with partial patch")
+    p_patch.add_argument("--json", dest="json_str", default=None, help="Inline JSON patch string")
+    p_patch.add_argument("--text-file", type=Path, default=None, help="Markdown/text file for prose section patch")
+    p_patch.add_argument("--text", dest="text_str", default=None, help="Inline raw text/markdown string")
+    p_patch.add_argument("--mode", choices=("merge", "replace", "append", "upsert"), default="merge")
+    p_patch.add_argument("--upsert-id", default="", help="Optional item ID (S1, P01, LIM1, etc.) for list upsert")
+    p_patch.add_argument("--note", default="", help="Optional change_log rationale")
+    p_patch.set_defaults(func=cmd_patch)
 
     p_ext = sub.add_parser("extract", help="Re-run ground-truth fact and conflict/gap extraction.")
     p_ext.add_argument("--input-dir", required=True, type=Path, help="Input directory (/input)")
@@ -99,12 +143,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_scaf.add_argument("--work-dir", required=True, type=Path, help="Working directory (/app/work)")
     p_scaf.set_defaults(func=cmd_scaffold)
 
-    p_aud = sub.add_parser("audit", help="Run 8-axis deterministic verification gate.")
+    p_aud = sub.add_parser("audit", help="Run 8-axis deterministic audit (writes audit_report.json & audit_report.md).")
     p_aud.add_argument("--work-dir", required=True, type=Path, help="Working directory (/app/work)")
-    p_aud.add_argument("--strict", action="store_true", help="Return non-zero exit code if any ERROR exists")
+    p_aud.add_argument("--strict", action="store_true", help="Exit 1 if any HARD (CRITICAL/ERROR) finding exists")
     p_aud.set_defaults(func=cmd_audit)
 
-    p_exp = sub.add_parser("export", help="Export manuscript(s), tables, checklists, previews, and result.json.")
+    p_exp = sub.add_parser("export", help="Non-blocking export of manuscripts, tables, checklists, previews, and result.json.")
     p_exp.add_argument("--input-dir", required=False, default=None, type=Path, help="Optional input directory (/input)")
     p_exp.add_argument("--work-dir", required=True, type=Path, help="Working directory (/app/work)")
     p_exp.add_argument("--output-dir", required=True, type=Path, help="Output directory (/app/output)")
@@ -113,6 +157,13 @@ def build_parser() -> argparse.ArgumentParser:
         required=False,
         default="",
         help="Optional comma-separated formats override (e.g., md,tex,docx)",
+    )
+    p_exp.add_argument(
+        "--contract-values",
+        required=False,
+        default=None,
+        type=Path,
+        help="Optional JSON file overriding bespoke output_contract top-level fields",
     )
     p_exp.set_defaults(func=cmd_export)
 

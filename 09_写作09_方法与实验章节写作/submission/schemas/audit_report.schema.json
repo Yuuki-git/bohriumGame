@@ -50,7 +50,8 @@
         "required": ["axis", "severity", "code", "location", "message", "remediation"],
         "properties": {
           "axis": { "type": "string" },
-          "severity": { "type": "string", "enum": ["ERROR", "WARNING"] },
+          "tier": { "type": "string", "enum": ["HARD", "SOFT"] },
+          "severity": { "type": "string", "enum": ["CRITICAL", "ERROR", "WARNING"] },
           "code": { "type": "string" },
           "location": { "type": "string" },
           "message": { "type": "string" },

@@ -18,12 +18,15 @@ import subprocess
 import tempfile
 from typing import Any
 
-from audit_methods_experiments import run_audit
+from audit_methods_experiments import render_audit_report_markdown, run_audit
 from common import (
     atomic_write_json,
     atomic_write_text,
+    extract_explicit_output_filenames,
+    find_contract_placeholder_leaks,
     load_json,
     preserve_output_contract,
+    read_text_resilient,
     utc_now_iso,
 )
 
@@ -874,105 +877,237 @@ def build_traceability_ledger(draft: dict[str, Any], extracted: dict[str, Any], 
     }
 
 
+def _build_methods_and_experiments_slices(draft: dict[str, Any], full_md: str) -> tuple[str, str, list[dict[str, Any]]]:
+    """Build clean methods_draft, experiments_draft, and structured sections summary for semantic output_contract mapping."""
+    prose = draft.get("prose_sections") or {}
+    is_zh = draft.get("language") == "zh"
+    L = _labels(is_zh)
+
+    m_lines = [f"## {L['sec1']}", "", str(prose.get("methods_overview_and_steps") or "").strip(), ""]
+    for step in draft.get("method_steps", []):
+        m_lines.append(
+            f"- **{step.get('step_id', '')}: {step.get('title', '')}** — "
+            f"{step.get('inputs', '')} -> {step.get('operation', '')} -> {step.get('outputs', '')} "
+            f"[{step.get('criterion_or_check', '')}]"
+        )
+    methods_draft = "\n".join(m_lines).strip()
+
+    e_parts = [
+        f"## {L['sec2']}\n\n{str(prose.get('experimental_setup_and_regimes') or '').strip()}",
+        f"## {L['sec4']}\n\n{str(prose.get('datasets_or_materials_description') or '').strip()}",
+        f"## {L['sec5']}\n\n{str(prose.get('baselines_metrics_and_protocol') or '').strip()}",
+        f"## {L['sec6']}\n\n{str(prose.get('reproducibility_and_limitations_prose') or '').strip()}",
+    ]
+    experiments_draft = "\n\n".join(p for p in e_parts if p).strip()
+
+    sections = [
+        {
+            "section_id": "sec1",
+            "title": L["sec1"],
+            "prose_key": "methods_overview_and_steps",
+            "item_count": len(draft.get("method_steps", [])),
+            "char_count": len(str(prose.get("methods_overview_and_steps") or "")),
+        },
+        {
+            "section_id": "sec2",
+            "title": L["sec2"],
+            "prose_key": "experimental_setup_and_regimes",
+            "item_count": 3,
+            "char_count": len(str(prose.get("experimental_setup_and_regimes") or "")),
+        },
+        {
+            "section_id": "sec3",
+            "title": L["sec3"],
+            "prose_key": "parameter_table",
+            "item_count": len(draft.get("parameter_table", [])),
+            "char_count": len(full_md),
+        },
+        {
+            "section_id": "sec4",
+            "title": L["sec4"],
+            "prose_key": "datasets_or_materials_description",
+            "item_count": len(draft.get("datasets_or_materials", [])),
+            "char_count": len(str(prose.get("datasets_or_materials_description") or "")),
+        },
+        {
+            "section_id": "sec5",
+            "title": L["sec5"],
+            "prose_key": "baselines_metrics_and_protocol",
+            "item_count": len(draft.get("baselines_and_controls", [])),
+            "char_count": len(str(prose.get("baselines_metrics_and_protocol") or "")),
+        },
+        {
+            "section_id": "sec6",
+            "title": L["sec6"],
+            "prose_key": "reproducibility_and_limitations_prose",
+            "item_count": len(((draft.get("reproducibility_and_limitations") or {}).get("concrete_limitations") or [])),
+            "char_count": len(str(prose.get("reproducibility_and_limitations_prose") or "")),
+        },
+    ]
+    return methods_draft, experiments_draft, sections
+
+
+def _load_optional_json(path: Path, default: Any) -> Any:
+    if path.exists():
+        try:
+            return load_json(path)
+        except Exception:
+            return default
+    return default
+
+
 def run_export(
     *,
     input_dir: Path | None,
     work_dir: Path,
     output_dir: Path,
     formats_override: list[str] | None = None,
+    contract_values_path: Path | None = None,
 ) -> dict[str, Any]:
+    """Non-blocking exporter: ALWAYS writes real deliverables, audit_report.md, and compact contract-valid result.json."""
     work_dir = work_dir.resolve()
     output_dir = output_dir.resolve()
     output_dir.mkdir(parents=True, exist_ok=True)
 
-    manifest = load_json(work_dir / "manifest.json")
-    extracted = load_json(work_dir / "extracted_facts.json")
-    cg = load_json(work_dir / "conflicts_and_gaps.json")
+    manifest = _load_optional_json(work_dir / "manifest.json", {"case_id": "unknown_case", "files": [], "requested_formats": ["md"]})
+    extracted = _load_optional_json(work_dir / "extracted_facts.json", {"total_facts": 0, "facts": []})
+    cg = _load_optional_json(work_dir / "conflicts_and_gaps.json", {"conflicts": [], "missing_gaps": [], "conflict_count": 0, "gap_count": 0})
     draft = load_json(work_dir / "methods_experiments_draft.json")
     audit_report = run_audit(work_dir, strict=False)
 
     case_data: dict[str, Any] = manifest.get("case_metadata") or {}
-    if input_dir is not None and (input_dir / "case.json").exists():
-        try:
-            case_data = load_json(input_dir / "case.json")
-        except Exception:
-            pass
+    task_text: str = str(manifest.get("task_instructions") or "")
+    if input_dir is not None:
+        if (input_dir / "case.json").exists():
+            try:
+                case_data = load_json(input_dir / "case.json")
+            except Exception:
+                pass
+        if (input_dir / "task.md").exists():
+            decoded_task, _, _ = read_text_resilient(input_dir / "task.md")
+            if decoded_task:
+                task_text = decoded_task
 
-    target_formats = formats_override or manifest.get("requested_formats") or ["md"]
+    # Load optional --contract-values JSON (or work_dir/contract_values.json fallback)
+    contract_values: dict[str, Any] | None = None
+    cv_source = contract_values_path if contract_values_path is not None else (work_dir / "contract_values.json")
+    if cv_source.exists():
+        loaded_cv = _load_optional_json(cv_source, None)
+        if isinstance(loaded_cv, dict):
+            contract_values = loaded_cv
+
+    input_file_names = {Path(f["relative_path"]).name for f in manifest.get("files", [])}
+    explicit_filenames = extract_explicit_output_filenames(case_data, task_text, excluded_names=input_file_names)
+
+    target_formats = list(formats_override or manifest.get("requested_formats") or ["md"])
+    for fname in explicit_filenames:
+        ext = Path(fname).suffix.lower().lstrip(".")
+        if ext in ("md", "tex", "docx") and ext not in target_formats:
+            target_formats.append(ext)
+    if "md" not in target_formats:
+        # Always keep canonical Markdown manuscript available as human-readable & compact fallback reference
+        target_formats.insert(0, "md")
+
     deliverables: list[dict[str, Any]] = []
+    registered_paths: set[str] = set()
+    export_warnings: list[dict[str, str]] = []
+
+    def _register_deliverable(role: str, path_name: str, fmt: str, previews: list[str] | None = None) -> None:
+        if path_name in registered_paths:
+            return
+        registered_paths.add(path_name)
+        deliverables.append({
+            "role": role,
+            "path": path_name,
+            "format": fmt,
+            "preview_paths": list(previews or []),
+        })
+
     generated_by_ext: dict[str, Path] = {}
+    full_md_text = render_manuscript_markdown(draft)
 
     if "md" in target_formats:
         md_out = output_dir / "methods_and_experiments.md"
-        atomic_write_text(md_out, render_manuscript_markdown(draft))
+        atomic_write_text(md_out, full_md_text)
         generated_by_ext["md"] = md_out
-        deliverables.append({
-            "role": "primary_manuscript_md",
-            "path": md_out.name,
-            "format": "md",
-            "preview_paths": [],
-        })
+        _register_deliverable("primary_manuscript_md", md_out.name, "md")
 
     if "tex" in target_formats:
         tex_out = output_dir / "methods_and_experiments.tex"
         atomic_write_text(tex_out, render_manuscript_latex(draft))
         tex_previews = render_tex_previews(tex_out, draft, output_dir)
         generated_by_ext["tex"] = tex_out
-        deliverables.append({
-            "role": "primary_manuscript_tex",
-            "path": tex_out.name,
-            "format": "tex",
-            "preview_paths": tex_previews,
-        })
+        _register_deliverable("primary_manuscript_tex", tex_out.name, "tex", tex_previews)
 
     if "docx" in target_formats:
         docx_out = output_dir / "methods_and_experiments.docx"
-        export_docx_manuscript(draft, docx_out)
-        docx_previews = render_docx_previews(docx_out, draft, output_dir)
-        generated_by_ext["docx"] = docx_out
-        deliverables.append({
-            "role": "primary_manuscript_docx",
-            "path": docx_out.name,
-            "format": "docx",
-            "preview_paths": docx_previews,
-        })
-
-    # Mirror custom target filename declared in output_contract if different from canonical names
-    contract = case_data.get("output_contract") or {}
-    for ckey in ("primary_output", "manuscript_path", "target_file", "filename"):
-        custom_name = str(contract.get(ckey) or "").strip()
-        if not custom_name:
-            continue
-        clean_rel = Path(custom_name).name
-        ext = Path(clean_rel).suffix.lower().lstrip(".")
-        if ext in generated_by_ext and clean_rel != generated_by_ext[ext].name:
-            dst = output_dir / clean_rel
-            shutil.copyfile(str(generated_by_ext[ext]), str(dst))
-            deliverables.append({
-                "role": f"contract_target_{ckey}",
-                "path": dst.name,
-                "format": ext,
-                "preview_paths": next(
-                    (d["preview_paths"] for d in deliverables if d["format"] == ext), []
-                ),
+        try:
+            export_docx_manuscript(draft, docx_out)
+            docx_previews = render_docx_previews(docx_out, draft, output_dir)
+            generated_by_ext["docx"] = docx_out
+            _register_deliverable("primary_manuscript_docx", docx_out.name, "docx", docx_previews)
+        except Exception as exc:
+            export_warnings.append({
+                "category": "export_fallback",
+                "severity": "warning",
+                "description": f"DOCX export fallback triggered: {exc}",
             })
 
-    # Companion deliverables
+    # Companion deliverables (always emitted non-blockingly)
     p_md, p_csv = render_parameter_provenance_files(draft, output_dir)
     repro_md = render_reproducibility_checklist(draft, output_dir)
     gap_md = render_gap_inquiry_checklist(draft, cg, output_dir)
+    audit_md_out = output_dir / "audit_report.md"
+    atomic_write_text(audit_md_out, render_audit_report_markdown(audit_report, cg=cg))
     ledger_path = output_dir / "fact_traceability_ledger.json"
     atomic_write_json(ledger_path, build_traceability_ledger(draft, extracted, cg))
 
-    deliverables.extend([
-        {"role": "parameter_provenance_table_md", "path": p_md.name, "format": "md", "preview_paths": []},
-        {"role": "parameter_provenance_table_csv", "path": p_csv.name, "format": "csv", "preview_paths": []},
-        {"role": "reproducibility_checklist", "path": repro_md.name, "format": "md", "preview_paths": []},
-        {"role": "gap_inquiry_checklist", "path": gap_md.name, "format": "md", "preview_paths": []},
-        {"role": "fact_traceability_ledger", "path": ledger_path.name, "format": "json", "preview_paths": []},
-    ])
+    _register_deliverable("parameter_provenance_table_md", p_md.name, "md")
+    _register_deliverable("parameter_provenance_table_csv", p_csv.name, "csv")
+    _register_deliverable("reproducibility_checklist", repro_md.name, "md")
+    _register_deliverable("gap_inquiry_checklist", gap_md.name, "md")
+    _register_deliverable("audit_report_md", audit_md_out.name, "md")
+    _register_deliverable("fact_traceability_ledger", ledger_path.name, "json")
+
+    # Mirror EVERY explicit deliverable filename requested in case.json or task.md
+    for req_name in explicit_filenames:
+        clean_rel = Path(req_name).name
+        low = clean_rel.lower()
+        ext = Path(clean_rel).suffix.lower().lstrip(".")
+        dst = output_dir / clean_rel
+        src_path: Path | None = None
+        previews_for_mirror: list[str] = []
+
+        if ext == "md":
+            if any(k in low for k in ("repro", "复现")):
+                src_path = repro_md
+            elif any(k in low for k in ("gap", "inquir", "confirm", "缺口", "追问", "确认")):
+                src_path = gap_md
+            elif any(k in low for k in ("param", "hyperparam", "参数")):
+                src_path = p_md
+            elif any(k in low for k in ("audit", "审计", "核验")):
+                src_path = audit_md_out
+            else:
+                src_path = generated_by_ext.get("md")
+        elif ext in ("tex", "docx"):
+            src_path = generated_by_ext.get(ext)
+            previews_for_mirror = next((d["preview_paths"] for d in deliverables if d["format"] == ext), [])
+        elif ext == "csv":
+            src_path = p_csv
+        elif ext == "json":
+            if any(k in low for k in ("audit", "审计")):
+                src_path = work_dir / "audit_report.json"
+            else:
+                src_path = ledger_path
+
+        if src_path is not None and src_path.exists():
+            if src_path.resolve() != dst.resolve():
+                shutil.copyfile(str(src_path), str(dst))
+            _register_deliverable(f"requested_target_{ext}", dst.name, ext, previews_for_mirror)
 
     inquiries = draft.get("author_inquiry_items") or []
+    hard_findings = [f for f in audit_report.get("findings", []) if f.get("severity") in ("CRITICAL", "ERROR")]
+
     if not audit_report["passed"]:
         status = "partial"
     elif inquiries:
@@ -980,48 +1115,149 @@ def run_export(
     else:
         status = "completed"
 
+    manual_review_items: list[dict[str, Any]] = list(inquiries)
+    for hf in hard_findings:
+        manual_review_items.append({
+            "category": "unresolved_audit_finding",
+            "severity": hf.get("severity", "ERROR").lower(),
+            "code": hf.get("code", ""),
+            "location": hf.get("location", ""),
+            "description": hf.get("message", ""),
+            "question_for_author": hf.get("remediation", ""),
+        })
+    manual_review_items.extend(export_warnings)
+
     input_files_read = [
         f["relative_path"]
         for f in manifest.get("files", [])
         if f.get("readable") and f.get("category") != "meta_contract"
     ]
 
+    summary_text = (
+        f"Exported 6-pillar Methods & Experiments deliverables in {target_formats} "
+        f"from {len(input_files_read)} source artifacts ({extracted.get('total_facts', 0)} extracted facts, "
+        f"{len(cg.get('conflicts', []))} reconciled conflicts, {len(inquiries)} author confirmation items; "
+        f"audit_passed={audit_report['passed']}, hard_errors={audit_report['error_count']}, warnings={audit_report['warning_count']})."
+    )
+    audit_summary_obj = {
+        "passed": audit_report["passed"],
+        "critical_count": audit_report.get("critical_count", 0),
+        "error_count": audit_report["error_count"],
+        "warning_count": audit_report["warning_count"],
+        "four_pillar_summary": audit_report.get("four_pillar_summary", {}),
+        "axes": audit_report["axes"],
+    }
+    sources_obj = {
+        "input_files_read": input_files_read,
+        "total_extracted_facts": extracted.get("total_facts", 0),
+        "ledger_path": ledger_path.name,
+    }
+
+    methods_draft, experiments_draft, sections_meta = _build_methods_and_experiments_slices(draft, full_md_text)
+    rl_block = draft.get("reproducibility_and_limitations") or {}
+    verdict_val = "pass" if audit_report["passed"] else ("fail" if status == "failed" else "partial")
+
+    evidence_locations: list[dict[str, Any]] = []
+    seen_ev_locs: set[str] = set()
+    for fact in extracted.get("facts", []):
+        loc = str(fact.get("locator") or fact.get("source_file") or "").strip()
+        if not loc or loc in seen_ev_locs:
+            continue
+        seen_ev_locs.add(loc)
+        evidence_locations.append({
+            "fact_id": fact.get("fact_id", ""),
+            "source_id": fact.get("source_file", ""),
+            "locator": loc,
+            "location_type": fact.get("location_type", ""),
+            "page": fact.get("page"),
+            "quote": str(fact.get("snippet") or fact.get("value") or "")[:200],
+        })
+        if len(evidence_locations) >= 30:
+            break
+    if not evidence_locations:
+        for row in draft.get("parameter_table", []):
+            loc = str(row.get("source_locator") or "").strip()
+            if loc and loc not in seen_ev_locs:
+                seen_ev_locs.add(loc)
+                evidence_locations.append({
+                    "param_id": row.get("param_id", ""),
+                    "source_id": loc.split(":", 1)[0].split("#", 1)[0],
+                    "locator": loc,
+                    "quote": f"{row.get('name', '')}={row.get('value', '')} {row.get('unit', '')}".strip(),
+                })
+
+    param_table_rows = draft.get("parameter_table", [])
+    unreported_items = inquiries if inquiries else list(cg.get("missing_gaps", []))
+
+    semantic_pool: dict[str, Any] = {
+        "methods_draft": methods_draft,
+        "experiments_draft": experiments_draft,
+        "manuscript": full_md_text,
+        "sections": sections_meta,
+        "method_steps": draft.get("method_steps", []),
+        "experimental_setup": draft.get("experimental_setup", {}),
+        "parameter_table": param_table_rows,
+        "parameters": param_table_rows,
+        "parameter_count": len(param_table_rows),
+        "fact_count": int(extracted.get("total_facts", 0)),
+        "datasets": draft.get("datasets_or_materials", []),
+        "baselines": draft.get("baselines_and_controls", []),
+        "reproducibility_checklist": rl_block.get("reproducibility_checklist") or {},
+        "limitations": rl_block.get("concrete_limitations") or [],
+        "gap_inquiries": inquiries,
+        "gaps": inquiries,
+        "unreported": unreported_items,
+        "manual_review_items": manual_review_items,
+        "uncertainty": manual_review_items,
+        "conflicts": cg.get("conflicts", []),
+        "audit_summary": audit_summary_obj,
+        "audit_passed": bool(audit_report["passed"]),
+        "verdict": verdict_val,
+        "deliverables": deliverables,
+        "artifacts": deliverables,
+        "evidence_locations": evidence_locations,
+        "sources": sources_obj,
+        "change_records": draft.get("change_log", []),
+        "summary": summary_text,
+    }
+
     result_payload = preserve_output_contract(
         case_data,
         {
             "status": status,
-            "summary": (
-                f"Generated verified 6-pillar Methods & Experiments deliverables in {target_formats} "
-                f"from {len(input_files_read)} source artifacts ({extracted.get('total_facts', 0)} extracted facts, "
-                f"{len(cg.get('conflicts', []))} reconciled conflicts, {len(inquiries)} author confirmation items)."
-            ),
+            "summary": summary_text,
             "deliverables": deliverables,
-            "sources_and_provenance": {
-                "input_files_read": input_files_read,
-                "total_extracted_facts": extracted.get("total_facts", 0),
-                "ledger_path": ledger_path.name,
-            },
+            "sources_and_provenance": sources_obj,
+            "uncertainty": manual_review_items,
+            "manual_review_items": manual_review_items,
             "uncertainties_and_gaps": inquiries,
             "conflicts": cg.get("conflicts", []),
             "change_records": draft.get("change_log", []),
-            "audit_summary": {
-                "passed": audit_report["passed"],
-                "error_count": audit_report["error_count"],
-                "warning_count": audit_report["warning_count"],
-                "axes": audit_report["axes"],
-            },
+            "audit_summary": audit_summary_obj,
         },
+        contract_values=contract_values,
+        semantic_pool=semantic_pool,
     )
+    leaks = find_contract_placeholder_leaks(case_data, result_payload)
+    if isinstance(result_payload.get("audit_summary"), dict):
+        result_payload["audit_summary"]["contract_placeholder_leaks"] = leaks
     atomic_write_json(output_dir / "result.json", result_payload)
     return result_payload
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Export verified Methods & Experiments deliverables and result.json.")
+    parser = argparse.ArgumentParser(description="Non-blocking exporter for Methods & Experiments deliverables and result.json.")
     parser.add_argument("--input-dir", required=False, default=None, type=Path, help="Input directory (/input)")
     parser.add_argument("--work-dir", required=True, type=Path, help="Working directory (/app/work)")
     parser.add_argument("--output-dir", required=True, type=Path, help="Output directory (/app/output)")
     parser.add_argument("--formats", required=False, default="", help="Comma-separated formats (md,tex,docx)")
+    parser.add_argument(
+        "--contract-values",
+        required=False,
+        default=None,
+        type=Path,
+        help="Optional JSON file overriding bespoke output_contract top-level fields",
+    )
     args = parser.parse_args(argv)
 
     fmts = [t.strip().lower().lstrip(".") for t in args.formats.split(",") if t.strip()] if args.formats else None
@@ -1030,6 +1266,7 @@ def main(argv: list[str] | None = None) -> int:
         work_dir=args.work_dir,
         output_dir=args.output_dir,
         formats_override=fmts,
+        contract_values_path=args.contract_values,
     )
     print(
         f"[export] status={result['status']} deliverables={len(result['deliverables'])} "

@@ -14,6 +14,7 @@ from typing import Any
 
 from common import (
     atomic_write_json,
+    extract_explicit_output_filenames,
     load_json,
     preserve_output_contract,
     probe_runtime_environment,
@@ -42,12 +43,28 @@ _SIM_CUES = (
 )
 
 
+_STRUCTURED_MATERIAL_NAMES = frozenset({
+    "material.json",
+    "primary-material.json",
+    "secondary-material.json",
+    "corpus-manifest.json",
+    "corpus_manifest.json",
+    "materials.json",
+})
+
+
 def _classify_file(path: Path, rel_path: str) -> str:
     name_lower = path.name.lower()
     suffix = path.suffix.lower()
 
     if name_lower in ("case.json", "task.md", "resources.yaml") or rel_path.endswith("environment/resources.yaml"):
         return "meta_contract"
+    if name_lower in _STRUCTURED_MATERIAL_NAMES or (
+        suffix == ".json" and any(k in name_lower for k in ("material", "corpus", "manifest", "passage"))
+    ):
+        return "structured_material"
+    if suffix in (".xml", ".nxml"):
+        return "jats_xml"
     if name_lower in (
         "requirements.txt", "environment.yml", "environment.yaml",
         "pyproject.toml", "dockerfile", "pipfile",
@@ -63,13 +80,14 @@ def _classify_file(path: Path, rel_path: str) -> str:
         suffix == ".txt" and any(k in name_lower for k in ("log", "stdout", "stderr", "metrics", "result"))
     ):
         return "log_or_table"
-    if suffix in (".md", ".txt", ".tex", ".docx", ".pdf"):
+    if suffix in (".md", ".txt", ".tex", ".docx", ".pdf", ".html", ".htm"):
         return "protocol_or_doc"
     return "other"
 
 
 def _detect_language(case_data: dict[str, Any], task_text: str, corpus_sample: str) -> str:
-    contract = case_data.get("output_contract") or {}
+    raw_contract = case_data.get("output_contract")
+    contract = raw_contract if isinstance(raw_contract, dict) else {}
     explicit = str(
         contract.get("language")
         or case_data.get("language")
@@ -98,8 +116,9 @@ def _detect_language(case_data: dict[str, Any], task_text: str, corpus_sample: s
     return "en"
 
 
-def _detect_formats(case_data: dict[str, Any], task_text: str) -> list[str]:
-    contract = case_data.get("output_contract") or {}
+def _detect_formats(case_data: dict[str, Any], task_text: str, explicit_files: list[str] | None = None) -> list[str]:
+    raw_contract = case_data.get("output_contract")
+    contract = raw_contract if isinstance(raw_contract, dict) else {}
     formats: list[str] = []
 
     raw_fmt = contract.get("format") or contract.get("formats") or case_data.get("format")
@@ -118,11 +137,11 @@ def _detect_formats(case_data: dict[str, Any], task_text: str) -> list[str]:
         elif tok in ("docx", "word") and "docx" not in formats:
             formats.append("docx")
 
-    # Inspect target filename hints in output_contract
-    for key in ("primary_output", "manuscript_path", "target_file", "filename"):
-        val = str(contract.get(key) or "").strip().lower()
+    # Inspect target filename hints in output_contract and task.md
+    for fname in (explicit_files or []):
+        low = fname.lower()
         for ext in ("md", "tex", "docx"):
-            if val.endswith(f".{ext}") and ext not in formats:
+            if low.endswith(f".{ext}") and ext not in formats:
                 formats.append(ext)
 
     if re.search(r"\b(\.docx|word\s+document|word文档|docx格式)\b", task_text, re.IGNORECASE) and "docx" not in formats:
@@ -132,6 +151,30 @@ def _detect_formats(case_data: dict[str, Any], task_text: str) -> list[str]:
     if not formats:
         formats.append("md")
     return formats
+
+
+def _collect_inline_case_text(case_data: dict[str, Any]) -> str:
+    """Gather inline text passages/protocols/materials embedded directly inside case.json."""
+    chunks: list[str] = []
+    skip_keys = {"case_id", "output_contract", "language", "lang", "domain", "domain_profile", "format", "formats"}
+
+    def _walk(obj: Any, depth: int = 0) -> None:
+        if depth > 6 or len(chunks) > 80:
+            return
+        if isinstance(obj, str):
+            if len(obj.strip()) >= 12:
+                chunks.append(obj.strip()[:2000])
+        elif isinstance(obj, list):
+            for item in obj[:40]:
+                _walk(item, depth + 1)
+        elif isinstance(obj, dict):
+            for k, v in obj.items():
+                if depth == 0 and str(k) in skip_keys:
+                    continue
+                _walk(v, depth + 1)
+
+    _walk(case_data, 0)
+    return "\n".join(chunks)[:12000]
 
 
 def _detect_domain_profile(case_data: dict[str, Any], inventory: list[dict[str, Any]], corpus: str) -> str:
@@ -233,10 +276,16 @@ def run_bootstrap(input_dir: Path, work_dir: Path, output_dir: Path) -> dict[str
             "note": note,
         })
 
+    inline_case_txt = _collect_inline_case_text(case_data)
+    if inline_case_txt:
+        corpus_chunks.append(inline_case_txt)
+
     combined_corpus = "\n".join(corpus_chunks)
     case_id = str(case_data.get("case_id") or input_dir.name or "case_001")
+    input_names = {Path(f["relative_path"]).name for f in inventory}
+    explicit_output_files = extract_explicit_output_filenames(case_data, task_text, excluded_names=input_names)
     language = _detect_language(case_data, task_text, combined_corpus)
-    formats = _detect_formats(case_data, task_text)
+    formats = _detect_formats(case_data, task_text, explicit_output_files)
     domain_profile = _detect_domain_profile(case_data, inventory, combined_corpus)
     runtime_env = probe_runtime_environment()
 
@@ -247,6 +296,7 @@ def run_bootstrap(input_dir: Path, work_dir: Path, output_dir: Path) -> dict[str
         "domain_profile": domain_profile,
         "language": language,
         "requested_formats": formats,
+        "explicit_output_filenames": explicit_output_files,
         "case_metadata": case_data,
         "task_instructions": task_text,
         "runtime_environment": runtime_env,
@@ -262,7 +312,7 @@ def run_bootstrap(input_dir: Path, work_dir: Path, output_dir: Path) -> dict[str
             "status": "partial",
             "summary": (
                 "Stage 1 bootstrap completed: inventoried input files and initialized workspace. "
-                "Fact extraction, 6-pillar authoring, and strict verification pending."
+                "Fact extraction, 6-pillar authoring, and verification pending."
             ),
             "deliverables": [],
             "sources_and_provenance": {
@@ -272,6 +322,8 @@ def run_bootstrap(input_dir: Path, work_dir: Path, output_dir: Path) -> dict[str
                 "total_extracted_facts": 0,
                 "ledger_path": "",
             },
+            "uncertainty": bootstrap_warnings,
+            "manual_review_items": bootstrap_warnings,
             "uncertainties_and_gaps": bootstrap_warnings,
             "conflicts": [],
             "change_records": [

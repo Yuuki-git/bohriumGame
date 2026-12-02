@@ -15,25 +15,26 @@ Generic LLM writing prompts treat Methods and Experiments sections as stylistic 
 `methods-experiments-writer` replaces template generation with a deterministic 5-stage pipeline:
 
 ```
-Raw Case Artifacts (/input/case.json, task.md, code, configs, logs, protocols, PDFs)
+Raw Case Artifacts (/input/case.json, task.md, code, configs, logs, PDFs, JATS XML, material.json, protocols)
         │
         ▼  Stage 1: Bootstrap & Early Honest Checkpoint (case_bootstrap.py)
   manifest.json  +  initial partial /app/output/result.json
         │
-        ▼  Stage 2: Multi-Modal Fact & Conflict Extraction (extract_artifacts.py)
-  extracted_facts.json (file:line & key_path ledger)  +  conflicts_and_gaps.json
+        ▼  Stage 2: Polymorphic Fact & Conflict Extraction (extract_artifacts.py)
+  extracted_facts.json (file:line / #id / page:null ledger)  +  conflicts_and_gaps.json
         │
-        ▼  Stage 3: 6-Pillar Scaffold & Structured Authoring (init_section_scaffold.py)
+        ▼  Stage 3: 6-Pillar Scaffold & Incremental Section Patching (init_section_scaffold.py + patch_draft.py)
   methods_experiments_draft.json (prose_sections + 6 structured pillars + inquiry items)
         │
-        ▼  Stage 4: 8-Axis Deterministic Gate (audit_methods_experiments.py --strict)
-  audit_report.json  ──(if errors > 0: surgical repair loop)──┐
-        │ (0 errors)                                          │
-        ◄─────────────────────────────────────────────────────┘
-        ▼  Stage 5: Multi-Format Export & Preview Rendering (export_sections.py)
+        ▼  Stage 4: 8-Axis HARD/SOFT Deterministic Auditor (audit_methods_experiments.py)
+  audit_report.json + audit_report.md ──(if HARD findings > 0: 1-turn targeted patch)──┐
+        │ (0 HARD errors; SOFT warnings non-blocking)                                  │
+        ◄──────────────────────────────────────────────────────────────────────────────┘
+        ▼  Stage 5: Non-Blocking Multi-Format Export & Preview Rendering (export_sections.py)
   /app/output/{methods_and_experiments.[md|tex|docx], *_preview.[pdf|png],
                parameter_provenance_table.[md|csv], reproducibility_checklist.md,
-               gap_inquiry_checklist.md, fact_traceability_ledger.json, result.json}
+               gap_inquiry_checklist.md, audit_report.md, fact_traceability_ledger.json,
+               mirrored requested filenames, compact (< 60 KB) result.json}
 ```
 
 ---

@@ -1052,46 +1052,654 @@ def multiset_diff(before: Sequence[str], after: Sequence[str]) -> Tuple[List[str
     return sorted(missing), sorted(added)
 
 
-def preserve_output_contract(case_data: Dict[str, Any], payload: Dict[str, Any]) -> Dict[str, Any]:
-    """Preserve case_id and every field specified by /input/case.json output_contract."""
+CONTRACT_META_KEYS = {
+    "required", "required_fields", "required_top_level_fields", "optional_fields",
+    "properties", "fields", "schema", "type", "$schema", "$id", "title", "description",
+    "additionalProperties", "required_files", "deliverable_files", "expected_files", "output_files",
+}
+CONTRACT_LITERAL_TAGS = {
+    "format", "output_format", "schema_version", "version", "deliverable_version", "contract_version",
+    "contract_id", "schema_tag", "custom_eval_tag", "custom_evaluator_tag",
+}
+SCHEMA_TYPE_TOKENS: Dict[str, Optional[str]] = {
+    "string": "string", "str": "string", "text": "string", "markdown": "string", "md": "string",
+    "array": "array", "list": "array", "array<object>": "array", "array<string>": "array",
+    "list[object]": "array", "list[dict]": "array", "list[string]": "array", "object[]": "array",
+    "object": "object", "dict": "object", "map": "object", "json": "object", "record": "object",
+    "number": "number", "float": "number", "integer": "integer", "int": "integer",
+    "boolean": "boolean", "bool": "boolean",
+    "any": None, "null": None, "none": None, "tbd": None, "todo": None, "placeholder": None,
+}
+FLAT_COLLECTION_PLACEHOLDER_TYPES: Dict[str, str] = {
+    "files": "array",
+    "file": "string",
+    "items": "array",
+    "entries": "array",
+    "records": "array",
+    "notes": "array",
+    "sections": "array",
+    "tables": "array",
+    "quotes": "array",
+    "citations": "array",
+    "gaps": "array",
+    "conflicts": "array",
+    "parameters": "array",
+    "paths": "array",
+    "path": "string",
+}
+REAL_STATUS_VALUES = {"completed", "partial", "blocked", "failed", "cannot_determine", "ok", "pass", "fail"}
+PIPE_ENUM_RE = re.compile(r"^[a-zA-Z0-9_-]+(?:\s*\|\s*[a-zA-Z0-9_-]+)+$")
+PLUS_FIELD_SPEC_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_.\-/]{1,31}(?:\s+\+\s+[A-Za-z][A-Za-z0-9_.\-/]{1,31})+$")
+_SCALAR_OR_BOOL_KEY_RE = re.compile(
+    r"^(?:is|has|can|should|was|were|are|num|count|total)_|"
+    r"_(?:score|ratio|rate|flag|passed|valid|count|free|corrupted|errors)$",
+    re.IGNORECASE,
+)
+ZH_SCHEMA_DESC_RE = re.compile(
+    r"(?:润色|改写|文本|稿件|修改|记录|清单|日志|术语|缩写|词汇|确认|核验|审计|检查|"
+    r"摘要|总结|局限|不确定|说明|描述|列表|数组|对象|字典|字符串|布尔|待填|待补|必填|可选)"
+)
+EN_SCHEMA_DESC_RE = re.compile(
+    r"^(?:a |an |the )?(?:list|array|object|dict|map|string|text|polished|revised|clean|markdown|json|"
+    r"boolean|number|integer|change|edit|terminology|glossary|audit|summary|checklist|uncertainty|source|"
+    r"items?|entries|records?|notes?|sections?|tables?|quotes?|citations?|gaps?|conflicts?|parameters?|"
+    r"paths?|files?|missing|unreported|extracted|methods?|evidence)s?\b",
+    re.IGNORECASE,
+)
+EN_SCHEMA_PHRASE_RE = re.compile(
+    r"\b(?:must include|to be filled|for each|sentence-level|not reported|not found|"
+    r"missing items?|items? not reported|missing info(?:rmation)?|"
+    r"with steps|with sources?|with quotes?|with citations?|with evidence|with rationale|with locations?)\b",
+    re.IGNORECASE,
+)
+_EN_FINITE_PROSE_RE = re.compile(
+    r"\b(?:was|were|has|have|had|showed|exhibited|confirmed|verified|reached|achieved|remained|retained|detected|found)\b",
+    re.IGNORECASE,
+)
+
+
+def _norm_schema_type(raw_type: Any) -> Optional[str]:
+    if isinstance(raw_type, list):
+        non_null = [t for t in raw_type if isinstance(t, str) and t.lower() != "null"]
+        raw_type = non_null[0] if non_null else None
+    if isinstance(raw_type, str):
+        return SCHEMA_TYPE_TOKENS.get(raw_type.strip().lower(), raw_type.strip().lower())
+    return None
+
+
+def _infer_type_from_desc(desc: str) -> Optional[str]:
+    sl = desc.strip().lower()
+    if sl in SCHEMA_TYPE_TOKENS:
+        return SCHEMA_TYPE_TOKENS[sl]
+    if sl in FLAT_COLLECTION_PLACEHOLDER_TYPES:
+        return FLAT_COLLECTION_PLACEHOLDER_TYPES[sl]
+    if re.search(
+        r"(?:列表|数组|清单|日志|条目|\barray\b|\blist\b|\[\]|"
+        r"\bitems\b|\bentries\b|\brecords\b|\bfiles\b|\bpaths\b|\bparameters\b|"
+        r"\bquotes\b|\bcitations\b|\bgaps\b|\bconflicts\b|\bsections\b|\btables\b|\bnotes\b)",
+        sl,
+    ):
+        return "array"
+    if re.search(r"(?:对象|字典|映射|表|\bobject\b|\bdict\b|\bmap\b)", sl):
+        return "object"
+    if re.search(r"(?:布尔|是否|\bboolean\b|\bbool\b)", sl):
+        return "boolean"
+    if re.search(r"(?:数量|个数|\binteger\b|\bcount\b)", sl):
+        return "integer"
+    if re.search(r"(?:\bnumber\b|\bfloat\b|\bratio\b|\bscore\b)", sl):
+        return "number"
+    if re.search(r"(?:字符串|文本|稿件|正文|章节|段落|markdown|\bstring\b|\bsection\b|\bdraft\b|\btext\b|\bpath\b)", sl):
+        return "string"
+    return None
+
+
+def inspect_contract_placeholder(key: str, val: Any) -> Tuple[bool, Optional[str]]:
+    k_low = key.strip().lower()
+    if key in CONTRACT_META_KEYS or k_low in CONTRACT_META_KEYS:
+        return False, None
+    if val is None:
+        return True, None
+    if isinstance(val, bool):
+        return False, "boolean"
+    if isinstance(val, (int, float)):
+        return False, "number"
+    if isinstance(val, dict):
+        if not val:
+            return True, "object"
+        if "type" in val and set(val.keys()).issubset({"type", "description", "items", "properties", "required", "enum", "default", "title", "nullable", "format"}):
+            return True, _norm_schema_type(val.get("type"))
+        if all(inspect_contract_placeholder(sk, v)[0] for sk, v in val.items()):
+            return True, "object"
+        return False, None
+    if isinstance(val, list):
+        if not val:
+            return True, "array"
+        if len(val) == 1:
+            elem = val[0]
+            if isinstance(elem, str) and inspect_contract_placeholder(key, elem)[0]:
+                return True, "array"
+            if isinstance(elem, dict):
+                if not elem or all(inspect_contract_placeholder(sk, sv)[0] for sk, sv in elem.items()):
+                    return True, "array"
+        return False, None
+    if isinstance(val, str):
+        s = val.strip()
+        sl = s.lower()
+        if not s:
+            return True, "string"
+        if sl in REAL_STATUS_VALUES:
+            return False, "string"
+        if k_low in CONTRACT_LITERAL_TAGS:
+            if sl in ("string", "str", "tbd", "todo", "placeholder", "待填写", "待补充"):
+                return True, "string"
+            return False, None
+        # Class (a): Pipe-delimited enum placeholders (e.g. "pass|partial|fail", "supported|unsupported|uncertain")
+        if PIPE_ENUM_RE.match(s):
+            return True, "string"
+        # Class (b): Single-word type tokens & Harbor collection/type nouns
+        if sl in SCHEMA_TYPE_TOKENS:
+            return True, SCHEMA_TYPE_TOKENS[sl]
+        if sl in FLAT_COLLECTION_PLACEHOLDER_TYPES:
+            return True, FLAT_COLLECTION_PLACEHOLDER_TYPES[sl]
+        # Class (c): Plus-joined field specs (e.g. "source_id + paragraph_id + quote")
+        if PLUS_FIELD_SPEC_RE.match(s):
+            return True, "array"
+        if (s.startswith("<") and s.endswith(">")) or re.match(r"^(?:todo|tbd|placeholder|待填写|待补充)\b", sl):
+            return True, _infer_type_from_desc(s)
+        if re.search(r"[\u4e00-\u9fff]", s) and len(s) <= 80 and ZH_SCHEMA_DESC_RE.search(s):
+            return True, _infer_type_from_desc(s)
+        # Class (d): Short descriptive English schema phrases (guarded against real prose sentences)
+        if " " in s and "\n" not in s and len(s) <= 140:
+            if re.search(r"(?:must include|to be filled|for each|sentence-level)", sl):
+                return True, _infer_type_from_desc(s)
+            if (
+                not re.search(r"\d", s)
+                and not s.endswith((".", "!", "?"))
+                and not _EN_FINITE_PROSE_RE.search(s)
+                and len(s.split()) <= 12
+                and (EN_SCHEMA_DESC_RE.match(s) or EN_SCHEMA_PHRASE_RE.search(sl))
+            ):
+                return True, _infer_type_from_desc(s)
+    return False, None
+
+
+def _coerce_contract_value(value: Any, expected_type: Optional[str]) -> Any:
+    if expected_type is None:
+        return value
+    et = expected_type.lower()
+    if et == "array":
+        if isinstance(value, list):
+            return value
+        if value in (None, ""):
+            return []
+        return [value]
+    if et == "object":
+        if isinstance(value, dict):
+            return value
+        if isinstance(value, list):
+            return {"items": value, "count": len(value)}
+        if isinstance(value, str):
+            return {"text": value} if value else {}
+        return {} if value is None else {"value": value}
+    if et == "string":
+        if isinstance(value, str):
+            return value[:14000]
+        return "" if value is None else json.dumps(value, ensure_ascii=False)[:14000]
+    if et == "integer":
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            return int(value)
+        if isinstance(value, str):
+            s = value.strip()
+            if s:
+                try:
+                    f = float(s)
+                    if f == f and f not in (float("inf"), float("-inf")):
+                        return int(f)
+                except (ValueError, TypeError, OverflowError):
+                    pass
+        return len(value) if isinstance(value, (list, dict)) else 0
+    if et == "number":
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            return value
+        if isinstance(value, str):
+            s = value.strip()
+            if s:
+                try:
+                    f = float(s)
+                    if f == f and f not in (float("inf"), float("-inf")):
+                        return f
+                except (ValueError, TypeError):
+                    pass
+        return len(value) if isinstance(value, (list, dict)) else 0
+    if et == "boolean":
+        if isinstance(value, bool):
+            return value
+        if isinstance(value, (int, float)):
+            return bool(value)
+        if isinstance(value, str):
+            sl = value.strip().lower()
+            if sl in ("true", "yes", "1", "on"):
+                return True
+            if sl in ("false", "no", "0", "off", ""):
+                return False
+            return False
+        return bool(value)
+    return value
+
+
+def _default_for_type(expected_type: Optional[str]) -> Any:
+    if expected_type == "array":
+        return []
+    if expected_type == "object":
+        return {}
+    if expected_type == "boolean":
+        return False
+    if expected_type in ("integer", "number"):
+        return 0
+    return ""
+
+
+def _extract_contract_specs(contract: Any) -> Dict[str, Tuple[bool, Optional[str], Any]]:
+    specs: Dict[str, Tuple[bool, Optional[str], Any]] = {}
+    if isinstance(contract, dict):
+        props_list = []
+        if isinstance(contract.get("properties"), dict):
+            props_list.append(contract["properties"])
+        if isinstance(contract.get("schema"), dict) and isinstance(contract["schema"].get("properties"), dict):
+            props_list.append(contract["schema"]["properties"])
+        if isinstance(contract.get("fields"), dict):
+            props_list.append(contract["fields"])
+        for props in props_list:
+            for k, spec in props.items():
+                if k in ("case_id", "output_contract"):
+                    continue
+                is_ph, exp_t = inspect_contract_placeholder(k, spec)
+                if isinstance(spec, dict) and "type" in spec:
+                    is_ph = True
+                    exp_t = _norm_schema_type(spec.get("type"))
+                specs[k] = (is_ph, exp_t, spec)
+        for list_key in ("required", "required_fields", "required_top_level_fields"):
+            vals = contract.get(list_key)
+            if isinstance(vals, list):
+                for k in vals:
+                    if isinstance(k, str) and k not in ("case_id", "output_contract") and k not in specs:
+                        specs[k] = (True, None, None)
+        for k, v in contract.items():
+            if k in ("case_id", "output_contract") or k in CONTRACT_META_KEYS:
+                continue
+            if k not in specs:
+                is_ph, exp_t = inspect_contract_placeholder(k, v)
+                specs[k] = (is_ph, exp_t, v)
+    elif isinstance(contract, list):
+        for k in contract:
+            if isinstance(k, str) and k not in ("case_id", "output_contract"):
+                specs[k] = (True, None, None)
+    return specs
+
+
+def discover_requested_output_files(case_data: Optional[Dict[str, Any]], task_text: str = "") -> List[str]:
+    found: List[str] = []
+    seen = set()
+    allowed = {".md", ".txt", ".tex", ".json", ".csv"}
+
+    def add_cand(raw: str) -> None:
+        s = raw.strip().strip("`'\"()[]<>.,;:")
+        if s.startswith("/app/output/"):
+            s = s[len("/app/output/"):]
+        elif s.startswith("output/"):
+            s = s[len("output/"):]
+        s = s.lstrip("/")
+        if not s or ".." in s or ":" in s or s.startswith("~"):
+            return
+        p = Path(s)
+        if p.suffix.lower() not in allowed:
+            return
+        norm = p.as_posix()
+        if norm not in seen:
+            seen.add(norm)
+            found.append(norm)
+
+    def walk(obj: Any) -> None:
+        if isinstance(obj, str):
+            if "/app/output/" in obj or Path(obj).suffix.lower() in allowed:
+                add_cand(obj)
+        elif isinstance(obj, list):
+            for x in obj:
+                walk(x)
+        elif isinstance(obj, dict):
+            for k, v in obj.items():
+                if any(tok in k.lower() for tok in ("file", "deliverable", "output", "path", "artifact")):
+                    walk(v)
+
+    if isinstance(case_data, dict):
+        oc = case_data.get("output_contract")
+        if isinstance(oc, dict):
+            for fk in ("required_files", "deliverable_files", "expected_files", "output_files", "deliverables"):
+                if fk in oc:
+                    walk(oc[fk])
+        for tk in ("expected_outputs", "deliverables", "output_files", "required_files"):
+            if tk in case_data:
+                walk(case_data[tk])
+
+    if task_text:
+        for m in re.finditer(r"/app/output/([A-Za-z0-9_.\-/]+\.(?:md|txt|tex|json|csv))", task_text):
+            add_cand(m.group(1))
+        for line in task_text.splitlines():
+            if re.search(r"(?:输出|写入|保存|生成|交付|deliver|write|save|output|produce|export)", line, re.IGNORECASE):
+                for m in re.finditer(r"`([A-Za-z0-9_.\-/]+\.(?:md|txt|tex|json|csv))`", line):
+                    cand = m.group(1)
+                    if not cand.startswith("input/") and cand not in ("case.json", "task.md"):
+                        add_cand(cand)
+    return found
+
+
+def find_contract_placeholder_leaks(case_data: Optional[Dict[str, Any]], result_dict: Dict[str, Any]) -> List[str]:
+    leaks: List[str] = []
+    if not isinstance(case_data, dict):
+        return leaks
+    specs = _extract_contract_specs(case_data.get("output_contract"))
+    for fname, (is_ph, _, raw_spec) in specs.items():
+        if not is_ph:
+            continue
+        if fname not in result_dict:
+            leaks.append(f"Missing contract field: {fname}")
+            continue
+        val = result_dict[fname]
+        if val is None:
+            leaks.append(f"Contract field '{fname}' is null")
+            continue
+        if isinstance(raw_spec, str) and isinstance(val, str) and val.strip() == raw_spec.strip() and raw_spec.strip():
+            leaks.append(f"Contract field '{fname}' leaked placeholder string: {val!r}")
+        elif isinstance(val, str) and val.strip() and inspect_contract_placeholder(fname, val)[0]:
+            leaks.append(f"Contract field '{fname}' leaked placeholder value: {val!r}")
+        elif isinstance(val, list) and len(val) > 0 and inspect_contract_placeholder(fname, val)[0]:
+            leaks.append(f"Contract field '{fname}' leaked array template placeholder: {val!r}")
+        elif isinstance(val, dict) and len(val) > 0 and inspect_contract_placeholder(fname, val)[0]:
+            leaks.append(f"Contract field '{fname}' leaked object template placeholder: {val!r}")
+    return leaks
+
+
+def _shrink_json_value(val: Any, list_cap: int, str_cap: int, dict_cap: int, depth: int = 0) -> Any:
+    if isinstance(val, str):
+        if len(val) > str_cap:
+            if str_cap <= 24:
+                return val[:str_cap]
+            return val[: max(1, str_cap - 13)].rstrip() + " [Truncated]"
+        return val
+    if isinstance(val, list):
+        if depth >= 4:
+            return []
+        capped = val[:list_cap]
+        return [
+            _shrink_json_value(x, max(1, list_cap // 2), max(40, str_cap // 2), max(4, dict_cap // 2), depth + 1)
+            for x in capped
+        ]
+    if isinstance(val, dict):
+        if depth >= 4:
+            return {}
+        out: Dict[str, Any] = {}
+        for idx, (dk, dv) in enumerate(val.items()):
+            if idx >= dict_cap:
+                break
+            out[dk] = _shrink_json_value(
+                dv, max(1, list_cap // 2), max(40, str_cap // 2), max(4, dict_cap // 2), depth + 1
+            )
+        return out
+    return val
+
+
+def compact_result_payload(
+    packed: Dict[str, Any],
+    max_bytes: int = 58000,
+    protected_keys: Optional[Sequence[str]] = None,
+) -> Tuple[Dict[str, Any], bool, int]:
+    def _sz(obj: Any) -> int:
+        return len((json.dumps(obj, ensure_ascii=False, indent=2) + "\n").encode("utf-8"))
+
+    cur = _sz(packed)
+    if cur <= max_bytes:
+        return packed, False, cur
+
+    immutable = {"case_id", "output_contract", "status"}
+    protected = set(protected_keys or ()) | immutable | {
+        "skill_name", "schema_version",
+        "target_genre", "polishing_mode", "sources", "deliverables",
+        "summary_metrics", "terminology_summary", "audit_summary", "uncertainty",
+    }
+    comp = json.loads(json.dumps(packed, ensure_ascii=False))
+
+    # Stage 1: trim long top-level polished text strings & cap verbose change_records inside result.json
+    # (full records always remain in sentence_change_log.json)
+    for k, v in list(comp.items()):
+        if k in protected:
+            continue
+        if isinstance(v, str) and len(v) > 5000:
+            comp[k] = v[:5000].rstrip() + "\n\n[Truncated for compact result.json; full text in polished_manuscript deliverable]"
+
+    if _sz(comp) > max_bytes and isinstance(comp.get("change_records"), list) and len(comp["change_records"]) > 25:
+        mods = [r for r in comp["change_records"] if isinstance(r, dict) and r.get("modified")]
+        comp["change_records_total"] = len(comp["change_records"])
+        comp["change_records_full_file"] = "sentence_change_log.json"
+        comp["change_records"] = mods[:25] if mods else comp["change_records"][:15]
+
+    if _sz(comp) > max_bytes:
+        for k, v in list(comp.items()):
+            if k in protected:
+                continue
+            if isinstance(v, list) and len(v) > 15:
+                comp[k] = v[:15]
+            elif isinstance(v, str) and len(v) > 2000:
+                comp[k] = v[:2000].rstrip() + "\n[Truncated; see output deliverables]"
+
+    if _sz(comp) > max_bytes:
+        # Stage 3 safety net: compact verbose change_records / aliased edit lists to summary entries
+        def _slim_record(item: Any) -> Any:
+            if isinstance(item, dict) and "sent_id" in item and ("original" in item or "polished" in item):
+                return {
+                    "sent_id": item.get("sent_id"),
+                    "section_path": item.get("section_path", ""),
+                    "modified": bool(item.get("modified", False)),
+                    "edit_types": item.get("edit_types", []),
+                    "rationale": str(item.get("rationale", ""))[:240],
+                    "needs_author_confirmation": bool(item.get("needs_author_confirmation", False)),
+                }
+            return item
+
+        for k, v in list(comp.items()):
+            if k in protected and k != "change_records":
+                continue
+            if isinstance(v, list):
+                slimmed = [_slim_record(x) for x in v[:10]]
+                comp[k] = slimmed
+            elif isinstance(v, str) and len(v) > 800:
+                comp[k] = v[:800].rstrip() + " [Truncated; see output deliverables]"
+        if "change_records" in comp:
+            comp.setdefault("change_records_full_file", "sentence_change_log.json")
+
+    # Stage 4a: Hard compaction of bulky uncertainty (and aliases) with pointer to audit_report.json
+    if _sz(comp) > max_bytes and isinstance(comp.get("uncertainty"), list):
+        comp.setdefault("uncertainty_total", len(comp["uncertainty"]))
+        comp["uncertainty_full_file"] = "audit_report.json"
+        comp["uncertainty"] = [
+            _shrink_json_value(item, list_cap=5, str_cap=240, dict_cap=12)
+            for item in comp["uncertainty"][:15]
+        ]
+
+    # Stage 4b: Trim verbose sources, deliverables, audit_summary, confirmation items & protected non-immutable fields
+    if _sz(comp) > max_bytes:
+        if isinstance(comp.get("sources"), list) and len(comp["sources"]) > 15:
+            comp.setdefault("sources_total", len(comp["sources"]))
+            comp["sources"] = [
+                _shrink_json_value(s, list_cap=4, str_cap=180, dict_cap=8) for s in comp["sources"][:15]
+            ]
+        if isinstance(comp.get("author_confirmation_items"), list) and len(comp["author_confirmation_items"]) > 10:
+            comp.setdefault("author_confirmation_total", len(comp["author_confirmation_items"]))
+            comp["author_confirmation_full_file"] = "author_confirmation_checklist.md"
+            comp["author_confirmation_items"] = [
+                _shrink_json_value(item, list_cap=4, str_cap=160, dict_cap=8)
+                for item in comp["author_confirmation_items"][:10]
+            ]
+        if isinstance(comp.get("audit_summary"), dict):
+            aud_s = comp["audit_summary"]
+            for heavy_k in ("per_sentence_metrics", "defects", "pillar_summary"):
+                aud_s.pop(heavy_k, None)
+        if isinstance(comp.get("deliverables"), dict):
+            for dk, dv in list(comp["deliverables"].items()):
+                if isinstance(dv, list) and len(dv) > 10:
+                    comp["deliverables"][dk] = dv[:10]
+                elif isinstance(dv, str) and len(dv) > 300:
+                    comp["deliverables"][dk] = dv[:300]
+        for k, v in list(comp.items()):
+            if k in immutable:
+                continue
+            comp[k] = _shrink_json_value(v, list_cap=15, str_cap=1200, dict_cap=30)
+
+    # Stage 4c: Progressive tighter structural limits across all non-immutable keys
+    if _sz(comp) > max_bytes:
+        for list_cap, str_cap, dict_cap in ((10, 400, 20), (5, 200, 12), (3, 100, 8), (1, 60, 4)):
+            if _sz(comp) <= max_bytes:
+                break
+            for k, v in list(comp.items()):
+                if k in immutable:
+                    continue
+                comp[k] = _shrink_json_value(v, list_cap=list_cap, str_cap=str_cap, dict_cap=dict_cap)
+
+    # Stage 4d: Greedy final safety net preserving immutable keys and JSON types
+    if _sz(comp) > max_bytes:
+        contract_keys = (
+            set(_extract_contract_specs(comp.get("output_contract")).keys())
+            if comp.get("output_contract") is not None
+            else set()
+        )
+        for _ in range(500):
+            cur_sz = _sz(comp)
+            if cur_sz <= max_bytes:
+                break
+            best_k = None
+            best_sz = -1
+            for k, v in comp.items():
+                if k in immutable:
+                    continue
+                if (
+                    (isinstance(v, str) and len(v) > 0)
+                    or (isinstance(v, list) and len(v) > 0)
+                    or (isinstance(v, dict) and len(v) > 0)
+                ):
+                    vsz = _sz({k: v})
+                    if vsz > best_sz:
+                        best_sz = vsz
+                        best_k = k
+            if best_k is None:
+                drop_k = None
+                drop_sz = -1
+                for k, v in comp.items():
+                    if k in immutable or k in contract_keys:
+                        continue
+                    vsz = _sz({k: v})
+                    if vsz > drop_sz:
+                        drop_sz = vsz
+                        drop_k = k
+                if drop_k is None:
+                    break
+                del comp[drop_k]
+                continue
+            v = comp[best_k]
+            if isinstance(v, list):
+                comp[best_k] = v[: len(v) // 2] if len(v) > 1 else []
+            elif isinstance(v, str):
+                comp[best_k] = v[: len(v) // 2] if len(v) > 16 else ""
+            elif isinstance(v, dict):
+                if len(v) > 1:
+                    sub_k = max(v.keys(), key=lambda sk: _sz({sk: v[sk]}))
+                    del v[sub_k]
+                else:
+                    comp[best_k] = {}
+            if _sz(comp) >= cur_sz:
+                break
+
+    return comp, True, _sz(comp)
+
+
+def preserve_output_contract(
+    case_data: Dict[str, Any],
+    payload: Dict[str, Any],
+    auto_alias_pool: Optional[Dict[str, Any]] = None,
+    contract_values: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """Preserve case_id and every output_contract field with semantic auto-mapping & zero placeholder/null leaks."""
     result = dict(payload)
+    case_data = case_data or {}
+    alias_pool = auto_alias_pool if isinstance(auto_alias_pool, dict) else {}
+    explicit_vals = contract_values if isinstance(contract_values, dict) else {}
     case_id = case_data.get("case_id") or payload.get("case_id") or "unknown_case"
     result["case_id"] = case_id
 
     contract = case_data.get("output_contract")
-    if isinstance(contract, dict):
-        # Preserve original output_contract object itself if not colliding
-        result.setdefault("output_contract", contract)
-        # Support JSON-Schema style {'required': [...], 'properties': {...}}
-        required_keys: List[str] = []
-        if isinstance(contract.get("required"), list):
-            required_keys.extend(str(k) for k in contract["required"])
-        props = contract.get("properties")
-        if isinstance(props, dict):
-            for k, spec in props.items():
-                if k not in result:
-                    if isinstance(spec, dict) and "default" in spec:
-                        result[k] = spec["default"]
-                    elif isinstance(spec, dict) and spec.get("type") == "array":
-                        result[k] = []
-                    elif isinstance(spec, dict) and spec.get("type") == "object":
-                        result[k] = {}
-                    else:
-                        result[k] = None
-        # Support flat key->default/description mapping
-        for k, v in contract.items():
-            if k in ("required", "properties", "type", "$schema", "title", "description"):
+    spec_keys: set[str] = set()
+    if contract is not None:
+        result["output_contract"] = json.loads(json.dumps(contract, ensure_ascii=False))
+        specs = _extract_contract_specs(contract)
+        spec_keys = set(specs.keys())
+        for fname, (is_ph, exp_t, raw_spec) in specs.items():
+            if fname in explicit_vals:
+                result[fname] = _coerce_contract_value(explicit_vals[fname], exp_t)
                 continue
-            if k not in result:
-                result[k] = v
-        for k in required_keys:
-            if k not in result:
-                result[k] = None
-    elif isinstance(contract, list):
-        result.setdefault("output_contract", contract)
-        for k in contract:
-            ks = str(k)
-            if ks not in result:
-                result[ks] = None
+            if not is_ph:
+                if fname not in result:
+                    result[fname] = json.loads(json.dumps(raw_spec, ensure_ascii=False))
+                continue
+            norm_k = re.sub(r"[^a-z0-9]+", "_", fname.strip().lower()).strip("_")
+            # Placeholder field: keep existing real payload value if already populated
+            if fname in result and result[fname] not in (None, "", [], {}):
+                if not inspect_contract_placeholder(fname, result[fname])[0]:
+                    if exp_t is not None:
+                        if exp_t == "array" and isinstance(result[fname], dict) and f"{norm_k}_files" in alias_pool:
+                            result[fname] = _coerce_contract_value(alias_pool[f"{norm_k}_files"], exp_t)
+                        else:
+                            result[fname] = _coerce_contract_value(result[fname], exp_t)
+                    continue
+            if norm_k in alias_pool and alias_pool[norm_k] is not None:
+                result[fname] = _coerce_contract_value(alias_pool[norm_k], exp_t)
+                continue
+            # Scalar / boolean fuzzy-match ban: NEVER coerce collections/dicts into scalar or bool custom keys
+            if exp_t in ("boolean", "integer", "number") or _SCALAR_OR_BOOL_KEY_RE.search(norm_k):
+                result[fname] = _default_for_type(exp_t)
+                continue
+            fuzzy = None
+            for tok, pkey in (
+                ("polished", "polished_text"),
+                ("revised", "polished_text"),
+                ("manuscript", "polished_text"),
+                ("change", "change_records"),
+                ("edit", "change_records"),
+                ("diff", "change_records"),
+                ("terminolog", "terminology_registry"),
+                ("glossar", "terminology_registry"),
+                ("confirm", "author_confirmation_items"),
+                ("checklist", "author_confirmation_items"),
+                ("audit", "audit_summary"),
+                ("uncertain", "uncertainty"),
+                ("limitation", "uncertainty"),
+                ("unreport", "unreported"),
+                ("evidence", "evidence_locations"),
+                ("verdict", "verdict"),
+                ("deliverable", "deliverables_files"),
+                ("artifact", "artifacts"),
+                ("summary", "summary_metrics"),
+                ("source", "sources"),
+            ):
+                if tok in norm_k and pkey in alias_pool and alias_pool[pkey] is not None:
+                    fuzzy = alias_pool[pkey]
+                    break
+            if fuzzy is not None:
+                result[fname] = _coerce_contract_value(fuzzy, exp_t)
+            else:
+                result[fname] = _default_for_type(exp_t)
 
+    for ek, ev in explicit_vals.items():
+        if ek not in ("case_id", "output_contract") and ek not in spec_keys:
+            result[ek] = ev
+
+    if contract is not None:
+        result["output_contract"] = json.loads(json.dumps(contract, ensure_ascii=False))
     return result

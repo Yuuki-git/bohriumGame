@@ -653,6 +653,26 @@ def audit_polishing(work_dir: Path, polished_file: Optional[Path] = None) -> Dic
     passed = critical_count == 0 and error_count == 0
     mean_ratio = round(sum(edit_ratios) / len(edit_ratios), 4) if edit_ratios else 0.0
 
+    pillar_axes = [
+        ("改得对", "True Correction & Structural Fidelity", ("STRUCTURE",)),
+        ("说得像", "Register & Full-Manuscript Consistency", ("TERMINOLOGY", "REGISTER_HYPE")),
+        ("没改坏", "Zero Semantic Drift & Invariant Protection", ("INVARIANT", "HEDGING", "CAUSALITY", "POLARITY_SCOPE")),
+        ("讲得清", "Auditable Minimal-Edit Ledger", ("MINIMAL_EDIT_LEDGER",)),
+    ]
+    pillar_summary: Dict[str, Dict[str, Any]] = {}
+    for zh_name, en_name, axes in pillar_axes:
+        p_crit = sum(1 for d in defects if d["axis"] in axes and d["severity"] == "CRITICAL")
+        p_err = sum(1 for d in defects if d["axis"] in axes and d["severity"] == "ERROR")
+        p_warn = sum(1 for d in defects if d["axis"] in axes and d["severity"] == "WARNING")
+        pillar_summary[zh_name] = {
+            "label": f"{zh_name} ({en_name})",
+            "axes": list(axes),
+            "critical_count": p_crit,
+            "error_count": p_err,
+            "warning_count": p_warn,
+            "status": "PASS" if (p_crit == 0 and p_err == 0) else "FAIL",
+        }
+
     report: Dict[str, Any] = {
         "schema_version": SCHEMA_VERSION,
         "case_id": units["case_id"],
@@ -673,6 +693,7 @@ def audit_polishing(work_dir: Path, polished_file: Optional[Path] = None) -> Dic
             "author_confirmation_count": author_confirm_count,
             "glossary_conflict_count": len(locked.get("conflicts", [])),
         },
+        "pillar_summary": pillar_summary,
         "axis_counts": axis_counts,
         "defects": defects,
         "per_sentence_metrics": per_sentence_metrics,
@@ -697,11 +718,44 @@ def render_audit_markdown(report: Dict[str, Any]) -> str:
         f"- **Defects**: `{s['critical_count']}` CRITICAL | `{s['error_count']}` ERROR | `{s['warning_count']}` WARNING",
         f"- **Author Confirmation Items**: `{s['author_confirmation_count']}` | **Glossary Conflicts**: `{s['glossary_conflict_count']}`",
         "",
+        "## Four-Pillar Verification Summary (改得对 / 说得像 / 没改坏 / 讲得清)",
+        "",
+        "| Pillar | Mapped Axes | Status | Critical / Error | Warnings |",
+        "| --- | --- | --- | --- | --- |",
+    ]
+    pillar_summary = report.get("pillar_summary") or {}
+    if not pillar_summary:
+        # Backwards-compatible fallback if rendering an older audit_report dict
+        defects = report.get("defects", [])
+        for zh_name, en_name, axes in (
+            ("改得对", "True Correction & Structural Fidelity", ("STRUCTURE",)),
+            ("说得像", "Register & Full-Manuscript Consistency", ("TERMINOLOGY", "REGISTER_HYPE")),
+            ("没改坏", "Zero Semantic Drift & Invariant Protection", ("INVARIANT", "HEDGING", "CAUSALITY", "POLARITY_SCOPE")),
+            ("讲得清", "Auditable Minimal-Edit Ledger", ("MINIMAL_EDIT_LEDGER",)),
+        ):
+            p_crit = sum(1 for d in defects if d["axis"] in axes and d["severity"] == "CRITICAL")
+            p_err = sum(1 for d in defects if d["axis"] in axes and d["severity"] == "ERROR")
+            p_warn = sum(1 for d in defects if d["axis"] in axes and d["severity"] == "WARNING")
+            pillar_summary[zh_name] = {
+                "label": f"{zh_name} ({en_name})",
+                "axes": list(axes),
+                "critical_count": p_crit,
+                "error_count": p_err,
+                "warning_count": p_warn,
+                "status": "PASS" if (p_crit == 0 and p_err == 0) else "FAIL",
+            }
+    for pinfo in pillar_summary.values():
+        axes_str = ", ".join(f"`{a}`" for a in pinfo["axes"])
+        ce = f"{pinfo['critical_count']} / {pinfo['error_count']}"
+        lines.append(f"| **{pinfo['label']}** | {axes_str} | `{pinfo['status']}` | {ce} | {pinfo['warning_count']} |")
+
+    lines.extend([
+        "",
         "## Axis Summary",
         "",
         "| Axis | Defect Count |",
         "| --- | --- |",
-    ]
+    ])
     for axis, cnt in report["axis_counts"].items():
         lines.append(f"| `{axis}` | {cnt} |")
     lines.append("")

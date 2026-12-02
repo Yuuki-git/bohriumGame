@@ -48,3 +48,10 @@
 
 - **Language matching**: Follow `case.json` (`language` / `output_contract`) or `task.md` instructions (`zh`, `en`, or `bilingual`). Preserve standard English identifiers for code paths, CLI flags, package names, and model acronyms inside Chinese prose, and format Chinese parameter/dataset tables cleanly in three-line academic style (`三线表`).
 - **Office / LaTeX visual previews**: Whenever `.docx` or `.tex` output is requested, `export_sections.py` automatically compiles/renders real `.pdf` and `.png` preview files (`*_preview.pdf`, `*_preview_page1.png`) alongside the editable document and registers them under `deliverables[].preview_paths` in `result.json`.
+
+---
+
+## 6. Polymorphic Non-PDF Sources (JATS XML, `material.json`, `corpus-manifest.json`, HTML, Inline `case.json`)
+
+- **Zero Page Fabrication**: Only real PDF pages emit integer `page` values (`location_type: "pdf_page"`). JATS `.xml`/`.nxml` files preserve `paragraph_id`, `<sub>`/`<sup>`/`<inline-formula>`, `<table-wrap>`, and `<fig>` captions with `page: null` and `location_type: "jats_paragraph_id"` / `"jats_table"` / `"jats_figure_caption"`. Similarly, `material.json`, `corpus-manifest.json`, `.html`, `.docx`, `.tex`, `.md`, and inline `case.json` payloads emit `page: null` and honest `location_type` — NEVER inventing `p.1`.
+- **Non-Blocking Export & Contract Fidelity**: Even if partial materials leave hard audit errors or missing parameters, `export` always writes valid deliverables, `audit_report.md`, and a compact `< 60 KB` `result.json` with zero leaked schema type placeholders (`"string"`, `"array"`) or `null` values, using semantic auto-mapping plus optional `--contract-values <json_file>`.
