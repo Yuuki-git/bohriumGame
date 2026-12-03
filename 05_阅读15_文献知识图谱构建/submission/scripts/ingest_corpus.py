@@ -79,19 +79,9 @@ def _normalize_authors(val: Any) -> List[str]:
 
 
 def _parse_corpus_manifest(manifest_path: Path) -> List[Dict[str, Any]]:
-    """Parse corpus-manifest.json across diverse valid field layouts (list, documents/papers/sources/items/corpus, or keyed dicts)."""
+    """Parse corpus-manifest.json across diverse valid field layouts."""
     raw = read_json(manifest_path)
     entries_raw: List[Tuple[Optional[str], Dict[str, Any]]] = []
-
-    def _is_paper_dict(d: Any) -> bool:
-        return isinstance(d, dict) and any(
-            fld in d
-            for fld in (
-                "doi", "DOI", "title", "paper_title", "article_title", "source_id", "paper_id", "doc_id",
-                "file", "material_file", "material_path", "json_file", "path", "authors", "creators",
-                "hash", "sha256", "source_hash", "license", "licence", "identifiers", "metadata",
-            )
-        )
 
     if isinstance(raw, list):
         for item in raw:
@@ -99,81 +89,47 @@ def _parse_corpus_manifest(manifest_path: Path) -> List[Dict[str, Any]]:
                 entries_raw.append((None, item))
     elif isinstance(raw, dict):
         list_key = None
-        for candidate in ("papers", "sources", "documents", "corpus", "entries", "items", "materials", "files", "articles"):
-            val = raw.get(candidate)
-            if isinstance(val, list):
+        for candidate in ("papers", "sources", "documents", "corpus", "entries", "items", "materials", "files"):
+            if isinstance(raw.get(candidate), list):
                 list_key = candidate
                 break
-            if isinstance(val, dict):
-                # e.g. {"corpus": {"paper_1": {...}, "paper_2": {...}}}
-                nested_items = [(k, v) for k, v in val.items() if _is_paper_dict(v)]
-                if nested_items:
-                    entries_raw.extend(nested_items)
-                    list_key = "__nested_dict__"
-                    break
-        if list_key and list_key != "__nested_dict__":
+        if list_key:
             for item in raw[list_key]:
                 if isinstance(item, dict):
                     entries_raw.append((None, item))
-        elif not list_key:
-            # Dict keyed by source_id or role ('primary' / 'secondary') -> metadata dict
+        else:
+            # Maybe dict keyed by source_id -> metadata dict
             for k, v in raw.items():
-                if _is_paper_dict(v):
+                if isinstance(v, dict) and any(
+                    fld in v for fld in ("doi", "DOI", "title", "source_id", "file", "material_file", "authors", "hash", "sha256")
+                ):
                     entries_raw.append((k, v))
 
     parsed: List[Dict[str, Any]] = []
     for idx, (key_hint, item) in enumerate(entries_raw):
-        meta_sub = item.get("metadata") if isinstance(item.get("metadata"), dict) else {}
-        ident_sub = item.get("identifiers") if isinstance(item.get("identifiers"), dict) else {}
-        role_raw = str(item.get("role") or item.get("slot") or item.get("kind") or meta_sub.get("role") or "").lower()
+        role_raw = str(item.get("role") or item.get("slot") or item.get("kind") or "").lower()
         if not role_raw:
-            if key_hint and key_hint.lower() in ("primary", "secondary"):
-                role_raw = key_hint.lower()
-            else:
-                role_raw = "primary" if idx == 0 else ("secondary" if idx == 1 else f"paper_{idx + 1}")
+            role_raw = "primary" if idx == 0 else ("secondary" if idx == 1 else f"paper_{idx + 1}")
         source_id = str(
             item.get("source_id")
             or item.get("id")
             or item.get("paper_id")
             or item.get("doc_id")
-            or item.get("document_id")
-            or meta_sub.get("source_id")
             or key_hint
             or role_raw
         ).strip()
-        doi_val = item.get("doi") or item.get("DOI") or ident_sub.get("doi") or ident_sub.get("DOI") or meta_sub.get("doi")
-        title_val = item.get("title") or item.get("paper_title") or item.get("article_title") or meta_sub.get("title")
-        authors_raw = item.get("authors") or item.get("creators") or item.get("author_list") or meta_sub.get("authors")
-        mat_file = (
-            item.get("material_file")
-            or item.get("material_path")
-            or item.get("source_file")
-            or item.get("file")
-            or item.get("path")
-            or item.get("relpath")
-            or item.get("json_file")
-            or item.get("json_path")
-            or item.get("filename")
-        )
-        xml_file = (
-            item.get("xml_file")
-            or item.get("publisher_xml")
-            or item.get("jats_xml")
-            or item.get("jats_file")
-            or item.get("xml_path")
-        )
         parsed.append({
             "source_id": source_id,
             "role": role_raw,
-            "doi": doi_val,
-            "title": title_val,
-            "authors": _normalize_authors(authors_raw),
-            "year": item.get("year") or item.get("publication_year") or meta_sub.get("year"),
-            "journal": item.get("journal") or item.get("venue") or item.get("publisher") or meta_sub.get("journal"),
-            "license": item.get("license") or item.get("licence") or meta_sub.get("license"),
-            "source_hash": item.get("sha256") or item.get("source_hash") or item.get("hash") or item.get("content_hash") or meta_sub.get("sha256"),
-            "material_file": mat_file,
-            "xml_file": xml_file,
+            "doi": item.get("doi") or item.get("DOI"),
+            "title": item.get("title") or item.get("paper_title"),
+            "authors": _normalize_authors(item.get("authors")),
+            "year": item.get("year") or item.get("publication_year"),
+            "journal": item.get("journal") or item.get("venue") or item.get("publisher"),
+            "license": item.get("license") or item.get("licence"),
+            "source_hash": item.get("sha256") or item.get("source_hash") or item.get("hash") or item.get("content_hash"),
+            "material_file": item.get("material_file") or item.get("file") or item.get("path") or item.get("json_file") or item.get("filename"),
+            "xml_file": item.get("xml_file") or item.get("publisher_xml") or item.get("jats_xml"),
             "metadata_origin": "corpus-manifest.json",
             "raw_entry": item,
         })
@@ -190,34 +146,23 @@ def _extract_paragraphs_from_json(
     embedded_meta: Dict[str, Dict[str, Any]] = {}
 
     def record_meta(sid: str, obj: Dict[str, Any]) -> None:
-        if not sid or not isinstance(obj, dict):
+        if not sid:
             return
         cur = embedded_meta.setdefault(sid, {})
-        sources_to_check = [obj]
-        for mk in ("metadata", "meta", "article_meta", "bibliographic", "header"):
-            if isinstance(obj.get(mk), dict):
-                sources_to_check.append(obj[mk])
-        for src_obj in sources_to_check:
-            idents = src_obj.get("identifiers") if isinstance(src_obj.get("identifiers"), dict) else {}
-            for k_out, keys_in in [
-                ("doi", ("doi", "DOI")),
-                ("title", ("title", "paper_title", "article_title")),
-                ("year", ("year", "publication_year")),
-                ("journal", ("journal", "venue", "publisher")),
-                ("license", ("license", "licence")),
-            ]:
-                if not cur.get(k_out):
-                    for ki in keys_in:
-                        if src_obj.get(ki):
-                            cur[k_out] = src_obj[ki]
-                            break
-                        if k_out == "doi" and idents.get(ki):
-                            cur[k_out] = idents[ki]
-                            break
-            if not cur.get("authors"):
-                auth_raw = src_obj.get("authors") or src_obj.get("creators") or src_obj.get("author_list")
-                if auth_raw:
-                    cur["authors"] = _normalize_authors(auth_raw)
+        for k_out, keys_in in [
+            ("doi", ("doi", "DOI")),
+            ("title", ("title", "paper_title", "article_title")),
+            ("year", ("year", "publication_year")),
+            ("journal", ("journal", "venue")),
+            ("license", ("license", "licence")),
+        ]:
+            if not cur.get(k_out):
+                for ki in keys_in:
+                    if obj.get(ki):
+                        cur[k_out] = obj[ki]
+                        break
+        if not cur.get("authors") and obj.get("authors"):
+            cur["authors"] = _normalize_authors(obj.get("authors"))
 
     def add_para(
         sid: Optional[str],
@@ -255,15 +200,8 @@ def _extract_paragraphs_from_json(
             if isinstance(item, str):
                 add_para(sid_ctx, f"p-{i + 1}", item, sec_ctx, idx=i)
             elif isinstance(item, dict):
-                # If item is actually a nested section dict inside body/sections list
-                if any(isinstance(item.get(sk), list) for sk in ("paragraphs", "sections", "subsections", "blocks")) and not any(
-                    isinstance(item.get(tk), str) for tk in ("text", "content", "raw_text", "paragraph")
-                ):
-                    walk_sections_list([item], sid_ctx, sec_ctx)
-                    continue
                 item_sid = (
                     item.get("source_id")
-                    or item.get("source")
                     or item.get("paper_id")
                     or item.get("doc_id")
                     or item.get("document_id")
@@ -297,40 +235,15 @@ def _extract_paragraphs_from_json(
                     txt = " ".join(str(s) for s in item["sentences"])
                 add_para(item_sid, pid, txt, str(sec or ""), extra=item, idx=i)
 
-    def walk_sections_list(sec_list: List[Any], sid_ctx: Optional[str], parent_sec: str = "") -> None:
-        for s_idx, sec in enumerate(sec_list):
-            if not isinstance(sec, dict):
-                continue
-            sec_sid = sec.get("source_id") or sec.get("source") or sec.get("paper_id") or sec.get("doc_id") or sid_ctx
-            local_title = str(sec.get("title") or sec.get("heading") or sec.get("section_title") or sec.get("id") or f"Section {s_idx + 1}")
-            full_title = f"{parent_sec} / {local_title}" if (parent_sec and local_title and parent_sec != local_title) else (local_title or parent_sec)
-            had_children = False
-            for pk in ("paragraphs", "blocks", "chunks", "items", "passages", "content"):
-                if isinstance(sec.get(pk), list):
-                    handle_para_list(sec[pk], str(sec_sid) if sec_sid else None, full_title)
-                    had_children = True
-            for subk in ("sections", "subsections"):
-                if isinstance(sec.get(subk), list):
-                    walk_sections_list(sec[subk], str(sec_sid) if sec_sid else None, full_title)
-                    had_children = True
-            if not had_children and isinstance(sec.get("text") or sec.get("content"), str):
-                add_para(
-                    sec_sid,
-                    sec.get("paragraph_id") or sec.get("jats_id") or sec.get("id") or f"sec-{s_idx + 1}-p1",
-                    sec.get("text") or sec.get("content"),
-                    full_title,
-                    extra=sec,
-                    idx=s_idx,
-                )
-
     def walk_doc(obj: Any, sid_hint: Optional[str]) -> None:
         if isinstance(obj, list):
+            # Could be list of documents or list of paragraphs
             if obj and isinstance(obj[0], dict) and any(
-                k in obj[0] for k in ("paragraphs", "sections", "blocks", "chunks", "body")
+                k in obj[0] for k in ("paragraphs", "sections", "blocks", "chunks")
             ):
                 for doc in obj:
                     if isinstance(doc, dict):
-                        dsid = doc.get("source_id") or doc.get("source") or doc.get("paper_id") or doc.get("doc_id") or doc.get("id") or sid_hint
+                        dsid = doc.get("source_id") or doc.get("paper_id") or doc.get("id") or sid_hint
                         if dsid:
                             record_meta(str(dsid), doc)
                         walk_doc(doc, str(dsid) if dsid else sid_hint)
@@ -341,93 +254,71 @@ def _extract_paragraphs_from_json(
         if not isinstance(obj, dict):
             return
 
-        cur_sid = obj.get("source_id") or obj.get("source") or obj.get("paper_id") or obj.get("doc_id") or obj.get("document_id") or sid_hint
+        cur_sid = obj.get("source_id") or obj.get("paper_id") or obj.get("doc_id") or sid_hint
         if cur_sid:
             record_meta(str(cur_sid), obj)
 
-        # Wrapper object (e.g., {"article": {...}} or {"document": {...}})
-        for wrap_key in ("article", "document", "paper"):
-            if isinstance(obj.get(wrap_key), dict):
-                w = obj[wrap_key]
-                wsid = w.get("source_id") or w.get("paper_id") or w.get("id") or cur_sid
-                if wsid:
-                    record_meta(str(wsid), w)
-                walk_doc(w, str(wsid) if wsid else cur_sid)
-                return
-
         # Nested documents/papers list
-        for doc_list_key in ("documents", "papers", "sources", "articles", "corpus"):
+        for doc_list_key in ("documents", "papers", "sources", "articles"):
             if isinstance(obj.get(doc_list_key), list):
                 for doc in obj[doc_list_key]:
                     if isinstance(doc, dict):
-                        dsid = doc.get("source_id") or doc.get("source") or doc.get("paper_id") or doc.get("doc_id") or doc.get("id") or cur_sid
+                        dsid = doc.get("source_id") or doc.get("paper_id") or doc.get("id") or cur_sid
                         if dsid:
                             record_meta(str(dsid), doc)
                         walk_doc(doc, str(dsid) if dsid else cur_sid)
                 return
-            if isinstance(obj.get(doc_list_key), dict):
-                # e.g., {"papers": {"paper_alpha": {"paragraphs": [...]}, "paper_beta": {...}}}
-                any_subdoc = False
-                for k, v in obj[doc_list_key].items():
-                    if isinstance(v, (dict, list)):
-                        any_subdoc = True
-                        if isinstance(v, dict):
-                            record_meta(str(k), v)
-                        walk_doc(v, str(k))
-                if any_subdoc:
-                    return
 
-        # Direct paragraph containers (including body as list or dict!)
+        # Direct paragraph containers
         found_container = False
-        for pkey in ("paragraphs", "blocks", "chunks", "items", "records", "passages", "entries", "body"):
+        for pkey in ("paragraphs", "blocks", "chunks", "items", "records", "passages", "entries"):
             val = obj.get(pkey)
             if isinstance(val, list):
                 handle_para_list(val, str(cur_sid) if cur_sid else None)
                 found_container = True
             elif isinstance(val, dict):
-                if any(k in val for k in ("paragraphs", "sections", "blocks", "chunks")):
-                    walk_doc(val, str(cur_sid) if cur_sid else None)
-                else:
-                    for idx, (pk, pv) in enumerate(val.items()):
-                        if isinstance(pv, str):
-                            add_para(str(cur_sid) if cur_sid else None, pk, pv, idx=idx)
-                        elif isinstance(pv, dict):
-                            add_para(
-                                pv.get("source_id") or pv.get("source") or cur_sid,
-                                pv.get("paragraph_id") or pv.get("jats_id") or pv.get("para_id") or pv.get("pid") or pk,
-                                pv.get("text") or pv.get("content") or pv.get("body"),
-                                str(pv.get("section") or pv.get("section_title") or ""),
-                                extra=pv,
-                                idx=idx,
-                            )
+                for idx, (pk, pv) in enumerate(val.items()):
+                    if isinstance(pv, str):
+                        add_para(str(cur_sid) if cur_sid else None, pk, pv, idx=idx)
+                    elif isinstance(pv, dict):
+                        add_para(
+                            pv.get("source_id") or cur_sid,
+                            pv.get("paragraph_id") or pk,
+                            pv.get("text") or pv.get("content") or pv.get("body"),
+                            str(pv.get("section") or pv.get("section_title") or ""),
+                            extra=pv,
+                            idx=idx,
+                        )
                 found_container = True
 
-        # Sections container (supports nested subsections!)
+        # Sections container
         if isinstance(obj.get("sections"), list):
-            walk_sections_list(obj["sections"], str(cur_sid) if cur_sid else None)
+            for s_idx, sec in enumerate(obj["sections"]):
+                if not isinstance(sec, dict):
+                    continue
+                sec_title = str(sec.get("title") or sec.get("heading") or sec.get("section_title") or sec.get("id") or f"Section {s_idx + 1}")
+                if isinstance(sec.get("paragraphs"), list):
+                    handle_para_list(sec["paragraphs"], str(cur_sid) if cur_sid else None, sec_title)
+                elif sec.get("text") or sec.get("content"):
+                    add_para(
+                        sec.get("source_id") or cur_sid,
+                        sec.get("paragraph_id") or sec.get("id") or f"sec-{s_idx + 1}-p1",
+                        sec.get("text") or sec.get("content"),
+                        sec_title,
+                        extra=sec,
+                        idx=s_idx,
+                    )
             found_container = True
 
-        # Abstract if present (string, dict, or list of paragraphs) and not already inside paragraphs
-        abs_val = obj.get("abstract")
-        if isinstance(abs_val, str) and abs_val.strip():
-            abs_text = normalize_whitespace(abs_val)
+        # Abstract if present and not already inside paragraphs
+        if obj.get("abstract") and isinstance(obj["abstract"], str):
+            abs_text = normalize_whitespace(obj["abstract"])
             already = any(abs_text[:80] in p["text"] for p in paragraphs if p["source_id"] == str(cur_sid or ""))
             if not already:
                 add_para(str(cur_sid) if cur_sid else None, "abstract-p1", abs_text, "Abstract")
                 found_container = True
-        elif isinstance(abs_val, dict):
-            atxt = abs_val.get("text") or abs_val.get("content")
-            if isinstance(atxt, str) and atxt.strip():
-                add_para(str(cur_sid) if cur_sid else None, abs_val.get("paragraph_id") or abs_val.get("id") or "abstract-p1", atxt, "Abstract", extra=abs_val)
-                found_container = True
-            elif isinstance(abs_val.get("paragraphs"), list):
-                handle_para_list(abs_val["paragraphs"], str(cur_sid) if cur_sid else None, "Abstract")
-                found_container = True
-        elif isinstance(abs_val, list):
-            handle_para_list(abs_val, str(cur_sid) if cur_sid else None, "Abstract")
-            found_container = True
 
-        # Fallback: top-level text/body string
+        # Fallback: top-level text/body
         if not found_container and isinstance(obj.get("text") or obj.get("body"), str):
             raw_body = str(obj.get("text") or obj.get("body"))
             chunks = [c.strip() for c in re.split(r"\n\s*\n", raw_body) if c.strip()]
@@ -539,9 +430,6 @@ def _attach_jats_xml_verification(
         "formula_enriched_paragraphs": [],
         "unmatched_xml_paragraphs": [],
         "tables_extracted": [],
-        "figures_extracted": [],
-        "display_formulas_extracted": [],
-        "xml_elements_by_key": {},
     }
 
     for xml_rep in xml_reports:
@@ -553,14 +441,12 @@ def _attach_jats_xml_verification(
             "paragraph_count": len(xml_rep["paragraphs_ordered"]),
             "formula_paragraph_count": xml_rep["formula_paragraph_count"],
             "table_count": len(xml_rep["tables"]),
-            "figure_count": len(xml_rep.get("figures", [])),
-            "display_formula_count": len(xml_rep.get("display_formulas", [])),
             "error": xml_rep["error"],
         })
         if not xml_rep["parsed_ok"]:
             continue
 
-        # Identify which paper this XML belongs to (explicit xml_file -> DOI -> role -> text-prefix overlap)
+        # Identify which paper this XML belongs to (secondary-publisher.xml -> secondary paper, or DOI match)
         target_sids: List[str] = []
         xml_doi = (xml_rep["metadata"].get("doi") or "").strip().lower()
         for sid, pinfo in papers_by_id.items():
@@ -578,29 +464,12 @@ def _attach_jats_xml_verification(
             for sid, pinfo in papers_by_id.items():
                 if pinfo.get("role") == "primary" or "primary" in sid.lower():
                     target_sids.append(sid)
-        if not target_sids:
-            # Deterministic text-prefix overlap scoring across papers
-            scores: Dict[str, int] = defaultdict(int)
-            xml_prefixes = [
-                normalize_for_quote_match(xe["plain_text"]).lower()[:48]
-                for xe in xml_rep["paragraphs_ordered"]
-                if len(normalize_for_quote_match(xe["plain_text"])) >= 24
-            ][:20]
-            for p in paragraphs:
-                p_norm = normalize_for_quote_match(p["text"]).lower()
-                for pref in xml_prefixes:
-                    if pref in p_norm:
-                        scores[p["source_id"]] += 1
-            if scores:
-                best_sid = max(scores.items(), key=lambda kv: kv[1])[0]
-                if scores[best_sid] >= 1:
-                    target_sids.append(best_sid)
 
         # Fill missing metadata on the matched paper ONLY (never cross-contaminate)
         if len(target_sids) == 1:
             t_paper = papers_by_id[target_sids[0]]
             t_paper["xml_file"] = xml_name
-            for fld in ("doi", "title", "year", "journal"):
+            for fld in ("doi", "title"):
                 if not t_paper.get(fld) and xml_rep["metadata"].get(fld):
                     t_paper[fld] = xml_rep["metadata"][fld]
             if not t_paper.get("authors") and xml_rep["metadata"].get("authors"):
@@ -660,48 +529,6 @@ def _attach_jats_xml_verification(
                 "xml_file": xml_name,
                 "target_source_ids": target_sids,
                 **tbl,
-            })
-            if len(target_sids) == 1 and tbl.get("table_id"):
-                tsid = target_sids[0]
-                verification_summary["xml_elements_by_key"][f"{tsid}::{tbl['table_id']}"] = {
-                    "source_id": tsid,
-                    "paragraph_id": tbl["table_id"],
-                    "section": tbl.get("label") or "Table",
-                    "text": tbl.get("plain_text", ""),
-                    "xml_plain_text": tbl.get("plain_text", ""),
-                    "xml_marked_text": tbl.get("marked_text", ""),
-                    "xml_verified": True,
-                    "xml_file": xml_name,
-                    "location_type": "xml_element_id",
-                    "origin_file": xml_name,
-                }
-
-        for fig in xml_rep.get("figures", []):
-            verification_summary["figures_extracted"].append({
-                "xml_file": xml_name,
-                "target_source_ids": target_sids,
-                **fig,
-            })
-            if len(target_sids) == 1 and fig.get("fig_id"):
-                tsid = target_sids[0]
-                verification_summary["xml_elements_by_key"][f"{tsid}::{fig['fig_id']}"] = {
-                    "source_id": tsid,
-                    "paragraph_id": fig["fig_id"],
-                    "section": fig.get("label") or "Figure Caption",
-                    "text": fig.get("plain_text", ""),
-                    "xml_plain_text": fig.get("plain_text", ""),
-                    "xml_marked_text": fig.get("marked_text", ""),
-                    "xml_verified": True,
-                    "xml_file": xml_name,
-                    "location_type": "xml_element_id",
-                    "origin_file": xml_name,
-                }
-
-        for df in xml_rep.get("display_formulas", []):
-            verification_summary["display_formulas_extracted"].append({
-                "xml_file": xml_name,
-                "target_source_ids": target_sids,
-                **df,
             })
 
     return verification_summary
@@ -890,112 +717,6 @@ def _write_reading_packs(
         written.append(str(out_path))
 
     return written
-
-
-def _write_alignment_brief(
-    work_dir: Path,
-    papers_by_id: Dict[str, Dict[str, Any]],
-    alignment_candidates: Dict[str, Any],
-    xml_verification: Dict[str, Any],
-    no_pdf_pages: bool,
-) -> Path:
-    """Emit a concise, executive /app/work/alignment_brief.md so the authoring agent spots every
-    isolated metadata boundary, JATS XML formula correction, cross-paper merge candidate, and
-    high-risk non-merge sample/condition pair immediately on Turn 2.
-    """
-    lines: List[str] = [
-        "# Cross-Paper Alignment, XML Formula & Non-Merge Risk Brief",
-        "",
-        f"- **Independent Papers Detected**: `{len(papers_by_id)}` (`{', '.join(papers_by_id.keys())}`)",
-        f"- **Location Anchoring**: `{'jats_paragraph_id (NO PDF PAGES — NEVER write page: 1)' if no_pdf_pages else 'pdf_page'}`",
-        "",
-        "## 1. Strictly Isolated Paper Metadata (Do NOT Mix Primary & Secondary!)",
-        "",
-        "| `source_id` | Role | DOI | Title | Authors | Paragraphs | XML File |",
-        "| --- | --- | --- | --- | --- | --- | --- |",
-    ]
-    for sid, pinfo in papers_by_id.items():
-        authors_s = ", ".join(pinfo.get("authors") or [])[:55] or "UNREPORTED"
-        lines.append(
-            f"| `{sid}` | `{pinfo.get('role')}` | `{pinfo.get('doi') or 'UNREPORTED'}` | "
-            f"{(pinfo.get('title') or 'UNREPORTED')[:65]} | {authors_s} | `{pinfo.get('paragraph_count', 0)}` | `{pinfo.get('xml_file') or '-'}` |"
-        )
-
-    lines.extend(["", "## 2. JATS Publisher XML Formula / Subscript / Superscript Corrections", ""])
-    f_paras = xml_verification.get("formula_enriched_paragraphs") or []
-    if f_paras:
-        lines.append("Verify every exponent, chemical formula, and inline equation below before recording `quantitative_value` or `conditions`:")
-        lines.append("")
-        for fp in f_paras[:15]:
-            lines.append(f"- **`[{fp['source_id']} | {fp['paragraph_id']}]`**")
-            lines.append(f"  - JSON (linearized): `{fp['json_linearized_excerpt'][:170]}`")
-            lines.append(f"  - XML (verified): `{fp['xml_marked_excerpt'][:170]}`")
-    else:
-        lines.append("- No formula/subscript linearization differences detected (or no XML file provided).")
-
-    tables_ext = xml_verification.get("tables_extracted") or []
-    if tables_ext:
-        lines.extend(["", "### Extracted XML Tables (Text-Verified, Accessible via `xml_element_id`)", ""])
-        for tb in tables_ext[:8]:
-            lines.append(f"- **`{tb.get('table_id')}`** ({tb.get('label') or 'Table'} in `{tb.get('xml_file')}`): {tb.get('caption') or tb.get('plain_text', '')[:120]}")
-            for r in (tb.get("rows") or [])[:5]:
-                lines.append(f"  - `| {' | '.join(r)} |`")
-
-    figs_ext = xml_verification.get("figures_extracted") or []
-    if figs_ext:
-        lines.extend(["", "### Extracted XML Figure Captions (Text Caption ONLY — Image Pixels ABSENT)", ""])
-        for fg in figs_ext[:8]:
-            lines.append(f"- **`{fg.get('fig_id')}`** ({fg.get('label') or 'Figure'}): {fg.get('caption') or fg.get('plain_text', '')[:140]}")
-
-    lines.extend(["", "## 3. Cross-Paper Acronym Expansions & Canonical Merge Candidates", ""])
-    acrs = alignment_candidates.get("acronym_definitions") or []
-    if acrs:
-        lines.append("### Acronym Definitions Detected")
-        for a in acrs[:20]:
-            lines.append(f"- `[{a['source_id']} | {a['paragraph_id']}]`: **{a['acronym']}** = {a['full_name']}")
-        lines.append("")
-
-    shared = alignment_candidates.get("cross_paper_shared_terms") or []
-    if shared:
-        lines.append("### Top Shared Cross-Paper Terms (Inspect: Canonical Concept -> `merge_decisions` vs Physical Sample/Condition -> `non_merge_decisions`)")
-        lines.append("")
-        lines.append("| Canonical Key | Surface Forms | Papers | Sample Paragraphs | Quantitative Context |")
-        lines.append("| --- | --- | --- | --- | --- |")
-        for st in shared[:20]:
-            pmap = "; ".join(f"{s}: {','.join(ps[:3])}" for s, ps in st.get("mentions_by_source", {}).items())
-            qmap = "; ".join(f"{s}: {','.join(qs[:3])}" for s, qs in st.get("quantitative_context_by_source", {}).items() if qs) or "-"
-            lines.append(f"| `{st['canonical_key']}` | {', '.join(st.get('surface_forms', [])[:4])} | `{', '.join(st['source_ids'])}` | {pmap} | {qmap} |")
-    else:
-        lines.append("- No automatic shared multi-paper terms detected; check domain synonyms manually.")
-
-    lines.extend(["", "## 4. High-Risk NON-MERGE Candidates & Acronym Collisions (DO NOT Collapse!)", ""])
-    collisions = alignment_candidates.get("acronym_collisions") or []
-    if collisions:
-        for col in collisions:
-            lines.append(f"- **[ACRONYM COLLISION]** `{col['acronym']}` -> `{col['expansions_by_source']}` (`reason_code: homonym_or_acronym_collision`)")
-    nm_risks = [r for r in (alignment_candidates.get("non_merge_risk_candidates") or []) if "canonical_key" in r]
-    if nm_risks:
-        for nr in nm_risks[:15]:
-            lines.append(
-                f"- **[SAMPLE/CONDITION RISK]** term=`{nr['canonical_key']}` ({', '.join(nr.get('surface_forms', [])[:3])}) "
-                f"— quantitative contexts differ across papers: `{nr.get('quantitative_context_by_source')}`. Keep distinct paper instances separate and log `non_merge_decisions`!"
-            )
-    if not collisions and not nm_risks:
-        lines.append("- Still inspect all shared `Material`, `Dataset_Cohort`, `Condition`, and parameterized `Method` terms across both papers and log explicit `non_merge_decisions` for distinct samples/conditions!")
-
-    lines.extend([
-        "",
-        "## 5. Authoring Checklist for Maximum Precision & Recall",
-        "",
-        "1. Extract rich entities across ALL applicable controlled types (`Researcher`, `Material`, `Method`, `Task`, `Dataset_Cohort`, `Metric`, `Condition`, `Finding_Claim`) from **BOTH** papers (target 20–40 grounded nodes & 25–50 grounded edges when text supports it).",
-        "2. Populate Biolink-style edge qualifiers (`conditions`, `quantitative_value`, `sample_size`, `statistical_significance`, `direction_or_aspect`, `temporal_or_scope_qualifier`) whenever explicitly stated in text.",
-        "3. Build cleanly in paper-by-paper patches using `kg_workflow.py merge-patch`, then run `kg_workflow.py normalize-kg` before `audit --strict`.",
-        "4. Record BOTH `merge_decisions` (canonical cross-paper concepts) AND `non_merge_decisions` (separate physical samples/cohorts/conditions/collisions), plus `conflicts_and_uncertainties` and `unreported_items`.",
-    ])
-
-    brief_path = work_dir / "alignment_brief.md"
-    write_text_utf8(brief_path, "\n".join(lines) + "\n")
-    return brief_path
 
 
 def run_ingest(input_dir: Path, work_dir: Path) -> Dict[str, Any]:
@@ -1313,27 +1034,21 @@ def run_ingest(input_dir: Path, work_dir: Path) -> Dict[str, Any]:
             joined = " ".join(p["text"] for p in all_paragraphs if p["source_id"] == sid)
             pinfo["source_hash"] = sha256_text(joined)
 
-    # 4. Build cross-paper alignment & non-merge risk hints + executive Markdown brief
+    # 4. Build cross-paper alignment & non-merge risk hints
     alignment_candidates = _extract_alignment_candidates(all_paragraphs, papers_by_id)
     write_json(work_dir / "alignment_candidates.json", alignment_candidates)
-    alignment_brief_path = _write_alignment_brief(
-        work_dir, papers_by_id, alignment_candidates, xml_verification, no_pdf_pages
-    )
 
     # 5. Write per-paper reading packs
     reading_files = _write_reading_packs(work_dir, papers_by_id, all_paragraphs, no_pdf_pages)
 
-    # 6. Build corpus_index.json keyed for O(1) audit lookups (including XML table/figure element IDs!)
+    # 6. Build corpus_index.json keyed for O(1) audit lookups
     paragraphs_by_key: Dict[str, Dict[str, Any]] = {}
     for p in all_paragraphs:
         key = f"{p['source_id']}::{p['paragraph_id']}"
         paragraphs_by_key[key] = p
-    for xkey, xelem in (xml_verification.get("xml_elements_by_key") or {}).items():
-        if xkey not in paragraphs_by_key:
-            paragraphs_by_key[xkey] = xelem
 
     corpus_index: Dict[str, Any] = {
-        "schema_version": "2.0.0",
+        "schema_version": "1.0.0",
         "ingested_at_utc": utc_now_iso(),
         "case_id": bootstrap.get("case_id"),
         "bundle_mode": bootstrap.get("bundle_mode"),
@@ -1351,11 +1066,8 @@ def run_ingest(input_dir: Path, work_dir: Path) -> Dict[str, Any]:
             "matched_paragraphs": xml_verification["matched_paragraphs"],
             "formula_enriched_count": len(xml_verification["formula_enriched_paragraphs"]),
             "tables_extracted_count": len(xml_verification["tables_extracted"]),
-            "figures_extracted_count": len(xml_verification.get("figures_extracted", [])),
-            "display_formulas_extracted_count": len(xml_verification.get("display_formulas_extracted", [])),
         },
         "reading_pack_files": reading_files,
-        "alignment_brief_file": str(alignment_brief_path),
         "warnings": warnings,
     }
     write_json(work_dir / "corpus_index.json", corpus_index)

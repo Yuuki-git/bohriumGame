@@ -102,10 +102,6 @@
           "target_node_id": { "type": "string", "minLength": 1 },
           "conditions": { "type": ["string", "null"] },
           "quantitative_value": { "type": ["string", "number", "null"] },
-          "sample_size": { "type": ["string", "number", "null"] },
-          "statistical_significance": { "type": ["string", "null"] },
-          "direction_or_aspect": { "type": ["string", "null"] },
-          "temporal_or_scope_qualifier": { "type": ["string", "null"] },
           "attribution": { "type": "string", "enum": ["author_direct", "cited_prior_work", "speculative_hypothesis"] },
           "evidence_strength": {
             "type": "string",

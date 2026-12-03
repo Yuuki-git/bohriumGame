@@ -45,15 +45,14 @@ Before merging candidate entity A (Paper 1) and entity B (Paper 2), run this 4-s
 - Keep quotes concise (typically 8–45 words) yet semantically complete enough for an independent reviewer to verify the entity/relation without guesswork.
 - When `secondary-publisher.xml` indicates subscript/superscript/formula linearization (e.g., JSON writes `TiO2` or `10-3 M` while XML encodes `TiO<sub>2</sub>` and `10<sup>-3</sup> M`), verify numeric exponents and chemical stoichiometry against `work/jats_xml_verification.json` before recording `quantitative_value` or `conditions`.
 
-## 5. Executable Graph Queries (6-Query Default Suite; >= 3 Required)
+## 5. Executable Graph Queries (>= 3 Required)
 
-The pure-Python `query_kg.py` engine runs deterministic traversal, epistemic stratification, and structural community queries directly on `knowledge_graph.json`:
-1. **Cross-Paper Alignment & Non-Merge Audit (`cross_paper_compare`)**: Surfaces aligned canonical nodes alongside intentionally separated `non_merge_decisions` (LightRAG dual-level concept vs instance pattern).
-2. **Multi-Hop Evidence Chain (`multi_hop_path`)**: Traverses 2–4 hop paths linking Materials/Methods/Datasets through Tasks/Conditions to Metrics/Findings, preserving per-hop paper provenance.
-3. **Conflict & Condition Boundary Query (`conflict_and_condition_audit`)**: Surfaces `contradicts` edges and cross-paper shared-metric measurements WITHOUT collapsing differing conditions (KAG conflict-preserving claim pattern).
-4. **Epistemic Attribution & Evidence-Strength Audit (`attribution_evidence_audit`)**: Stratifies `author_direct`, `cited_prior_work`, and `speculative_hypothesis` edges alongside Biolink-style edge qualifiers (`conditions`, `quantitative_value`, `sample_size`, `statistical_significance`, `direction_or_aspect`, `temporal_or_scope_qualifier`).
-5. **High-Degree Hub & Cross-Paper Community Structure (`hub_community_analysis`)**: Identifies structural bridge hubs spanning `>= 2` independent papers versus paper-specific clusters with 1-hop grounded ego-subgraphs (GraphRAG community summary pattern).
-6. **Unanswerable / Gap Honesty Query (`gap_honesty_check`)**: Explicitly documents missing head-to-head comparisons, speculative edges, and absent-modality boundaries (`answer_status: "undetermined_or_unreported"`).
+The pure-Python `query_kg.py` engine runs deterministic traversal and comparative queries directly on `knowledge_graph.json`:
+1. **Cross-Paper Alignment & Non-Merge Audit (`cross_paper_compare`)**: Surfaces aligned canonical nodes alongside intentionally separated `non_merge_decisions`.
+2. **Multi-Hop Evidence Chain (`multi_hop_path`)**: Traverses 2–4 hop paths linking Materials/Methods through Tasks/Conditions to Metrics/Findings, preserving per-hop paper provenance.
+3. **Conflict & Condition Boundary Query (`conflict_and_condition_audit`)**: Surfaces `contradicts` edges and cross-paper shared-metric measurements WITHOUT collapsing differing conditions.
+4. **Structured Pattern Query (`pattern_query`)**: Filters grounded triples by ontology types and paper source.
+5. **Unanswerable / Gap Honesty Query (`gap_honesty_check`)**: Explicitly documents missing head-to-head comparisons, speculative edges, and absent-modality boundaries (`answer_status: "undetermined_or_unreported"`).
 
 ## 6. Incremental Update Protocol (`incremental_update.py`)
 

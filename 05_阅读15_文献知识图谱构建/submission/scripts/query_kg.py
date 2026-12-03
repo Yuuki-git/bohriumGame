@@ -573,178 +573,6 @@ def query_pattern(
     }
 
 
-def query_attribution_and_evidence(
-    g: GraphIndex,
-    query_id: str = "Q4_attribution_and_evidence_strength",
-    question: Optional[str] = None,
-) -> Dict[str, Any]:
-    """Biolink/ECO-style attribution & evidence-strength stratification: separates author_direct
-    experimental/quantitative findings from cited_prior_work and speculative_hypothesis,
-    preserving Biolink edge qualifiers (conditions, sample_size, statistical_significance).
-    """
-    qtext = question or (
-        "How do extracted relations partition across epistemic attribution (author_direct vs cited_prior_work vs speculative_hypothesis) "
-        "and evidence strength, and what quantitative findings carry explicit experimental qualifiers?"
-    )
-    by_attribution: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
-    by_strength: Dict[str, int] = defaultdict(int)
-    quant_records: List[Dict[str, Any]] = []
-    nids: Set[str] = set()
-    eids: Set[str] = set()
-
-    for eid, e in g.edges.items():
-        attr = str(e.get("attribution") or "unspecified")
-        strength = str(e.get("evidence_strength") or "unspecified")
-        sn = g.nodes[e["source_node_id"]]
-        tn = g.nodes[e["target_node_id"]]
-        esids = sorted(g.edge_source_ids(eid))
-        by_strength[strength] += 1
-        rec = {
-            "edge_id": eid,
-            "subject": sn["canonical_name"],
-            "relation_type": e["relation_type"],
-            "object": tn["canonical_name"],
-            "attribution": attr,
-            "evidence_strength": strength,
-            "conditions": e.get("conditions"),
-            "quantitative_value": e.get("quantitative_value"),
-            "sample_size": e.get("sample_size"),
-            "statistical_significance": e.get("statistical_significance"),
-            "direction_or_aspect": e.get("direction_or_aspect"),
-            "temporal_or_scope_qualifier": e.get("temporal_or_scope_qualifier"),
-            "source_ids": esids,
-        }
-        by_attribution[attr].append(rec)
-        eids.add(eid)
-        nids.update([e["source_node_id"], e["target_node_id"]])
-        if e.get("quantitative_value") is not None or e.get("relation_type") in ("measured_by", "outperforms", "compared_with"):
-            quant_records.append(rec)
-
-    nid_list = sorted(nids)
-    eid_list = sorted(eids)
-    counts_by_attr = {k: len(v) for k, v in sorted(by_attribution.items())}
-    spec_count = len(by_attribution.get("speculative_hypothesis", []))
-    cited_count = len(by_attribution.get("cited_prior_work", []))
-    undetermined = []
-    if spec_count:
-        undetermined.append(f"{spec_count} edge(s) are author-stated speculative hypotheses and are strictly segregated from direct experimental evidence.")
-    if cited_count:
-        undetermined.append(f"{cited_count} edge(s) reflect cited_prior_work reported secondhand in the corpus; original primary experimental logs of cited references are not included.")
-    if not undetermined:
-        undetermined.append("All extracted edges represent author_direct reporting; no cited_prior_work or speculative hypotheses were present in the extracted subset.")
-
-    return {
-        "query_id": query_id,
-        "query_type": "attribution_evidence_audit",
-        "question": qtext,
-        "parameters": {},
-        "answer_status": "answered" if eids else "undetermined_or_unreported",
-        "summary": (
-            f"Stratified {len(eids)} grounded edge(s): attribution={counts_by_attr}, "
-            f"evidence_strength={dict(sorted(by_strength.items()))}, quantitative/comparative edges={len(quant_records)}."
-        ),
-        "attribution_counts": counts_by_attr,
-        "evidence_strength_counts": dict(sorted(by_strength.items())),
-        "edges_by_attribution": {k: v for k, v in sorted(by_attribution.items())},
-        "quantitative_measurements": quant_records,
-        "result_subgraph": {
-            "node_ids": nid_list,
-            "edge_ids": eid_list,
-            "nodes": [{"node_id": nid, "canonical_name": g.nodes[nid]["canonical_name"], "entity_type": g.nodes[nid]["entity_type"]} for nid in nid_list],
-            "edges": [{"edge_id": eid, "source_node_id": g.edges[eid]["source_node_id"], "relation_type": g.edges[eid]["relation_type"], "target_node_id": g.edges[eid]["target_node_id"]} for eid in eid_list],
-        },
-        "supporting_evidence": g.collect_evidence(nid_list, eid_list),
-        "undetermined_or_unreported": undetermined,
-    }
-
-
-def query_hubs_and_communities(
-    g: GraphIndex,
-    top_k: int = 6,
-    query_id: str = "Q5_hub_and_community_structure",
-    question: Optional[str] = None,
-) -> Dict[str, Any]:
-    """GraphRAG-inspired hub & paper-cluster bridge analysis: identifies highest-degree nodes,
-    cross-paper bridge hubs vs paper-exclusive clusters, and returns the grounded hub ego-subgraph.
-    """
-    qtext = question or (
-        "Which high-degree hub entities act as structural bridges across independent papers versus "
-        "paper-specific clusters, and what grounded relations form their immediate ego-subgraphs?"
-    )
-    ranked: List[Dict[str, Any]] = []
-    paper_clusters: Dict[str, List[str]] = defaultdict(list)
-
-    for nid, n in g.nodes.items():
-        out_deg = len(g.out_adj.get(nid, []))
-        in_deg = len(g.in_adj.get(nid, []))
-        tot_deg = out_deg + in_deg
-        nsids = sorted(g.node_source_ids(nid))
-        incident_sids: Set[str] = set(nsids)
-        for _, e, _ in g.undirected_adj.get(nid, []):
-            incident_sids.update(g.edge_source_ids(str(e["edge_id"])))
-        is_bridge = len(incident_sids) >= 2
-        if is_bridge:
-            paper_clusters["cross_paper_bridges"].append(nid)
-        elif nsids:
-            paper_clusters[nsids[0]].append(nid)
-        else:
-            paper_clusters["unassigned"].append(nid)
-
-        ranked.append({
-            "node_id": nid,
-            "canonical_name": n["canonical_name"],
-            "entity_type": n["entity_type"],
-            "total_degree": tot_deg,
-            "out_degree": out_deg,
-            "in_degree": in_deg,
-            "node_source_ids": nsids,
-            "incident_paper_span": sorted(incident_sids),
-            "is_cross_paper_bridge": is_bridge,
-        })
-
-    ranked.sort(key=lambda x: (-int(x["is_cross_paper_bridge"]), -x["total_degree"], x["node_id"]))
-    top_hubs = ranked[:top_k]
-
-    sub_nids: Set[str] = set()
-    sub_eids: Set[str] = set()
-    for h in top_hubs[:3]:
-        hid = h["node_id"]
-        sub_nids.add(hid)
-        for nxt, e, _ in g.undirected_adj.get(hid, []):
-            sub_nids.add(nxt)
-            sub_eids.add(str(e["edge_id"]))
-
-    nid_list = sorted(sub_nids)
-    eid_list = sorted(sub_eids)
-    bridges = [h for h in ranked if h["is_cross_paper_bridge"]]
-
-    return {
-        "query_id": query_id,
-        "query_type": "hub_community_analysis",
-        "question": qtext,
-        "parameters": {"top_k": top_k},
-        "answer_status": "answered" if top_hubs else "undetermined_or_unreported",
-        "summary": (
-            f"Identified {len(bridges)} cross-paper structural bridge hub(s) across {len(g.nodes)} nodes; "
-            f"top hub is '{top_hubs[0]['canonical_name']}' (degree={top_hubs[0]['total_degree']})."
-            if top_hubs
-            else "Graph contains no nodes for hub analysis."
-        ),
-        "top_hubs": top_hubs,
-        "paper_cluster_counts": {k: len(v) for k, v in sorted(paper_clusters.items())},
-        "result_subgraph": {
-            "node_ids": nid_list,
-            "edge_ids": eid_list,
-            "nodes": [{"node_id": nid, "canonical_name": g.nodes[nid]["canonical_name"], "entity_type": g.nodes[nid]["entity_type"]} for nid in nid_list],
-            "edges": [{"edge_id": eid, "source_node_id": g.edges[eid]["source_node_id"], "relation_type": g.edges[eid]["relation_type"], "target_node_id": g.edges[eid]["target_node_id"]} for eid in eid_list],
-        },
-        "supporting_evidence": g.collect_evidence(nid_list, eid_list),
-        "undetermined_or_unreported": [
-            "High topological degree reflects shared canonical terminology/metrics across text mentions and does NOT imply shared physical samples or causal primacy."
-        ],
-    }
-
-
 def query_gap_honesty(
     g: GraphIndex,
     query_id: str = "Q4_unreported_and_gap_boundary",
@@ -885,14 +713,23 @@ def run_default_suite(kg_path: Path, work_dir: Path, custom_spec_path: Optional[
     # Q3: Cross-paper conflict, condition boundaries & metric divergence
     queries.append(query_conflicts_and_conditions(g, query_id="Q3_conflicts_and_conditions"))
 
-    # Q4: Biolink-style epistemic attribution & evidence-strength stratification (+ quantitative qualifiers)
-    queries.append(query_attribution_and_evidence(g, query_id="Q4_attribution_and_evidence_strength"))
+    # Q4: Pattern query over quantitative/experimental measurement relations
+    q4 = query_pattern(
+        g,
+        relation_type="measured_by",
+        query_id="Q4_quantitative_measurement_audit",
+        question="List all grounded 'measured_by' relationships with their quantitative values, conditions, attribution, and paper provenance.",
+    )
+    if not q4.get("matches"):
+        q4 = query_pattern(
+            g,
+            query_id="Q4_full_provenance_relations",
+            question="List all grounded relations with their attribution, evidence strength, and paper provenance.",
+        )
+    queries.append(q4)
 
-    # Q5: GraphRAG-inspired high-degree hub & cross-paper bridge community analysis
-    queries.append(query_hubs_and_communities(g, top_k=6, query_id="Q5_hub_and_community_structure"))
-
-    # Q6: Explicit Gap / Unanswerable Boundary Honesty Check
-    queries.append(query_gap_honesty(g, query_id="Q6_unreported_and_gap_boundary"))
+    # Q5: Explicit Gap / Unanswerable Boundary Honesty Check
+    queries.append(query_gap_honesty(g, query_id="Q5_unreported_and_gap_boundary"))
 
     # Append any custom query specs provided by the Agent from task.md
     if custom_spec_path and custom_spec_path.exists():
@@ -997,38 +834,6 @@ def render_queries_markdown(payload: Dict[str, Any]) -> str:
                     )
             lines.append("")
 
-        if q.get("attribution_counts"):
-            lines.append("### Epistemic Attribution & Evidence-Strength Breakdown")
-            lines.append(f"- **By Attribution**: `{q['attribution_counts']}`")
-            lines.append(f"- **By Evidence Strength**: `{q.get('evidence_strength_counts', {})}`")
-            if q.get("quantitative_measurements"):
-                lines.append("")
-                lines.append("| Edge | Triple | Value | Conditions / Qualifiers | Attribution | Papers |")
-                lines.append("| --- | --- | --- | --- | --- | --- |")
-                for qm in q["quantitative_measurements"][:15]:
-                    quals = ", ".join(
-                        f"{k}={qm[k]}"
-                        for k in ("conditions", "sample_size", "statistical_significance", "temporal_or_scope_qualifier")
-                        if qm.get(k)
-                    ) or "-"
-                    lines.append(
-                        f"| `{qm['edge_id']}` | {qm['subject']} -[{qm['relation_type']}]-> {qm['object']} | "
-                        f"`{qm.get('quantitative_value') or '-'}` | {quals} | `{qm['attribution']}` | `{', '.join(qm.get('source_ids', []))}` |"
-                    )
-            lines.append("")
-
-        if q.get("top_hubs"):
-            lines.append("### Top Structural Hubs & Cross-Paper Bridges")
-            lines.append("")
-            lines.append("| Node ID | Canonical Name | Type | Degree (In/Out) | Cross-Paper Bridge | Incident Papers |")
-            lines.append("| --- | --- | --- | --- | --- | --- |")
-            for h in q["top_hubs"]:
-                lines.append(
-                    f"| `{h['node_id']}` | {h['canonical_name']} | `{h['entity_type']}` | "
-                    f"`{h['total_degree']}` (`{h['in_degree']}`/`{h['out_degree']}`) | `{h['is_cross_paper_bridge']}` | `{', '.join(h['incident_paper_span'])}` |"
-                )
-            lines.append("")
-
         if q.get("supporting_evidence"):
             lines.append("### Supporting Evidence")
             for ev in q["supporting_evidence"][:12]:
@@ -1073,9 +878,6 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     sub.add_parser("cross-paper")
     sub.add_parser("conflicts")
-    sub.add_parser("attribution")
-    p_hub = sub.add_parser("hubs")
-    p_hub.add_argument("--top-k", type=int, default=6)
     sub.add_parser("gap-check")
 
     args = parser.parse_args(argv)
@@ -1096,10 +898,6 @@ def main(argv: Optional[List[str]] = None) -> int:
         out = query_cross_paper_compare(g)
     elif args.cmd == "conflicts":
         out = query_conflicts_and_conditions(g)
-    elif args.cmd == "attribution":
-        out = query_attribution_and_evidence(g)
-    elif args.cmd == "hubs":
-        out = query_hubs_and_communities(g, top_k=args.top_k)
     else:
         out = query_gap_honesty(g)
 

@@ -15,8 +15,6 @@ from common import (
     DEFAULT_INPUT_DIR,
     DEFAULT_OUTPUT_DIR,
     DEFAULT_WORK_DIR,
-    discover_requested_output_filenames,
-    extract_output_contract_skeleton,
     preserve_output_contract,
     probe_environment,
     read_json,
@@ -93,17 +91,12 @@ def _extract_primary_root_metadata(case_data: Dict[str, Any]) -> Dict[str, Any]:
     """Isolate root DOI/title/authors from case.json — strictly belonging ONLY to the primary paper."""
     if not isinstance(case_data, dict):
         return {}
-    nested = {}
-    for k in ("primary_paper", "primary_metadata", "paper", "article", "metadata"):
-        if isinstance(case_data.get(k), dict):
-            nested = case_data[k]
-            break
-    doi = case_data.get("doi") or case_data.get("DOI") or nested.get("doi") or nested.get("DOI")
-    title = case_data.get("title") or case_data.get("paper_title") or nested.get("title") or nested.get("article_title")
-    authors = case_data.get("authors") or nested.get("authors")
-    year = case_data.get("year") or nested.get("year") or nested.get("publication_year")
-    journal = case_data.get("journal") or case_data.get("venue") or nested.get("journal") or nested.get("venue")
-    license_str = case_data.get("license") or nested.get("license")
+    doi = case_data.get("doi") or case_data.get("DOI")
+    title = case_data.get("title") or case_data.get("paper_title")
+    authors = case_data.get("authors")
+    year = case_data.get("year")
+    journal = case_data.get("journal") or case_data.get("venue")
+    license_str = case_data.get("license")
     return {
         "doi": doi,
         "title": title,
@@ -156,11 +149,9 @@ def run_bootstrap(
 
     primary_root_meta = _extract_primary_root_metadata(case_data)
     case_id = case_data.get("case_id") if isinstance(case_data, dict) else None
-    contract_keys = sorted(extract_output_contract_skeleton(case_data).keys())
-    requested_filenames = discover_requested_output_filenames(case_data, task_text)
 
     bootstrap_manifest: Dict[str, Any] = {
-        "schema_version": "2.0.0",
+        "schema_version": "1.0.0",
         "bootstrapped_at_utc": utc_now_iso(),
         "case_id": case_id,
         "input_dir": str(input_dir.resolve()),
@@ -171,10 +162,8 @@ def run_bootstrap(
         "default_location_type": "jats_paragraph_id" if (is_revised_jats_bundle and no_pdf_pages) else ("pdf_page" if has_pdf_files else "plain_text_paragraph"),
         "primary_only_root_metadata": primary_root_meta,
         "discovered_files": discovered,
-        "task_excerpt": task_text[:2500],
+        "task_excerpt": task_text[:2000],
         "output_contract_present": isinstance(case_data, dict) and "output_contract" in case_data,
-        "output_contract_keys": contract_keys,
-        "requested_output_filenames": requested_filenames,
         "environment": env_info,
         "warnings": warnings,
         "strict_guardrails": [

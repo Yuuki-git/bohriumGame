@@ -56,18 +56,9 @@ def _normalize_evidence_refs(obj: Dict[str, Any]) -> List[Dict[str, Any]]:
 
 
 def _shared_content_tokens(a: str, b: str) -> Set[str]:
-    stop = {
-        "the", "of", "and", "for", "with", "in", "on", "at", "by", "from", "to", "a", "an",
-        "sample", "study", "paper", "model", "method", "group", "control", "test", "tested",
-        "high", "low", "new", "based", "using", "used", "under", "after", "before", "phase",
-        "rate", "temp", "temperature", "buffer", "solution", "aqueous", "room", "air", "local",
-        "surface", "bare", "pure", "undoped", "doped", "modified", "treated", "data", "set",
-        "clinical", "human", "patients", "patient", "cells", "cell", "time", "condition",
-        "conditions", "protocol", "analysis", "system", "value", "values", "level", "levels",
-        "paper1", "paper2", "primary", "secondary", "alpha", "beta", "gamma",
-    }
-    ta = {t for t in canonical_key(a).split() if len(t) >= 3 and not t.isdigit() and t not in stop}
-    tb = {t for t in canonical_key(b).split() if len(t) >= 3 and not t.isdigit() and t not in stop}
+    stop = {"the", "of", "and", "for", "with", "in", "on", "at", "by", "from", "to", "a", "an", "sample", "study", "paper", "model", "method"}
+    ta = {t for t in canonical_key(a).split() if len(t) >= 3 and t not in stop}
+    tb = {t for t in canonical_key(b).split() if len(t) >= 3 and t not in stop}
     return ta & tb
 
 
@@ -706,10 +697,9 @@ def run_audit(
                 target_id=mid,
             )
 
-    # Validate non_merge_decisions and collect guarded pairs & guarded domain term tokens
+    # Validate non_merge_decisions and collect guarded pairs
     guarded_node_pairs: Set[Tuple[str, str]] = set()
     guarded_terms: Set[str] = set()
-    guarded_term_tokens: Set[str] = set()
     for nm_idx, nmd in enumerate(non_merge_decisions):
         if not isinstance(nmd, dict):
             continue
@@ -755,19 +745,9 @@ def run_audit(
                 for j in range(i + 1, len(pair_ids)):
                     a, b = sorted([pair_ids[i], pair_ids[j]])
                     guarded_node_pairs.add((a, b))
-                    if a in nodes_by_id and b in nodes_by_id:
-                        guarded_term_tokens.update(
-                            _shared_content_tokens(
-                                str(nodes_by_id[a].get("canonical_name") or ""),
-                                str(nodes_by_id[b].get("canonical_name") or ""),
-                            )
-                        )
         term = canonical_key(str(nmd.get("shared_surface_term") or ""))
         if term:
             guarded_terms.add(term)
-            for tok in term.split():
-                if len(tok) >= 3 and not tok.isdigit():
-                    guarded_term_tokens.add(tok)
 
     # Detect cross-paper instance-sensitive nodes sharing core terms that lack a non_merge_decision!
     instance_types = {k for k, v in ontology["entity_types"].items() if v.get("instance_specific")}
@@ -791,11 +771,7 @@ def run_audit(
                 )
                 if shared_toks:
                     pair_key = tuple(sorted([ida, idb]))
-                    is_guarded = (
-                        pair_key in guarded_node_pairs
-                        or any(tok in guarded_terms or tok in guarded_term_tokens for tok in shared_toks)
-                    )
-                    if not is_guarded:
+                    if pair_key not in guarded_node_pairs and not any(tok in guarded_terms for tok in shared_toks):
                         detected_unguarded_pairs.append((ida, idb, shared_toks))
 
         for ida, idb, toks in detected_unguarded_pairs:
