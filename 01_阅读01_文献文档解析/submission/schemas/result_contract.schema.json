@@ -2,15 +2,18 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://weekly-skill.local/schemas/result_contract.schema.json",
   "title": "Harbor Literature Parsing Result Contract",
-  "description": "Output envelope written to /app/output/result.json preserving case_id and all original output_contract fields.",
+  "description": "Output envelope written to /app/output/result.json preserving case_id and all original output_contract fields with decoupled parse_status/case_status, document_structure, missing_information, and deterministic verification.",
   "type": "object",
   "required": [
     "case_id",
+    "parse_status",
+    "case_status",
     "status",
     "status_reason",
     "generated_at",
     "sources",
     "uncertainty",
+    "missing_information",
     "change_records",
     "artifacts"
   ],
@@ -20,12 +23,63 @@
     "output_contract": {
       "description": "Exact unmodified copy of case.json output_contract when supplied."
     },
+    "parse_status": {
+      "type": "string",
+      "enum": ["ok", "partial", "failed"]
+    },
+    "case_status": {
+      "type": "string",
+      "enum": ["complete", "incomplete", "blocked", "failed"]
+    },
     "status": {
       "type": "string",
       "enum": ["completed", "partial", "blocked", "failed"]
     },
     "status_reason": { "type": "string" },
     "generated_at": { "type": "string", "format": "date-time" },
+    "document_structure": {
+      "type": "object",
+      "properties": {
+        "title": { "type": ["string", "null"] },
+        "authors": { "type": ["string", "null"] },
+        "has_abstract": { "type": "boolean" },
+        "section_tree": { "type": "array", "items": { "type": "object" } },
+        "figure_captions": { "type": "array", "items": { "type": "object" } },
+        "tables_summary": { "type": "array", "items": { "type": "object" } },
+        "equation_count": { "type": "integer", "minimum": 0 },
+        "equation_pages": { "type": "array", "items": { "type": "integer" } },
+        "reference_count": { "type": "integer", "minimum": 0 },
+        "reference_pages": { "type": "array", "items": { "type": "integer" } },
+        "stripped_headers_footers": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "verification": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "required": ["status", "detail"],
+        "properties": {
+          "status": { "type": "string", "enum": ["pass", "warn", "fail"] },
+          "detail": { "type": "string" }
+        }
+      }
+    },
+    "missing_information": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["field_or_item", "reason", "detail"],
+        "properties": {
+          "field_or_item": { "type": "string" },
+          "reason": {
+            "type": "string",
+            "enum": ["not_present", "not_reported", "parse_failed", "image_only"]
+          },
+          "page": { "type": ["integer", "null"] },
+          "detail": { "type": "string" }
+        }
+      }
+    },
     "summary": { "type": "object" },
     "parsed_result": { "type": "object" },
     "sources": {
@@ -58,7 +112,9 @@
               "encrypted_or_blocked",
               "not_present",
               "low_confidence_structure",
-              "backend_fallback"
+              "backend_fallback",
+              "missing_table_segment",
+              "cross_engine_discrepancy"
             ]
           },
           "page": { "type": ["integer", "null"] },
@@ -90,6 +146,8 @@
       "type": "object",
       "properties": {
         "overall_status": { "type": "string" },
+        "parse_status": { "type": "string" },
+        "case_status": { "type": "string" },
         "checks": { "type": "array", "items": { "type": "object" } },
         "metrics": { "type": "object" }
       }

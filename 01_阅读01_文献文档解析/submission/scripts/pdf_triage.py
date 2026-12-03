@@ -18,7 +18,7 @@ import re
 import subprocess
 import sys
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -391,6 +391,186 @@ def _triage_with_poppler(pdf_path: Path, page_spec: Optional[str], backends: Dic
     }
 
 
+def _extract_secondary_chars(
+    pdf_path: Path,
+    check_pages: List[int],
+    primary_backend: str,
+    backends: Dict[str, Any],
+) -> Tuple[Optional[str], Optional[int], Optional[str]]:
+    """Extract non-whitespace character count using a secondary local PDF text backend."""
+    candidates: List[str] = []
+    if primary_backend != "pymupdf" and backends["python_libs"].get("pymupdf"):
+        candidates.append("pymupdf")
+    if primary_backend != "poppler" and backends["cli_tools"].get("pdftotext"):
+        candidates.append("pdftotext")
+    if primary_backend != "pdfplumber" and backends["python_libs"].get("pdfplumber"):
+        candidates.append("pdfplumber")
+    if primary_backend != "pypdf" and backends["python_libs"].get("pypdf"):
+        candidates.append("pypdf")
+
+    if not candidates:
+        return None, None, None
+
+    last_err: Optional[str] = None
+    for cand in candidates:
+        try:
+            if cand == "pymupdf":
+                pymupdf = import_pymupdf()
+                doc = pymupdf.open(str(pdf_path))
+                try:
+                    if doc.needs_pass and not doc.authenticate(""):
+                        continue
+                    parts = [doc[p - 1].get_text("text") or "" for p in check_pages if 1 <= p <= len(doc)]
+                    return "pymupdf", len(re.sub(r"\s+", "", "".join(parts))), None
+                finally:
+                    doc.close()
+            elif cand == "pdftotext":
+                bin_path = backends["cli_tools"]["pdftotext"]
+                is_contig = check_pages == list(range(check_pages[0], check_pages[-1] + 1))
+                ranges = [(check_pages[0], check_pages[-1])] if is_contig else [(p, p) for p in check_pages]
+                chunks: List[str] = []
+                ok = True
+                for p_lo, p_hi in ranges:
+                    proc = subprocess.run(
+                        [bin_path, "-enc", "UTF-8", "-f", str(p_lo), "-l", str(p_hi), str(pdf_path), "-"],
+                        capture_output=True,
+                        timeout=25,
+                        check=False,
+                    )
+                    if proc.returncode != 0:
+                        proc = subprocess.run(
+                            [bin_path, "-f", str(p_lo), "-l", str(p_hi), str(pdf_path), "-"],
+                            capture_output=True,
+                            timeout=25,
+                            check=False,
+                        )
+                    if proc.returncode != 0:
+                        ok = False
+                        last_err = proc.stderr.decode("utf-8", errors="replace").strip()[:200]
+                        break
+                    chunks.append(proc.stdout.decode("utf-8", errors="replace"))
+                if ok:
+                    return "pdftotext", len(re.sub(r"\s+", "", "".join(chunks))), None
+            elif cand == "pdfplumber":
+                pdfplumber = import_optional("pdfplumber")
+                with pdfplumber.open(str(pdf_path)) as pdf:
+                    parts = [
+                        (pdf.pages[p - 1].extract_text() or "")
+                        for p in check_pages
+                        if 1 <= p <= len(pdf.pages)
+                    ]
+                    return "pdfplumber", len(re.sub(r"\s+", "", "".join(parts))), None
+            elif cand == "pypdf":
+                pypdf = import_optional("pypdf")
+                reader = pypdf.PdfReader(str(pdf_path))
+                if reader.is_encrypted and not reader.decrypt(""):
+                    continue
+                parts = [
+                    (reader.pages[p - 1].extract_text() or "")
+                    for p in check_pages
+                    if 1 <= p <= len(reader.pages)
+                ]
+                return "pypdf", len(re.sub(r"\s+", "", "".join(parts))), None
+        except Exception as exc:
+            last_err = f"{cand}: {exc}"
+            continue
+    return None, None, last_err
+
+
+def _run_cross_engine_sanity_check(
+    pdf_path: Path,
+    pages: List[Dict[str, Any]],
+    primary_backend: str,
+    doc_class: str,
+    backends: Dict[str, Any],
+) -> Dict[str, Any]:
+    """Compare non-whitespace char count against a secondary local PDF backend on non-scanned PDFs."""
+    if doc_class in ("scanned_image_only", "empty_document", "encrypted_blocked", "corrupted_or_unreadable"):
+        return {
+            "status": "skipped",
+            "primary_backend": primary_backend,
+            "secondary_backend": None,
+            "primary_chars": 0,
+            "secondary_chars": None,
+            "ratio": None,
+            "threshold": 0.90,
+            "discrepancy": False,
+            "detail": f"Cross-engine sanity check skipped for document_class={doc_class}.",
+        }
+
+    # Check up to first 10 non-scanned selected pages to keep check lightweight
+    digital_pages = [
+        p for p in pages
+        if p.get("classification") not in ("scanned_image_only", "empty_or_blocked")
+    ][:10]
+    if not digital_pages:
+        return {
+            "status": "skipped",
+            "primary_backend": primary_backend,
+            "secondary_backend": None,
+            "primary_chars": 0,
+            "secondary_chars": None,
+            "ratio": None,
+            "threshold": 0.90,
+            "discrepancy": False,
+            "detail": "No non-scanned pages available for cross-engine sanity check.",
+        }
+
+    check_page_nums = [int(p["page_pdf_index"]) for p in digital_pages]
+    primary_chars = sum(int(p.get("char_count") or 0) for p in digital_pages)
+    if primary_chars < 40:
+        return {
+            "status": "skipped",
+            "primary_backend": primary_backend,
+            "secondary_backend": None,
+            "primary_chars": primary_chars,
+            "secondary_chars": None,
+            "ratio": None,
+            "threshold": 0.90,
+            "discrepancy": False,
+            "detail": f"Skipped cross-engine sanity check due to low digital text ({primary_chars} chars).",
+        }
+
+    sec_name, sec_chars, sec_err = _extract_secondary_chars(pdf_path, check_page_nums, primary_backend, backends)
+    if sec_name is None or sec_chars is None:
+        note = f"single_backend_only: only {primary_backend} succeeded"
+        if sec_err:
+            note += f" (secondary error: {sec_err})"
+        return {
+            "status": "single_backend_only",
+            "primary_backend": primary_backend,
+            "secondary_backend": None,
+            "primary_chars": primary_chars,
+            "secondary_chars": None,
+            "pages_checked": check_page_nums,
+            "ratio": None,
+            "threshold": 0.90,
+            "discrepancy": False,
+            "detail": note + ".",
+        }
+
+    max_c = max(primary_chars, sec_chars)
+    min_c = min(primary_chars, sec_chars)
+    ratio = round(min_c / max_c, 4) if max_c > 0 else 1.0
+    discrepancy = ratio < 0.90
+    status = "cross_engine_discrepancy" if discrepancy else "ok"
+    return {
+        "status": status,
+        "primary_backend": primary_backend,
+        "secondary_backend": sec_name,
+        "primary_chars": primary_chars,
+        "secondary_chars": sec_chars,
+        "pages_checked": check_page_nums,
+        "ratio": ratio,
+        "threshold": 0.90,
+        "discrepancy": discrepancy,
+        "detail": (
+            f"{status}: {primary_backend}={primary_chars} vs {sec_name}={sec_chars} "
+            f"non-whitespace chars across {len(check_page_nums)} page(s) (ratio={ratio:.4f}, threshold=0.90)."
+        ),
+    }
+
+
 def run_triage(
     pdf_path: Path,
     out_path: Path,
@@ -453,6 +633,24 @@ def run_triage(
     else:
         doc_class = "born_digital"
 
+    cross_engine = _run_cross_engine_sanity_check(
+        pdf_path=pdf_path,
+        pages=pages,
+        primary_backend=str(raw.get("backend_used") or "none"),
+        doc_class=doc_class,
+        backends=backends,
+    ) if raw.get("readable") else {
+        "status": "skipped",
+        "primary_backend": str(raw.get("backend_used") or "none"),
+        "secondary_backend": None,
+        "primary_chars": 0,
+        "secondary_chars": None,
+        "ratio": None,
+        "threshold": 0.90,
+        "discrepancy": False,
+        "detail": "Skipped cross-engine sanity check because PDF is unreadable.",
+    }
+
     report = {
         "schema_version": "1.0.0",
         "created_at": ts,
@@ -461,6 +659,7 @@ def run_triage(
         "size_bytes": pdf_path.stat().st_size,
         "sha256": sha256_file(pdf_path),
         **raw,
+        "cross_engine_sanity": cross_engine,
         "summary": {
             "document_class": doc_class,
             "classification_counts": counts,
@@ -470,6 +669,8 @@ def run_triage(
             "large_document_mode": raw.get("page_count", 0) > 40,
             "ocr_available": backends["ocr_available"],
             "render_available": backends["render_available"],
+            "cross_engine_status": cross_engine["status"],
+            "cross_engine_ratio": cross_engine["ratio"],
         },
     }
     write_json_atomic(out_path, report)

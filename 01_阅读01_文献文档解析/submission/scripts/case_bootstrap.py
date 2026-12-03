@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Step 1: Case bootstrap and early honest partial deliverable initialization.
 
-Discovers /input/case.json, task.md, PDF/material inputs, probes local & container
-backends (plus environment/resources.yaml), initializes /app/work and /app/output,
-and writes an early partial result.json that preserves case_id and output_contract.
+Discovers /input/case.json, task.md, multi-PDF and polymorphic non-PDF inputs
+(material.json, corpus-manifest.json, JATS XML, Markdown/TXT/HTML/TeX/DOCX, or
+inline case text), probes backends, initializes /app/work and /app/output, and
+writes an early partial result.json that preserves case_id and output_contract.
 """
 
 from __future__ import annotations
@@ -20,12 +21,14 @@ from _common import (
     SKILL_ROOT,
     detect_backends,
     discover_input_pdfs,
+    discover_requested_output_files,
     preserve_output_contract,
     read_json,
     sha256_file,
     utc_now_iso,
     write_json_atomic,
 )
+from polymorphic_ingest import discover_non_pdf_sources
 
 
 def resolve_input_file(explicit: Optional[str], default_candidates: List[Path]) -> Optional[Path]:
@@ -47,7 +50,7 @@ def run_bootstrap(
     resources_yaml: Optional[Path] = None,
 ) -> Dict[str, Any]:
     ts = utc_now_iso()
-    for sub in ("triage", "layout", "tables", "structure", "ocr", "crops", "audit"):
+    for sub in ("triage", "layout", "tables", "structure", "ocr", "crops", "audit", "docs"):
         (work_dir / sub).mkdir(parents=True, exist_ok=True)
     output_dir.mkdir(parents=True, exist_ok=True)
 
@@ -72,12 +75,15 @@ def run_bootstrap(
 
     backends = detect_backends(resources_yaml)
     pdf_files = discover_input_pdfs(pdf_path, case_path, case_data)
+    non_pdf_sources = [] if pdf_path else discover_non_pdf_sources(case_path, case_data, pdf_files)
+    requested_output_files = discover_requested_output_files(case_data, task_text)
 
-    # Also list any non-PDF input files in the case directory for completeness
+    # Also list any other input files in the case directory for completeness
     other_inputs: List[Dict[str, Any]] = []
     if case_path and case_path.parent.is_dir():
+        pdf_resolved = {p.resolve() for p in pdf_files if p.exists()}
         for fp in sorted(case_path.parent.iterdir()):
-            if fp.is_file() and fp.resolve() not in {p.resolve() for p in pdf_files}:
+            if fp.is_file() and fp.resolve() not in pdf_resolved:
                 other_inputs.append({
                     "name": fp.name,
                     "path": str(fp.resolve()),
@@ -94,19 +100,28 @@ def run_bootstrap(
         }
         pdf_records.append(rec)
 
+    has_any_input = bool(pdf_files or non_pdf_sources)
+    default_cid = (
+        pdf_files[0].stem
+        if pdf_files
+        else (Path(non_pdf_sources[0]["name"]).stem if non_pdf_sources else "unknown_case")
+    )
+
     manifest: Dict[str, Any] = {
-        "schema_version": "1.0.0",
+        "schema_version": "1.1.0",
         "created_at": ts,
         "skill_root": str(SKILL_ROOT),
-        "case_id": case_data.get("case_id", pdf_files[0].stem if pdf_files else "unknown_case"),
+        "case_id": case_data.get("case_id", default_cid),
         "case_path": str(case_path.resolve()) if case_path and case_path.exists() else None,
         "case_load_error": case_load_error,
         "task_path": str(task_path.resolve()) if task_path and task_path.exists() else None,
         "task_preview": task_text[:1200],
         "task_char_count": len(task_text),
         "has_output_contract": "output_contract" in case_data,
+        "requested_output_files": requested_output_files,
         "pdf_files": pdf_records,
         "primary_pdf": str(pdf_files[0]) if pdf_files else None,
+        "non_pdf_sources": non_pdf_sources,
         "other_inputs": other_inputs,
         "backends": backends,
         "work_dir": str(work_dir.resolve()),
@@ -116,12 +131,12 @@ def run_bootstrap(
 
     # Initialize early honest partial result.json in output_dir
     uncertainty: List[Dict[str, Any]] = []
-    if not pdf_files:
+    if not has_any_input:
         uncertainty.append({
             "category": "not_present",
             "page": None,
             "bbox": None,
-            "detail": "No PDF input file was discovered during bootstrap.",
+            "detail": "No PDF or supported non-PDF scientific input was discovered during bootstrap.",
             "artifact_path": None,
         })
     if case_load_error:
@@ -132,7 +147,7 @@ def run_bootstrap(
             "detail": case_load_error,
             "artifact_path": str(case_path) if case_path else None,
         })
-    if not backends["ocr_available"]:
+    if pdf_files and not backends["ocr_available"]:
         uncertainty.append({
             "category": "backend_fallback",
             "page": None,
@@ -141,37 +156,71 @@ def run_bootstrap(
             "artifact_path": None,
         })
 
+    sources_init: List[Dict[str, Any]] = [
+        {
+            "type": "pdf_input",
+            "name": rec["name"],
+            "path": rec["path"],
+            "sha256": rec["sha256"],
+            "size_bytes": rec["size_bytes"],
+            "extraction_backend": backends["recommended_backend"],
+        }
+        for rec in pdf_records
+    ]
+    for ns in non_pdf_sources:
+        sources_init.append({
+            "type": f"non_pdf_{ns.get('kind', 'material')}",
+            "name": ns.get("name"),
+            "path": ns.get("path"),
+            "sha256": ns.get("sha256"),
+            "size_bytes": ns.get("size_bytes"),
+            "extraction_backend": f"polymorphic_{ns.get('kind', 'material')}",
+        })
+
+    missing_info_init: List[Dict[str, Any]] = []
+    if not has_any_input:
+        missing_info_init.append({
+            "field_or_item": "input_documents",
+            "reason": "not_present",
+            "page": None,
+            "detail": "No PDF or supported non-PDF scientific input was discovered during bootstrap.",
+        })
+    if case_load_error:
+        missing_info_init.append({
+            "field_or_item": "case.json",
+            "reason": "parse_failed",
+            "page": None,
+            "detail": case_load_error,
+        })
+
     initial_payload: Dict[str, Any] = {
         "case_id": manifest["case_id"],
-        "status": "partial" if pdf_files else "blocked",
+        "parse_status": "partial" if has_any_input else "failed",
+        "case_status": "incomplete" if has_any_input else "blocked",
+        "status": "partial" if has_any_input else "blocked",
         "status_reason": (
-            "Bootstrap completed; parsing pipeline initialized (early partial checkpoint)."
-            if pdf_files
-            else "No PDF input file found."
+            "Bootstrap completed; parsing pipeline initialized (early partial safe-floor checkpoint)."
+            if has_any_input
+            else "No supported PDF or non-PDF input source found."
         ),
         "generated_at": ts,
-        "sources": [
-            {
-                "type": "pdf_input",
-                "name": rec["name"],
-                "path": rec["path"],
-                "sha256": rec["sha256"],
-                "size_bytes": rec["size_bytes"],
-                "extraction_backend": backends["recommended_backend"],
-            }
-            for rec in pdf_records
-        ],
+        "document_structure": {},
+        "verification": {},
+        "missing_information": missing_info_init,
+        "sources": sources_init,
         "uncertainty": uncertainty,
         "change_records": [
             {
                 "timestamp": ts,
                 "stage": "case_bootstrap",
-                "action": "Initialized work/output directories, probed backends, and wrote early partial result checkpoint.",
+                "action": "Initialized work/output directories, discovered polymorphic inputs, probed backends, and wrote early partial safe-floor result checkpoint.",
                 "details": {
                     "recommended_backend": backends["recommended_backend"],
                     "extraction_order": backends["extraction_order"],
                     "ocr_available": backends["ocr_available"],
                     "pdf_count": len(pdf_records),
+                    "non_pdf_count": len(non_pdf_sources),
+                    "requested_output_files": requested_output_files,
                 },
             }
         ],
@@ -208,7 +257,10 @@ def main() -> int:
         output_dir=Path(args.output_dir),
         resources_yaml=resources_yaml,
     )
-    print(f"[bootstrap] case_id={manifest['case_id']} primary_pdf={manifest['primary_pdf']} backend={manifest['backends']['recommended_backend']}")
+    print(
+        f"[bootstrap] case_id={manifest['case_id']} pdfs={len(manifest['pdf_files'])} "
+        f"non_pdfs={len(manifest['non_pdf_sources'])} backend={manifest['backends']['recommended_backend']}"
+    )
     return 0
 
 

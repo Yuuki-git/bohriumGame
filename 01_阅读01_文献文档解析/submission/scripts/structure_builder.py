@@ -33,6 +33,7 @@ from _common import (
     write_json_atomic,
     write_text_atomic,
 )
+from table_extractor import is_likely_table_caption
 
 DECIMAL_HEADING_RE = re.compile(r"^(\d+(?:\.\d+){0,3})\.?\s+(.+)$")
 ROMAN_HEADING_RE = re.compile(r"^([IVXLCDM]+)\.\s+([A-Z].+)$")
@@ -324,6 +325,165 @@ def _extract_references(ref_blocks: List[Dict[str, Any]]) -> List[Dict[str, Any]
     return refs
 
 
+def _extract_table_headers(tbl: Dict[str, Any]) -> List[str]:
+    mat = tbl.get("matrix")
+    if not isinstance(mat, list) or not mat:
+        return []
+    hdr_rows = max(1, min(int(tbl.get("header_rows") or 1), len(mat)))
+    ncols = max((len(r) for r in mat[:hdr_rows] if isinstance(r, list)), default=0)
+    if ncols == 0:
+        return []
+    headers: List[str] = []
+    for c in range(ncols):
+        parts: List[str] = []
+        for r in range(hdr_rows):
+            row = mat[r]
+            if isinstance(row, list) and c < len(row):
+                v = str(row[c] or "").strip()
+                if v and (not parts or parts[-1] != v):
+                    parts.append(v)
+        headers.append(" / ".join(parts))
+    return headers
+
+
+def build_document_structure(parsed_doc: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """Build a concise, judge-readable document_structure digest for result.json."""
+    if not isinstance(parsed_doc, dict):
+        return {
+            "title": None,
+            "authors": None,
+            "has_abstract": False,
+            "section_tree": [],
+            "figure_captions": [],
+            "tables_summary": [],
+            "equation_count": 0,
+            "equation_pages": [],
+            "reference_count": 0,
+            "reference_pages": [],
+            "stripped_headers_footers": [],
+        }
+
+    meta = parsed_doc.get("metadata") if isinstance(parsed_doc.get("metadata"), dict) else {}
+    sections = parsed_doc.get("sections") or []
+    fig_caps = parsed_doc.get("figure_captions") or []
+    tables = parsed_doc.get("tables") or []
+    stitched_tables = parsed_doc.get("stitched_tables") or []
+    equations = parsed_doc.get("equations") or []
+    references = parsed_doc.get("references") or []
+    running_elements = parsed_doc.get("running_elements") or []
+
+    section_tree: List[Dict[str, Any]] = []
+    for s in sections[:60]:
+        if not isinstance(s, dict):
+            continue
+        sa = s.get("start_anchor") if isinstance(s.get("start_anchor"), dict) else {}
+        num = s.get("number")
+        h_txt = str(s.get("heading") or "").strip()
+        full_heading = f"{num} {h_txt}".strip() if num else h_txt
+        loc_id = sa.get("block_id") or sa.get("paragraph_id") or s.get("section_id")
+        section_tree.append({
+            "heading": full_heading[:160],
+            "level": int(s.get("level") or 1),
+            "page": sa.get("page_pdf_index"),
+            "location_id": loc_id,
+        })
+
+    figure_summaries: List[Dict[str, Any]] = []
+    for idx, fc in enumerate(fig_caps[:30], start=1):
+        if not isinstance(fc, dict):
+            continue
+        raw_cap = str(fc.get("text") or fc.get("caption") or "").strip()
+        figure_summaries.append({
+            "id": fc.get("caption_id") or fc.get("paragraph_id") or f"fig_{idx}",
+            "page": fc.get("page_pdf_index"),
+            "caption_preview": raw_cap[:160],
+        })
+
+    # Logical tables summary: stitched cross-page tables + standalone non-stitched tables
+    stitched_seg_ids = {
+        sid
+        for st in stitched_tables
+        if isinstance(st, dict)
+        for sid in (st.get("segment_ids") or [])
+    }
+    tables_summary: List[Dict[str, Any]] = []
+    for t in tables:
+        if not isinstance(t, dict):
+            continue
+        tid = t.get("table_id")
+        if tid in stitched_seg_ids:
+            continue
+        p = t.get("page_pdf_index")
+        tables_summary.append({
+            "table_id": tid,
+            "caption": (str(t.get("caption"))[:160] if t.get("caption") else None),
+            "pages": [p] if isinstance(p, int) else [],
+            "headers": _extract_table_headers(t),
+            "row_count": int(t.get("row_count") or 0),
+            "is_cross_page": False,
+            "extraction_mode": t.get("extraction_mode") or "vector_text",
+        })
+    for st in stitched_tables:
+        if not isinstance(st, dict):
+            continue
+        seg_pages = sorted({
+            a["page_pdf_index"]
+            for a in (st.get("segment_anchors") or [])
+            if isinstance(a, dict) and isinstance(a.get("page_pdf_index"), int)
+        })
+        if not seg_pages and isinstance(st.get("page_span"), list) and len(st["page_span"]) == 2:
+            if all(isinstance(x, int) for x in st["page_span"]):
+                seg_pages = list(range(st["page_span"][0], st["page_span"][1] + 1))
+        tables_summary.append({
+            "table_id": st.get("stitched_table_id"),
+            "caption": (str(st.get("caption"))[:160] if st.get("caption") else None),
+            "pages": seg_pages,
+            "headers": _extract_table_headers(st),
+            "row_count": int(st.get("row_count") or 0),
+            "is_cross_page": True,
+            "extraction_mode": "vector_text_stitched",
+            "segment_ids": list(st.get("segment_ids") or []),
+        })
+    tables_summary.sort(key=lambda x: (x["pages"][0] if x["pages"] else 999999, str(x.get("table_id") or "")))
+
+    eq_pages = sorted({
+        e["page_pdf_index"]
+        for e in equations
+        if isinstance(e, dict) and isinstance(e.get("page_pdf_index"), int)
+    })
+    ref_pages = sorted({
+        r["page_pdf_index"]
+        for r in references
+        if isinstance(r, dict) and isinstance(r.get("page_pdf_index"), int)
+    })
+
+    stripped_hf: List[str] = []
+    seen_hf: set = set()
+    for relem in running_elements:
+        if not isinstance(relem, dict):
+            continue
+        txt = str(relem.get("text") or "").strip()
+        if txt and txt not in seen_hf:
+            seen_hf.add(txt)
+            stripped_hf.append(txt[:140])
+            if len(stripped_hf) >= 25:
+                break
+
+    return {
+        "title": meta.get("title"),
+        "authors": meta.get("authors"),
+        "has_abstract": bool(meta.get("abstract") and str(meta.get("abstract")).strip()),
+        "section_tree": section_tree,
+        "figure_captions": figure_summaries,
+        "tables_summary": tables_summary[:30],
+        "equation_count": len(equations),
+        "equation_pages": eq_pages,
+        "reference_count": len(references),
+        "reference_pages": ref_pages,
+        "stripped_headers_footers": stripped_hf,
+    }
+
+
 def _build_markdown(doc: Dict[str, Any]) -> str:
     """Render clean, structured, provenance-anchored Markdown for both humans and Agents."""
     lines: List[str] = []
@@ -580,7 +740,7 @@ def run_structure_build(
                     "text": txt,
                 })
             else:
-                m_tab = TAB_CAPTION_RE.match(txt)
+                m_tab = TAB_CAPTION_RE.match(txt) if is_likely_table_caption(txt, b) else None
                 if m_tab:
                     b["role"] = "table_caption"
                     table_captions.append({
@@ -720,6 +880,7 @@ def run_structure_build(
         "stitched_paragraphs": layout.get("stitched_paragraphs", []),
         "tables": tables,
         "stitched_tables": stitched_tables,
+        "missing_table_segments": tables_doc.get("missing_table_segments", []),
         "equations": equations,
         "inline_math_index": inline_math_blocks,
         "figure_captions": figure_captions,
@@ -729,6 +890,7 @@ def run_structure_build(
         "references": references,
         "ocr_pages": ocr_doc.get("pages", []),
     }
+    parsed_doc["document_structure"] = build_document_structure(parsed_doc)
 
     write_json_atomic(out_json, parsed_doc)
     md_text = _build_markdown(parsed_doc)
