@@ -25,10 +25,10 @@ Every anchor in `notes_draft.json` and `structured_notes.json` MUST use this sch
 
 1. **`doc_id`**: Document identifier from `paper_index.json` (`"d1"` for single-document cases; `"d1"`, `"d2"`, ... for multi-document cases).
 2. **`section_id`**: Exact native `section_id` containing the paragraph (e.g., `"sec_04"` or `"d2_sec_01"`). Must match the paragraph's indexed `section_id` (or its direct parent section).
-3. **`page`**: 1-based integer page number matching `paper_index.json` for PDF sources, or **`null`** for non-PDF sources (JATS XML, `material.json`, Markdown, HTML, DOCX, LaTeX, TXT, inline `case.json`) paired with honest `location_type` (never fabricate `p.1` on non-PDF inputs!).
+3. **`page`**: 1-based integer page number matching `paper_index.json` (`page = 1` for unpaginated Markdown/HTML/DOCX inputs, where `line_start`/`line_end` are stored in `paper_index.json`).
 4. **`paragraph_id`**: Exact block ID printed at the start of every line in `sections_text/{section_id}.txt`:
-   - PDF single-document format: `p{page}_b{block_index:03d}` (e.g., `p1_b004`, `p12_b019`); multi-document: `{doc_id}_p{page}_b{block_index:03d}`.
-   - Non-PDF format: native JATS/`material.json` `paragraph_id` (e.g., `abs-p1`, `mat_p01`) or `b{block_index:03d}` (`{doc_id}_...` in multi-document cases).
+   - Single-document format: `p{page}_b{block_index:03d}` (e.g., `p1_b004`, `p12_b019`).
+   - Multi-document format: `{doc_id}_p{page}_b{block_index:03d}` (e.g., `d2_p3_b006`).
 5. **`figure_id` / `table_id` / `equation_id`** (optional): Include whenever the anchored paragraph discusses or captions a specific visual/mathematical element (e.g., `"Fig. 2"`, `"Table 1"`, `"Eq. (3)"`).
 6. **`evidence_quote`** (mandatory):
    - A short verbatim excerpt (typically 8–35 words, or 15–80 Chinese characters) copied directly from the cited paragraph in `sections_text/{section_id}.txt`.

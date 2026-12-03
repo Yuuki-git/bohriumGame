@@ -27,8 +27,6 @@ import statistics
 import subprocess
 import sys
 import tempfile
-
-sys.dont_write_bytecode = True
 import xml.etree.ElementTree as ET
 import zipfile
 from collections import Counter, defaultdict
@@ -510,8 +508,6 @@ def _extract_pdf_pymupdf(
                 return {
                     "backend": "pymupdf",
                     "extraction_status": "encrypted_locked",
-                    "location_type": "pdf_page",
-                    "has_pdf_pages": True,
                     "page_count": len(doc),
                     "pages": [],
                     "stripped_headers_footers": [],
@@ -774,8 +770,6 @@ def _extract_pdf_pymupdf(
         return {
             "backend": "pymupdf",
             "extraction_status": status,
-            "location_type": "pdf_page",
-            "has_pdf_pages": True,
             "page_count": page_count,
             "pages": final_pages,
             "stripped_headers_footers": stripped_hf_samples[:20],
@@ -825,8 +819,6 @@ def _extract_pdf_fallback(pdf_path: Path) -> Dict[str, Any]:
         return {
             "backend": "pdfplumber",
             "extraction_status": "ok" if pages else "empty",
-            "location_type": "pdf_page",
-            "has_pdf_pages": True,
             "page_count": len(pages),
             "pages": pages,
             "stripped_headers_footers": [],
@@ -880,8 +872,6 @@ def _extract_pdf_fallback(pdf_path: Path) -> Dict[str, Any]:
                 return {
                     "backend": "pdftotext",
                     "extraction_status": "ok" if pages else "empty",
-                    "location_type": "pdf_page",
-                    "has_pdf_pages": True,
                     "page_count": len(pages),
                     "pages": pages,
                     "stripped_headers_footers": [],
@@ -902,8 +892,6 @@ def _extract_pdf_fallback(pdf_path: Path) -> Dict[str, Any]:
                     return {
                         "backend": "pypdf",
                         "extraction_status": "encrypted_locked",
-                        "location_type": "pdf_page",
-                        "has_pdf_pages": True,
                         "page_count": 0,
                         "pages": [],
                         "stripped_headers_footers": [],
@@ -913,8 +901,6 @@ def _extract_pdf_fallback(pdf_path: Path) -> Dict[str, Any]:
                 return {
                     "backend": "pypdf",
                     "extraction_status": "encrypted_locked",
-                    "location_type": "pdf_page",
-                    "has_pdf_pages": True,
                     "page_count": 0,
                     "pages": [],
                     "stripped_headers_footers": [],
@@ -954,8 +940,6 @@ def _extract_pdf_fallback(pdf_path: Path) -> Dict[str, Any]:
         return {
             "backend": "pypdf",
             "extraction_status": "ok" if pages else "empty",
-            "location_type": "pdf_page",
-            "has_pdf_pages": True,
             "page_count": len(pages),
             "pages": pages,
             "stripped_headers_footers": [],
@@ -965,8 +949,6 @@ def _extract_pdf_fallback(pdf_path: Path) -> Dict[str, Any]:
         return {
             "backend": "none",
             "extraction_status": "extraction_failed",
-            "location_type": "pdf_page",
-            "has_pdf_pages": True,
             "page_count": 0,
             "pages": [],
             "stripped_headers_footers": [],
@@ -1071,13 +1053,11 @@ def _extract_markdown_or_text(path: Path) -> Dict[str, Any]:
     return {
         "backend": "utf8_text_parser",
         "extraction_status": status,
-        "location_type": "line_span",
-        "has_pdf_pages": False,
-        "page_count": 0,
+        "page_count": 1 if blocks else 0,
         "pages": (
             [
                 {
-                    "page": None,
+                    "page": 1,
                     "width": 0.0,
                     "height": 0.0,
                     "layout_mode": "single_column",
@@ -1169,13 +1149,11 @@ def _extract_html(path: Path) -> Dict[str, Any]:
     return {
         "backend": "stdlib_html_parser",
         "extraction_status": status,
-        "location_type": "html_block_index",
-        "has_pdf_pages": False,
-        "page_count": 0,
+        "page_count": 1 if blocks else 0,
         "pages": (
             [
                 {
-                    "page": None,
+                    "page": 1,
                     "width": 0.0,
                     "height": 0.0,
                     "layout_mode": "single_column",
@@ -1274,8 +1252,6 @@ def _extract_docx(path: Path) -> Dict[str, Any]:
             return {
                 "backend": backend,
                 "extraction_status": "extraction_failed",
-                "location_type": "docx_paragraph_index",
-                "has_pdf_pages": False,
                 "page_count": 0,
                 "pages": [],
                 "stripped_headers_footers": [],
@@ -1285,13 +1261,11 @@ def _extract_docx(path: Path) -> Dict[str, Any]:
     return {
         "backend": backend,
         "extraction_status": "ok" if blocks else "empty",
-        "location_type": "docx_paragraph_index",
-        "has_pdf_pages": False,
-        "page_count": 0,
+        "page_count": 1 if blocks else 0,
         "pages": (
             [
                 {
-                    "page": None,
+                    "page": 1,
                     "width": 0.0,
                     "height": 0.0,
                     "layout_mode": "single_column",
@@ -1310,457 +1284,75 @@ def _extract_docx(path: Path) -> Dict[str, Any]:
     }
 
 
-def _xml_strip_ns(tag: str) -> str:
-    return tag.split("}", 1)[1] if "}" in tag else tag
-
-
-def _jats_inline_text(elem: ET.Element, skip_tags: Optional[set] = None) -> str:
-    parts: List[str] = []
-    if elem.text:
-        parts.append(elem.text)
-    for child in elem:
-        cname = _xml_strip_ns(child.tag).lower()
-        if skip_tags and cname in skip_tags:
-            if child.tail:
-                parts.append(child.tail)
-            continue
-        inner = _jats_inline_text(child, skip_tags=skip_tags).strip()
-        if cname == "sub" and inner:
-            parts.append(f"_{{{inner}}}")
-        elif cname == "sup" and inner:
-            parts.append(f"^{{{inner}}}")
-        elif cname in {"inline-formula", "disp-formula"}:
-            tex = None
-            for sub in child.iter():
-                if _xml_strip_ns(sub.tag).lower() == "tex-math" and (sub.text or "").strip():
-                    tex = sub.text.strip()
-                    break
-            parts.append(f" {tex or inner} ")
-        else:
-            if inner:
-                if cname in {"title", "p", "list-item", "label"} and parts and not parts[-1].endswith((" ", "\n")):
-                    parts.append(" ")
-                parts.append(inner)
-        if child.tail:
-            parts.append(child.tail)
-    return normalize_text("".join(parts))
-
-
-def _extract_jats_xml(path: Path) -> Dict[str, Any]:
-    """Native JATS/PubMed XML extractor preserving paragraph_id, <sub>/<sup>, lists, floats-group, tables, figs, and page=None."""
-    try:
-        tree = ET.parse(str(path))
-        root = tree.getroot()
-    except Exception as exc:
-        return {
-            "backend": "jats_xml_parser",
-            "extraction_status": "extraction_failed",
-            "location_type": "jats_paragraph_id",
-            "has_pdf_pages": False,
-            "page_count": 0,
-            "pages": [],
-            "stripped_headers_footers": [],
-            "warnings": [f"Failed to parse XML '{path.name}': {exc}"],
-        }
-
-    blocks: List[Dict[str, Any]] = []
-    seen_table_elems: set = set()
-    seen_fig_elems: set = set()
-    seen_list_elems: set = set()
-    embed_skip = {"table-wrap", "fig", "list"}
-
-    def add_blk(text: str, explicit_level: Optional[int], native_pid: Optional[str]) -> None:
-        t = normalize_text(text)
-        if not t:
-            return
-        blocks.append(
-            {
-                "bbox": None,
-                "text": t,
-                "font_size": None,
-                "is_bold": explicit_level is not None,
-                "column": "full",
-                "extraction_source": "text_layer",
-                "explicit_level": explicit_level,
-                "native_paragraph_id": native_pid,
-            }
-        )
-
-    def emit_table_wrap(tw: ET.Element, prefix: str) -> None:
-        if id(tw) in seen_table_elems:
-            return
-        seen_table_elems.add(id(tw))
-        tw_id = tw.attrib.get("id") or f"{prefix}_tab{len(blocks)+1}"
-        lbl, cap = "", ""
-        rows_txt: List[str] = []
-        foot_txt: List[str] = []
-        for sub in tw:
-            st = _xml_strip_ns(sub.tag).lower()
-            if st == "label":
-                lbl = _jats_inline_text(sub)
-            elif st == "caption":
-                cap = _jats_inline_text(sub)
-            elif st == "table-wrap-foot":
-                ft = _jats_inline_text(sub)
-                if ft:
-                    foot_txt.append(ft)
-        for tr in tw.iter():
-            if _xml_strip_ns(tr.tag).lower() == "tr":
-                cells = [_jats_inline_text(c) for c in tr if _xml_strip_ns(c.tag).lower() in {"th", "td"}]
-                if cells:
-                    rows_txt.append(" | ".join(cells))
-        combined = f"{lbl}: {cap}".strip(": ")
-        if rows_txt:
-            combined = (combined + " — " if combined else "") + " ; ".join(rows_txt)
-        if foot_txt:
-            combined = (combined + " | " if combined else "") + " ".join(foot_txt)
-        add_blk(combined, None, tw_id)
-
-    def emit_fig(fig: ET.Element, prefix: str) -> None:
-        if id(fig) in seen_fig_elems:
-            return
-        seen_fig_elems.add(id(fig))
-        fid = fig.attrib.get("id") or f"{prefix}_fig{len(blocks)+1}"
-        lbl, cap = "", ""
-        for sub in fig:
-            st = _xml_strip_ns(sub.tag).lower()
-            if st == "label":
-                lbl = _jats_inline_text(sub)
-            elif st == "caption":
-                cap = _jats_inline_text(sub)
-        add_blk(f"{lbl}: {cap}".strip(": "), None, fid)
-
-    def emit_embedded_from_p(p_elem: ET.Element, prefix: str, li_counter_box: List[int]) -> None:
-        for sub in p_elem:
-            st = _xml_strip_ns(sub.tag).lower()
-            if st == "table-wrap":
-                emit_table_wrap(sub, prefix)
-            elif st == "fig":
-                emit_fig(sub, prefix)
-            elif st == "list":
-                emit_list(sub, prefix, li_counter_box)
-            else:
-                emit_embedded_from_p(sub, prefix, li_counter_box)
-
-    def emit_list(lst: ET.Element, prefix: str, li_counter_box: List[int]) -> None:
-        if id(lst) in seen_list_elems:
-            return
-        seen_list_elems.add(id(lst))
-        for li in lst:
-            if _xml_strip_ns(li.tag).lower() != "list-item":
-                continue
-            li_counter_box[0] += 1
-            li_num = li_counter_box[0]
-            li_lbl = ""
-            li_ps: List[ET.Element] = []
-            nested_lists: List[ET.Element] = []
-            for sub in li:
-                st = _xml_strip_ns(sub.tag).lower()
-                if st == "label":
-                    li_lbl = _jats_inline_text(sub)
-                elif st == "p":
-                    li_ps.append(sub)
-                elif st == "list":
-                    nested_lists.append(sub)
-                elif st == "table-wrap":
-                    emit_table_wrap(sub, prefix)
-                elif st == "fig":
-                    emit_fig(sub, prefix)
-            if li_ps:
-                for lp_i, lp in enumerate(li_ps, start=1):
-                    pid = (
-                        lp.attrib.get("id")
-                        or (li.attrib.get("id") if lp_i == 1 else None)
-                        or (f"{prefix}_li{li_num}" if lp_i == 1 else f"{prefix}_li{li_num}_p{lp_i}")
-                    )
-                    txt = _jats_inline_text(lp, skip_tags=embed_skip)
-                    if lp_i == 1 and li_lbl and txt and not txt.startswith(li_lbl):
-                        txt = f"{li_lbl} {txt}"
-                    add_blk(txt, None, pid)
-                    emit_embedded_from_p(lp, prefix, li_counter_box)
-            else:
-                pid = li.attrib.get("id") or f"{prefix}_li{li_num}"
-                txt = _jats_inline_text(li, skip_tags=embed_skip)
-                add_blk(txt, None, pid)
-            for nlst in nested_lists:
-                emit_list(nlst, prefix, li_counter_box)
-
-    # Front matter: article-title, authors, abstract
-    title_done = False
-    authors_names: List[str] = []
-    for elem in root.iter():
-        etag = _xml_strip_ns(elem.tag).lower()
-        if etag == "article-title" and not title_done:
-            add_blk(_jats_inline_text(elem), None, elem.attrib.get("id") or "front_title")
-            title_done = True
-        elif etag == "contrib" and elem.attrib.get("contrib-type", "author") == "author":
-            surn, given = "", ""
-            for ch in elem.iter():
-                ct = _xml_strip_ns(ch.tag).lower()
-                if ct == "surname" and ch.text:
-                    surn = ch.text.strip()
-                elif ct == "given-names" and ch.text:
-                    given = ch.text.strip()
-            nm = f"{given} {surn}".strip()
-            if nm:
-                authors_names.append(nm)
-    if authors_names:
-        add_blk("Authors: " + ", ".join(authors_names), None, "front_authors")
-
-    for elem in root.iter():
-        if _xml_strip_ns(elem.tag).lower() == "abstract":
-            add_blk("Abstract", 1, "sec_abstract_title")
-            p_i = 0
-            abs_ps = [ch for ch in elem.iter() if _xml_strip_ns(ch.tag).lower() == "p"]
-            if abs_ps:
-                for p in abs_ps:
-                    p_i += 1
-                    add_blk(_jats_inline_text(p), None, p.attrib.get("id") or f"abstract_p{p_i}")
-            else:
-                add_blk(_jats_inline_text(elem), None, "abstract_p1")
-            break
-
-    def walk_sec(sec: ET.Element, lvl: int) -> None:
-        raw_sid = sec.attrib.get("id") or f"sec_{len(blocks)+1}"
-        for ch in sec:
-            ct = _xml_strip_ns(ch.tag).lower()
-            if ct == "title":
-                add_blk(_jats_inline_text(ch), min(4, lvl), f"{raw_sid}_title")
-                break
-        p_idx = 0
-        li_counter_box = [0]
-        for ch in sec:
-            ct = _xml_strip_ns(ch.tag).lower()
-            if ct == "p":
-                p_idx += 1
-                pid = ch.attrib.get("id") or f"{raw_sid}_p{p_idx}"
-                add_blk(_jats_inline_text(ch, skip_tags=embed_skip), None, pid)
-                emit_embedded_from_p(ch, raw_sid, li_counter_box)
-            elif ct == "list":
-                emit_list(ch, raw_sid, li_counter_box)
-            elif ct == "table-wrap":
-                emit_table_wrap(ch, raw_sid)
-            elif ct == "fig":
-                emit_fig(ch, raw_sid)
-            elif ct == "sec":
-                walk_sec(ch, lvl + 1)
-
-    body = None
-    for elem in root.iter():
-        if _xml_strip_ns(elem.tag).lower() == "body":
-            body = elem
-            break
-    if body is not None:
-        top_p = 0
-        body_li_box = [0]
-        for ch in body:
-            ct = _xml_strip_ns(ch.tag).lower()
-            if ct == "sec":
-                walk_sec(ch, 1)
-            elif ct == "p":
-                top_p += 1
-                pid = ch.attrib.get("id") or f"body_p{top_p}"
-                add_blk(_jats_inline_text(ch, skip_tags=embed_skip), None, pid)
-                emit_embedded_from_p(ch, "body", body_li_box)
-            elif ct == "list":
-                emit_list(ch, "body", body_li_box)
-            elif ct == "table-wrap":
-                emit_table_wrap(ch, "body")
-            elif ct == "fig":
-                emit_fig(ch, "body")
-    else:
-        for ch in root:
-            if _xml_strip_ns(ch.tag).lower() == "sec":
-                walk_sec(ch, 1)
-
-    # Capture <floats-group> and any <table-wrap>/<fig> outside <body> (deduplicated by element id)
-    for elem in root.iter():
-        etag = _xml_strip_ns(elem.tag).lower()
-        if etag == "floats-group":
-            for sub in elem.iter():
-                st = _xml_strip_ns(sub.tag).lower()
-                if st == "table-wrap":
-                    emit_table_wrap(sub, "floats")
-                elif st == "fig":
-                    emit_fig(sub, "floats")
-    for elem in root.iter():
-        etag = _xml_strip_ns(elem.tag).lower()
-        if etag == "table-wrap":
-            emit_table_wrap(elem, "float")
-        elif etag == "fig":
-            emit_fig(elem, "float")
-
-    # References if present
-    refs = [el for el in root.iter() if _xml_strip_ns(el.tag).lower() == "ref"]
-    if refs:
-        add_blk("References", 1, "sec_references_title")
-        for r_idx, r in enumerate(refs, start=1):
-            add_blk(_jats_inline_text(r), None, r.attrib.get("id") or f"ref_{r_idx}")
-
-    return {
-        "backend": "jats_xml_parser",
-        "extraction_status": "ok" if blocks else "empty",
-        "location_type": "jats_paragraph_id",
-        "has_pdf_pages": False,
-        "page_count": 0,
-        "pages": (
-            [
-                {
-                    "page": None,
-                    "width": 0.0,
-                    "height": 0.0,
-                    "layout_mode": "single_column",
-                    "image_count": 0,
-                    "quality": "ok",
-                    "ocr_applied": False,
-                    "warnings": [],
-                    "blocks": blocks,
-                }
-            ]
-            if blocks
-            else []
-        ),
-        "stripped_headers_footers": [],
-        "warnings": [] if blocks else [f"XML '{path.name}' had no extractable text blocks."],
-    }
-
-
 def _extract_json_doc(path: Path) -> Dict[str, Any]:
-    """Extract Harbor material.json / inline case JSON preserving paragraph_id with page=None."""
+    """Extract sections/paragraphs from a JSON document source."""
     try:
         data = read_json(path)
     except Exception as exc:
         return {
             "backend": "json_parser",
             "extraction_status": "extraction_failed",
-            "location_type": "material_paragraph_id",
-            "has_pdf_pages": False,
             "page_count": 0,
             "pages": [],
             "stripped_headers_footers": [],
             "warnings": [f"Malformed JSON '{path.name}': {exc}"],
         }
 
-    is_inline = isinstance(data, dict) and bool(data.get("_inline_case_source"))
-    loc_type = "inline_case_field" if is_inline else "material_paragraph_id"
     blocks: List[Dict[str, Any]] = []
 
-    def _add_blk(text: str, explicit_level: Optional[int], native_pid: Optional[str]) -> None:
-        t = normalize_text(text)
-        if not t:
-            return
-        blocks.append(
-            {
-                "bbox": None,
-                "text": t,
-                "font_size": None,
-                "is_bold": explicit_level is not None,
-                "column": "full",
-                "extraction_source": "text_layer",
-                "explicit_level": explicit_level,
-                "native_paragraph_id": native_pid,
-            }
-        )
+    def _walk(obj: Any, heading_prefix: str = "", depth: int = 1) -> None:
+        if isinstance(obj, dict):
+            for k, v in obj.items():
+                if isinstance(v, (dict, list)):
+                    blocks.append(
+                        {
+                            "bbox": None,
+                            "text": str(k),
+                            "font_size": None,
+                            "is_bold": True,
+                            "column": "full",
+                            "extraction_source": "text_layer",
+                            "explicit_level": min(4, depth),
+                        }
+                    )
+                    _walk(v, str(k), depth + 1)
+                elif v is not None and str(v).strip():
+                    blocks.append(
+                        {
+                            "bbox": None,
+                            "text": normalize_text(f"{k}: {v}"),
+                            "font_size": None,
+                            "is_bold": False,
+                            "column": "full",
+                            "extraction_source": "text_layer",
+                            "explicit_level": None,
+                        }
+                    )
+        elif isinstance(obj, list):
+            for item in obj:
+                _walk(item, heading_prefix, depth)
+        elif obj is not None and str(obj).strip():
+            blocks.append(
+                {
+                    "bbox": None,
+                    "text": normalize_text(str(obj)),
+                    "font_size": None,
+                    "is_bold": False,
+                    "column": "full",
+                    "extraction_source": "text_layer",
+                    "explicit_level": None,
+                }
+            )
 
-    def _ingest_material(obj: Dict[str, Any], prefix: str = "") -> bool:
-        recognized = False
-        if isinstance(obj.get("title"), str) and obj["title"].strip():
-            _add_blk(obj["title"], None, f"{prefix}title")
-            recognized = True
-        if obj.get("authors"):
-            a = obj["authors"]
-            _add_blk("Authors: " + (", ".join(a) if isinstance(a, list) else str(a)), None, f"{prefix}authors")
-            recognized = True
-        if isinstance(obj.get("abstract"), str) and obj["abstract"].strip():
-            _add_blk("Abstract", 1, f"{prefix}abstract_title")
-            _add_blk(obj["abstract"], None, f"{prefix}abstract_p1")
-            recognized = True
-        if isinstance(obj.get("documents"), list):
-            for di, subdoc in enumerate(obj["documents"], 1):
-                if isinstance(subdoc, dict):
-                    if _ingest_material(subdoc, prefix=f"{prefix}doc{di}_"):
-                        recognized = True
-        if isinstance(obj.get("sections"), list):
-            recognized = True
-            for si, sec in enumerate(obj["sections"], 1):
-                if not isinstance(sec, dict):
-                    continue
-                heading = str(sec.get("heading") or sec.get("title") or sec.get("name") or f"Section {si}")
-                spid = str(sec.get("section_id") or sec.get("id") or f"{prefix}sec{si}")
-                lvl = int(sec.get("level", 1) or 1)
-                _add_blk(heading, min(4, lvl), f"{spid}_title")
-                paras = sec.get("paragraphs") or sec.get("blocks") or []
-                if isinstance(paras, list):
-                    for pi, p in enumerate(paras, 1):
-                        if isinstance(p, dict):
-                            pt = str(p.get("text") or p.get("content") or "")
-                            ppid = str(p.get("paragraph_id") or p.get("id") or f"{spid}_p{pi}")
-                        else:
-                            pt = str(p)
-                            ppid = f"{spid}_p{pi}"
-                        _add_blk(pt, None, ppid)
-                elif isinstance(sec.get("text") or sec.get("content"), str):
-                    raw = str(sec.get("text") or sec.get("content"))
-                    for pi, para in enumerate([x.strip() for x in re.split(r"\n\s*\n+", raw) if x.strip()], 1):
-                        _add_blk(para, None, f"{spid}_p{pi}")
-        for pkey in ("paragraphs", "blocks"):
-            plist = obj.get(pkey)
-            if isinstance(plist, list):
-                recognized = True
-                for pi, p in enumerate(plist, 1):
-                    if isinstance(p, dict):
-                        pt = str(p.get("text") or p.get("content") or "")
-                        ppid = str(p.get("paragraph_id") or p.get("id") or f"{prefix}p{pi}")
-                    else:
-                        pt = str(p)
-                        ppid = f"{prefix}p{pi}"
-                    _add_blk(pt, None, ppid)
-        for tkey in ("passage", "source_text", "document_text", "manuscript", "full_text", "text", "content", "body"):
-            val = obj.get(tkey)
-            if isinstance(val, str) and len(val.strip()) >= 10:
-                recognized = True
-                for pi, para in enumerate([x.strip() for x in re.split(r"\n\s*\n+", val.strip()) if x.strip()], 1):
-                    _add_blk(para, None, f"{prefix}{tkey}_p{pi}")
-        if isinstance(obj.get("tables"), list):
-            recognized = True
-            for ti, t in enumerate(obj["tables"], 1):
-                if isinstance(t, dict):
-                    cap = str(t.get("caption") or f"Table {ti}")
-                    mat = t.get("matrix") or t.get("rows") or []
-                    rows_s = [" | ".join(str(c) for c in r) for r in mat if isinstance(r, list)]
-                    _add_blk(cap + (" — " + " ; ".join(rows_s) if rows_s else ""), None, str(t.get("paragraph_id") or t.get("id") or f"{prefix}table_{ti}"))
-        return recognized
-
-    handled = isinstance(data, dict) and _ingest_material(data)
-    if not handled:
-        def _walk(obj: Any, depth: int = 1) -> None:
-            if isinstance(obj, dict):
-                for k, v in obj.items():
-                    if k == "_inline_case_source":
-                        continue
-                    if isinstance(v, (dict, list)):
-                        _add_blk(str(k), min(4, depth), None)
-                        _walk(v, depth + 1)
-                    elif v is not None and str(v).strip():
-                        _add_blk(f"{k}: {v}", None, None)
-            elif isinstance(obj, list):
-                for item in obj:
-                    _walk(item, depth)
-            elif obj is not None and str(obj).strip():
-                _add_blk(str(obj), None, None)
-
-        _walk(data)
-
+    _walk(data)
     return {
-        "backend": "material_json_parser" if handled else "json_parser",
+        "backend": "json_parser",
         "extraction_status": "ok" if blocks else "empty",
-        "location_type": loc_type,
-        "has_pdf_pages": False,
-        "page_count": 0,
+        "page_count": 1 if blocks else 0,
         "pages": (
             [
                 {
-                    "page": None,
+                    "page": 1,
                     "width": 0.0,
                     "height": 0.0,
                     "layout_mode": "single_column",
@@ -1786,8 +1378,6 @@ def extract_document(path: Path, ocr_fallback: bool, render_dir: Optional[Path])
         if import_pymupdf() is not None:
             return _extract_pdf_pymupdf(path, ocr_fallback=ocr_fallback, render_dir=render_dir)
         return _extract_pdf_fallback(path)
-    if ext in {".xml", ".nxml"}:
-        return _extract_jats_xml(path)
     if ext in {".md", ".markdown", ".txt", ".tex"}:
         return _extract_markdown_or_text(path)
     if ext in {".html", ".htm"}:
@@ -1854,10 +1444,8 @@ def build_paper_index(
             encrypted_docs.append(doc_path.name)
 
         # Initialize frontmatter section for this document
-        doc_loc_type = raw_ext.get("location_type", "pdf_page")
         sec_counter = 0
         sec_prefix = f"{doc_id}_" if multi_doc else ""
-        used_pids_in_doc: set = set()
 
         def _make_section(
             number: str,
@@ -1865,7 +1453,7 @@ def build_paper_index(
             raw_heading: str,
             level: int,
             role: str,
-            page: Optional[int],
+            page: int,
             parent_id: Optional[str],
         ) -> Dict[str, Any]:
             nonlocal sec_counter
@@ -1881,7 +1469,6 @@ def build_paper_index(
                 "level": level,
                 "parent_section_id": parent_id,
                 "section_role": role,
-                "location_type": doc_loc_type,
                 "page_start": page,
                 "page_end": page,
                 "paragraph_ids": [],
@@ -1907,17 +1494,7 @@ def build_paper_index(
 
             for b_idx, blk in enumerate(pg.get("blocks", []), start=1):
                 text = blk["text"]
-                native_pid = str(blk.get("native_paragraph_id") or "").strip() or None
-                if native_pid:
-                    cand_pid = f"{doc_id}_{native_pid}" if multi_doc else native_pid
-                    if cand_pid in used_pids_in_doc:
-                        cand_pid = f"{cand_pid}_{b_idx}"
-                    para_id = cand_pid
-                elif page_num is not None:
-                    para_id = f"{doc_id}_p{page_num}_b{b_idx:03d}" if multi_doc else f"p{page_num}_b{b_idx:03d}"
-                else:
-                    para_id = f"{doc_id}_b{b_idx:03d}" if multi_doc else f"b{b_idx:03d}"
-                used_pids_in_doc.add(para_id)
+                para_id = f"{doc_id}_p{page_num}_b{b_idx:03d}" if multi_doc else f"p{page_num}_b{b_idx:03d}"
 
                 # Check if this block is a native section heading
                 heading_hit = _detect_heading(
@@ -1927,7 +1504,7 @@ def build_paper_index(
                     body_font_size=body_fs,
                     in_references=in_references,
                     explicit_level=blk.get("explicit_level"),
-                    allow_unnumbered_typo=not ((page_num in (1, None)) and b_idx <= 2 and current_section is None),
+                    allow_unnumbered_typo=not (page_num == 1 and b_idx <= 2 and current_section is None),
                 )
 
                 is_heading = False
@@ -1979,10 +1556,8 @@ def build_paper_index(
 
                 para_obj = {
                     "paragraph_id": para_id,
-                    "source_paragraph_id": native_pid,
                     "doc_id": doc_id,
                     "page": page_num,
-                    "location_type": doc_loc_type,
                     "block_index": b_idx,
                     "section_id": current_section["section_id"],
                     "column": blk.get("column", "unknown"),
@@ -2005,12 +1580,7 @@ def build_paper_index(
                 all_paragraphs.append(para_obj)
 
                 current_section["paragraph_ids"].append(para_id)
-                if page_num is not None:
-                    if current_section["page_end"] is None:
-                        current_section["page_start"] = page_num
-                        current_section["page_end"] = page_num
-                    else:
-                        current_section["page_end"] = max(current_section["page_end"], page_num)
+                current_section["page_end"] = max(current_section["page_end"], page_num)
                 current_section["char_count"] += len(text)
                 current_section["estimated_tokens"] += estimate_tokens(text)
 
@@ -2027,7 +1597,6 @@ def build_paper_index(
                             "type": cap_type,
                             "doc_id": doc_id,
                             "page": page_num,
-                            "location_type": doc_loc_type,
                             "section_id": current_section["section_id"],
                             "paragraph_id": para_id,
                             "caption": text,
@@ -2055,7 +1624,6 @@ def build_paper_index(
                                 "aliases": sorted({acr, expansion}),
                                 "first_paragraph_id": para_id,
                                 "first_page": page_num,
-                                "location_type": doc_loc_type,
                                 "doc_id": doc_id,
                                 "occurrences": 1,
                             }
@@ -2072,8 +1640,6 @@ def build_paper_index(
                 "sha256": entry.get("sha256") or sha256_file(doc_path),
                 "backend": raw_ext["backend"],
                 "extraction_status": raw_ext["extraction_status"],
-                "location_type": doc_loc_type,
-                "has_pdf_pages": bool(raw_ext.get("has_pdf_pages", doc_loc_type == "pdf_page")),
                 "page_count": raw_ext["page_count"],
                 "body_font_size": body_fs,
                 "paragraph_count": doc_para_count,
@@ -2105,18 +1671,16 @@ def build_paper_index(
     # Write per-section annotated text files for clean, low-token Agent reading
     para_by_id = {p["paragraph_id"]: p for p in all_paragraphs}
     for sec in all_sections:
-        page_disp = f"{sec['page_start']}-{sec['page_end']}" if sec["page_start"] is not None else "non-PDF (page=null)"
         lines_out = [
             f"# Section {sec['section_id']}: {sec['raw_heading']}",
-            f"# Role: {sec['section_role']} | Level: {sec['level']} | Location: {sec.get('location_type', 'pdf_page')} | Pages: {page_disp} | Chars: {sec['char_count']}",
+            f"# Role: {sec['section_role']} | Level: {sec['level']} | Pages: {sec['page_start']}-{sec['page_end']} | Chars: {sec['char_count']}",
             "",
         ]
         for pid in sec["paragraph_ids"]:
             p = para_by_id[pid]
-            if p["page"] is not None:
-                tag = f"[{pid} | p.{p['page']} | OCR]" if p["extraction_source"] == "ocr" else f"[{pid} | p.{p['page']}]"
-            else:
-                tag = f"[{pid} | {p.get('location_type', 'non_pdf')} | page=null]"
+            tag = f"[{pid} | p.{p['page']}]"
+            if p["extraction_source"] == "ocr":
+                tag = f"[{pid} | p.{p['page']} | OCR]"
             lines_out.append(f"{tag} {p['text']}")
             lines_out.append("")
         write_text_utf8(sections_dir / f"{sec['section_id']}.txt", "\n".join(lines_out))
@@ -2187,10 +1751,9 @@ def build_paper_index(
         "| --- | --- | --- | --- | ---: | ---: | ---: | ---: |",
     ]
     for d in documents:
-        pages_disp = str(d["page_count"]) if d.get("has_pdf_pages") else f"non-PDF ({d.get('location_type', 'page=null')})"
         outline_lines.append(
             f"| `{d['doc_id']}` | {d['filename']} | `{d['backend']}` | `{d['extraction_status']}` | "
-            f"{pages_disp} | {len(d['section_ids'])} | {d['paragraph_count']} | {d['estimated_tokens']} |"
+            f"{d['page_count']} | {len(d['section_ids'])} | {d['paragraph_count']} | {d['estimated_tokens']} |"
         )
 
     outline_lines.extend(["", "## Diagnostics & Edge-Case Alerts", ""])
@@ -2223,10 +1786,9 @@ def build_paper_index(
         pids = sec["paragraph_ids"]
         prange = f"`{pids[0]}..{pids[-1]}` ({len(pids)})" if pids else "(empty)"
         indent = "  " * max(0, sec["level"] - 1)
-        pdisp = f"{sec['page_start']}-{sec['page_end']}" if sec["page_start"] is not None else "page=null"
         outline_lines.append(
             f"| `{sec['section_id']}` | {indent}{sec['raw_heading']} | {sec['level']} | `{sec['section_role']}` | "
-            f"{pdisp} | {prange} | {sec['char_count']} | `sections_text/{sec['section_id']}.txt` |"
+            f"{sec['page_start']}-{sec['page_end']} | {prange} | {sec['char_count']} | `sections_text/{sec['section_id']}.txt` |"
         )
 
     if reading_batches:
@@ -2241,18 +1803,16 @@ def build_paper_index(
         outline_lines.extend(["", "## Extracted Figures & Tables", ""])
         for ft in all_figures_tables:
             cap_preview = ft["caption"][:140] + ("..." if len(ft["caption"]) > 140 else "")
-            ft_page = f"p.{ft['page']}" if ft.get("page") is not None else f"{ft.get('location_type') or 'non-PDF'} (page=null)"
             outline_lines.append(
-                f"- **{ft['visual_id']}** (`{ft['paragraph_id']}` | {ft_page} | `{ft['section_id']}`): {cap_preview}"
+                f"- **{ft['visual_id']}** (`{ft['paragraph_id']}` | p.{ft['page']} | `{ft['section_id']}`): {cap_preview}"
             )
 
     if index_payload["acronyms"]:
         outline_lines.extend(["", "## Detected Acronym / Synonym Candidates (Merge Into Single Knowledge Items)", ""])
         for acr in index_payload["acronyms"][:30]:
-            acr_page = f"p.{acr['first_page']}" if acr.get("first_page") is not None else f"{acr.get('location_type') or 'non-PDF'} (page=null)"
             outline_lines.append(
                 f"- **`{acr['acronym']}`** = {acr['canonical_expansion']} "
-                f"(first at `{acr['first_paragraph_id']}`, {acr_page}, count={acr['occurrences']})"
+                f"(first at `{acr['first_paragraph_id']}`, p.{acr['first_page']}, count={acr['occurrences']})"
             )
 
     outline_path = work_dir / "reading_outline.md"

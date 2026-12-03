@@ -17,15 +17,12 @@ import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-sys.dont_write_bytecode = True
-
 SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 from common import (  # noqa: E402
     SUPPORTED_DOC_EXTENSIONS,
-    discover_requested_output_files,
     ensure_dir,
     extract_contract_defaults,
     merge_contract_result,
@@ -37,53 +34,7 @@ from common import (  # noqa: E402
     write_json,
 )
 
-RESERVED_INPUT_NAMES = {"case.json", "task.md", "prompt.md", "instructions.md", "result.json"}
-
-
-def _is_pure_manifest_json(path: Path, all_discovered: set) -> bool:
-    """Return True if path is a pointer-only manifest JSON whose target material files are already discovered."""
-    if path.suffix.lower() != ".json":
-        return False
-    other_files = {p for p in all_discovered if p != path}
-    if not other_files:
-        return False
-    try:
-        data = read_json(path)
-    except Exception:
-        return False
-    if not isinstance(data, dict):
-        return False
-    content_keys = (
-        "paragraphs", "blocks", "text", "full_text", "content", "body", "sections",
-        "passage", "manuscript", "source_text", "document_text",
-    )
-    for tk in content_keys:
-        val = data.get(tk)
-        if isinstance(val, str) and len(val.strip()) >= 20:
-            return False
-        if isinstance(val, list) and len(val) > 0:
-            return False
-    for list_key in ("documents", "materials", "files", "sources", "entries"):
-        lst = data.get(list_key)
-        if isinstance(lst, list):
-            for item in lst:
-                if isinstance(item, dict) and any(
-                    (isinstance(item.get(ck), str) and len(item[ck].strip()) >= 20)
-                    or (isinstance(item.get(ck), list) and len(item[ck]) > 0)
-                    for ck in content_keys
-                ):
-                    return False
-
-    ref_paths: List[Path] = []
-    _collect_paths_from_obj(data, path.parent, ref_paths)
-    if any(rp in other_files for rp in ref_paths):
-        return True
-    if path.name.lower() == "corpus-manifest.json":
-        return True
-    non_json_others = {p for p in other_files if p.suffix.lower() != ".json"}
-    if isinstance(data.get("documents"), list) and non_json_others:
-        return True
-    return False
+RESERVED_INPUT_NAMES = {"case.json", "task.md", "prompt.md", "instructions.md"}
 
 
 def _collect_paths_from_obj(obj: Any, base_dir: Path, found: List[Path]) -> None:
@@ -132,33 +83,19 @@ def discover_source_files(
         _add(p)
 
     if input_dir and input_dir.exists():
-        # Priority 1: files explicitly referenced inside case.json & corpus-manifest.json
+        # Priority 1: files explicitly referenced inside case.json
         referenced: List[Path] = []
         _collect_paths_from_obj(case_data, input_dir, referenced)
-        for mf_name in ("corpus-manifest.json", "material.json", "primary-material.json", "secondary-material.json"):
-            mf_path = input_dir / mf_name
-            if mf_path.is_file():
-                try:
-                    _collect_paths_from_obj(read_json(mf_path), mf_path.parent, referenced)
-                except Exception:
-                    pass
         for p in referenced:
             _add(p)
 
         # Priority 2: recursive scan of input_dir sorted deterministically
         all_candidates = sorted(
             (p for p in input_dir.rglob("*") if p.is_file()),
-            key=lambda x: (0 if x.suffix.lower() == ".pdf" else (1 if x.suffix.lower() in {".xml", ".nxml"} else 2), str(x).lower()),
+            key=lambda x: (0 if x.suffix.lower() == ".pdf" else 1, str(x).lower()),
         )
         for p in all_candidates:
             _add(p)
-
-    # Filter out pure pointer-only manifest JSONs when their target material files (incl. pure-JSON corpora) are already included
-    if len(ordered) > 1:
-        all_discovered = set(ordered)
-        filtered = [p for p in ordered if not _is_pure_manifest_json(p, all_discovered)]
-        if filtered:
-            ordered = filtered
 
     return ordered
 
@@ -274,23 +211,11 @@ def run_bootstrap(
 
     case_data: Dict[str, Any] = {}
     case_file_present = False
-    case_load_error: Optional[str] = None
     if resolved_case_file and resolved_case_file.exists():
-        try:
-            loaded = read_json(resolved_case_file)
-            if isinstance(loaded, dict):
-                case_data = loaded
-                case_file_present = True
-            else:
-                case_load_error = (
-                    f"case.json ('{resolved_case_file.name}') parsed as {type(loaded).__name__} "
-                    f"instead of a JSON object; falling back to empty case metadata."
-                )
-        except Exception as exc:
-            case_load_error = (
-                f"Failed to parse case.json ('{resolved_case_file.name}'): {exc}; "
-                f"falling back to empty case metadata."
-            )
+        loaded = read_json(resolved_case_file)
+        if isinstance(loaded, dict):
+            case_data = loaded
+            case_file_present = True
 
     task_text = ""
     task_file_present = False
@@ -299,28 +224,6 @@ def run_bootstrap(
         task_file_present = True
 
     source_paths = discover_source_files(input_dir, case_data, explicit_sources)
-
-    # Fallback: materialize inline text/paragraphs from case.json if no external document files exist
-    if not source_paths and isinstance(case_data, dict):
-        inline_keys = ("passage", "source_text", "document_text", "manuscript", "full_text", "text", "content", "body", "paragraphs", "sections")
-        inline_obj: Dict[str, Any] = {}
-        for ik in inline_keys:
-            val = case_data.get(ik)
-            if isinstance(val, str) and len(val.strip()) >= 30:
-                inline_obj[ik] = val
-            elif isinstance(val, list) and len(val) > 0:
-                inline_obj[ik] = val
-        if inline_obj:
-            if case_data.get("title"):
-                inline_obj["title"] = case_data["title"]
-            if case_data.get("authors"):
-                inline_obj["authors"] = case_data["authors"]
-            if case_data.get("abstract"):
-                inline_obj["abstract"] = case_data["abstract"]
-            inline_obj["_inline_case_source"] = True
-            inline_path = work_dir / "inline_case_source.json"
-            write_json(inline_path, inline_obj)
-            source_paths = [inline_path]
 
     case_id = str(case_data.get("case_id") or "").strip()
     if not case_id:
@@ -349,17 +252,15 @@ def run_bootstrap(
     task_questions = extract_task_questions(case_data, task_text)
     custom_fields = extract_custom_fields(case_data)
     _, contract_fields = extract_contract_defaults(case_data)
-    requested_output_files = discover_requested_output_files(case_data, task_text)
 
     manifest = {
-        "schema_version": "1.1.0",
+        "schema_version": "1.0.0",
         "bootstrapped_at": utc_now_iso(),
         "case_id": case_id,
         "input_dir": str(input_dir) if input_dir else None,
         "work_dir": str(work_dir),
         "output_dir": str(output_dir),
         "case_file": str(resolved_case_file) if case_file_present else None,
-        "case_load_error": case_load_error,
         "task_file": str(resolved_task_file) if task_file_present else None,
         "case_data": case_data,
         "task_text": task_text,
@@ -367,7 +268,6 @@ def run_bootstrap(
         "task_questions": task_questions,
         "custom_fields": custom_fields,
         "contract_fields": contract_fields,
-        "requested_output_files": requested_output_files,
         "source_files": source_entries,
         "environment": env_info,
     }
@@ -377,21 +277,14 @@ def run_bootstrap(
 
     # Write early honest partial checkpoint to /app/output/result.json
     result_path = output_dir / "result.json"
-    existing_result = None
-    if result_path.exists():
-        try:
-            loaded_prev = read_json(result_path)
-            if isinstance(loaded_prev, dict):
-                existing_result = loaded_prev
-        except Exception:
-            existing_result = None
+    existing_result = read_json(result_path) if result_path.exists() else None
 
     if not source_entries:
         early_status = "failed"
         early_uncertainty = [
             {
                 "category": "missing_input",
-                "description": "No supported source documents (.pdf/.xml/.nxml/.md/.txt/.html/.docx/.tex/.json) were found in input directory.",
+                "description": "No supported source documents (.pdf/.md/.txt/.html/.docx/.tex/.json) were found in input directory.",
                 "impact": "Cannot extract paper structure or author grounded notes until source material is supplied.",
             }
         ]
@@ -404,14 +297,6 @@ def run_bootstrap(
                 "impact": "Final structured notes and verification metrics are pending subsequent workflow stages.",
             }
         ]
-    if case_load_error:
-        early_uncertainty.append(
-            {
-                "category": "corrupt_case_json",
-                "description": case_load_error,
-                "impact": "Could not load output_contract or task metadata from case.json; continuing with discovered source documents and task.md.",
-            }
-        )
 
     early_result = merge_contract_result(
         case_data=case_data,

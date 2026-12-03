@@ -25,18 +25,13 @@ import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-sys.dont_write_bytecode = True
-
 SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 from common import (  # noqa: E402
-    compact_result_payload,
-    discover_requested_output_files,
     ensure_dir,
     extract_contract_defaults,
-    find_contract_placeholder_leaks,
     merge_contract_result,
     read_json,
     utc_now_iso,
@@ -74,10 +69,6 @@ def format_anchor_inline(anc: Dict[str, Any], include_quote: bool = True) -> str
         parts.append(str(anc["section_id"]))
     if anc.get("page") is not None:
         parts.append(f"p.{anc['page']}")
-    elif anc.get("location_type"):
-        parts.append(str(anc["location_type"]))
-    else:
-        parts.append("page=null")
     if anc.get("paragraph_id"):
         parts.append(str(anc["paragraph_id"]))
     for extra in ("figure_id", "table_id", "equation_id"):
@@ -297,14 +288,9 @@ def render_structured_markdown(
             f"{ns.get('native_number', '')} {ns.get('native_title', '')}".strip()
         )
         lines.append(f"{hashes} {heading_display}")
-        pdisp = (
-            f"{ns.get('page_start')}-{ns.get('page_end') if ns.get('page_end') is not None else ns.get('page_start')}"
-            if ns.get("page_start") is not None
-            else f"non-PDF ({ns.get('location_type') or 'page=null'})"
-        )
         lines.append(
             f"*Section ID*: `{ns.get('section_id')}` | *Role*: `{ns.get('section_role')}` | "
-            f"*Pages*: {pdisp} | "
+            f"*Pages*: {ns.get('page_start')}-{ns.get('page_end')} | "
             f"*Paragraphs*: `{ns.get('paragraph_id_range')}` | "
             f"*Verification*: `{ns.get('verification_mode')}`"
         )
@@ -501,7 +487,7 @@ def write_paper_card_csv(
             reason = str(fobj.get("reason_if_unreported") or "").strip()
             val = f"{rstat}: {reason}" if reason else rstat
         anc_compact = "; ".join(
-            f"{a.get('section_id', '')}|{'p.' + str(a['page']) if a.get('page') is not None else (a.get('location_type') or 'page=null')}|{a.get('paragraph_id', '')}"
+            f"{a.get('section_id', '')}|p.{a.get('page', '')}|{a.get('paragraph_id', '')}"
             for a in (fobj.get("anchors") or [])
         )
         row.extend([val, rstat, anc_compact])
@@ -543,64 +529,23 @@ def _collect_all_anchors_flat(notes: Dict[str, Any]) -> List[Dict[str, Any]]:
     return flat
 
 
-def _render_four_pillar_audit_md(
-    case_id: str,
-    status: str,
-    verification: Optional[Dict[str, Any]],
-    leaks: List[str],
-    result_bytes: int,
-    compacted: bool,
-    mirrored: List[str],
-) -> str:
-    vm = (verification or {}).get("summary_metrics", {})
-    lines = [
-        f"# Structured Notes Self-Audit Report — `{case_id}`",
-        "",
-        f"- **Honest Run Status**: `{status}`",
-        f"- **Contract Placeholder Leaks**: `{len(leaks)}`",
-        f"- **Compact `result.json` Size**: `{result_bytes} bytes` (`compacted={compacted}`)",
-    ]
-    if mirrored:
-        lines.append(f"- **Auto-Mirrored Requested Files**: `{', '.join(mirrored)}`")
-    lines.extend([
-        "",
-        "## Four-Pillar Verification Matrix (`对得上 / 留得住 / 找得回 / 用得上`)",
-        "",
-        "| Pillar | Deterministic Audit Metric | Value |",
-        "| --- | --- | --- |",
-        f"| **对得上** | Native Section Coverage & Order | {vm.get('covered_native_sections', 0)}/{vm.get('required_native_sections', 0)} ({vm.get('section_coverage_ratio', 0)*100:.1f}%), order=`{vm.get('sections_in_native_order', 'unverified')}` |",
-        f"| **留得住** | Condition Boundaries & Unreported Discipline | boundaries={vm.get('condition_boundaries_count', 0)}, numeric_pass={vm.get('numeric_pass_rate', 1.0)*100:.1f}% |",
-        f"| **找得回** | Anchor & Verbatim Quote Grounding | anchors={vm.get('valid_anchors', 0)}/{vm.get('total_anchors', 0)}, quotes={vm.get('quote_grounded_anchors', 0)}/{vm.get('total_anchors', 0)} |",
-        f"| **用得上** | Atomic Knowledge Items & Deduplication | items={vm.get('knowledge_items_count', 0)}, dup_splits={vm.get('duplicate_splits_found', 0)}, machine/human={vm.get('machine_checkable_count', 0)}/{vm.get('human_review_required_count', 0)} |",
-        f"| **可靠体验** | Errors / Warnings / Contract Leaks | errors={vm.get('errors_count', 'unverified')}, warnings={vm.get('warnings_count', 'unverified')}, leaks={len(leaks)} |",
-    ])
-    if leaks:
-        lines.extend(["", "## Contract Placeholder Leaks (ERROR)", ""])
-        for lk in leaks:
-            lines.append(f"- {lk}")
-    return "\n".join(lines) + "\n"
-
-
 def export_all(
     notes_path: Path,
     index_path: Path,
     output_dir: Path,
     verification_path: Optional[Path] = None,
     manifest_path: Optional[Path] = None,
-    contract_values_path: Optional[Path] = None,
 ) -> Dict[str, Any]:
-    """Export all reusable artifacts and update compact Harbor-compliant result.json (non-blocking)."""
+    """Export all reusable artifacts and update Harbor-compliant result.json."""
     ensure_dir(output_dir)
     notes = read_json(notes_path)
     paper_index = read_json(index_path)
     verification = read_json(verification_path) if (verification_path and verification_path.exists()) else None
     manifest = read_json(manifest_path) if (manifest_path and manifest_path.exists()) else {}
-    explicit_contract_values = read_json(contract_values_path) if (contract_values_path and contract_values_path.exists()) else None
 
     case_data = manifest.get("case_data") if isinstance(manifest, dict) else {}
     if not isinstance(case_data, dict):
         case_data = {}
-    task_text = str(manifest.get("task_text") or "") if isinstance(manifest, dict) else ""
 
     status, partial_limits = compute_honest_status(paper_index, verification)
     cleaned_notes = _clean_notes_for_export(notes)
@@ -624,38 +569,12 @@ def export_all(
     csv_path = output_dir / "paper_card_row.csv"
     write_paper_card_csv(csv_path, cleaned_notes, paper_index, status)
 
-    # Auto-mirror any explicit deliverable filenames requested in case.json or task.md
-    requested_files = discover_requested_output_files(case_data, task_text)
-    standard_names = {
-        "result.json", "structured_notes.md", "structured_notes.json",
-        "knowledge_items.jsonl", "paper_card_row.csv", "audit_report.md",
-    }
-    mirrored_files: List[str] = []
-    for rel in requested_files:
-        if rel in standard_names:
-            continue
-        dst = output_dir / rel
-        if dst.exists():
-            continue
-        ext = dst.suffix.lower()
-        if ext in {".md", ".txt"}:
-            write_text_utf8(dst, md_text)
-            mirrored_files.append(rel)
-        elif ext == ".json":
-            write_json(dst, cleaned_notes)
-            mirrored_files.append(rel)
-        elif ext == ".jsonl":
-            write_text_utf8(dst, jsonl_path.read_text(encoding="utf-8"))
-            mirrored_files.append(rel)
-        elif ext == ".csv":
-            write_text_utf8(dst, csv_path.read_text(encoding="utf-8"))
-            mirrored_files.append(rel)
-
-    # 5. result.json (strictly preserving ALL original output_contract fields + zero placeholder leaks)
+    # 5. result.json (strictly preserving ALL original output_contract fields + case_id)
     result_path = output_dir / "result.json"
     existing_result = read_json(result_path) if result_path.exists() else None
     _, contract_fields = extract_contract_defaults(case_data)
 
+    # Build combined uncertainty list (unreported card fields + explicit uncertainties + partial limits)
     combined_uncertainty: List[Dict[str, Any]] = []
     for u in cleaned_notes.get("uncertainty_and_conflicts") or []:
         combined_uncertainty.append(u)
@@ -678,24 +597,18 @@ def export_all(
             "path": d["path"],
             "sha256": d["sha256"],
             "backend": d["backend"],
-            "has_pdf_pages": d.get("has_pdf_pages", d.get("location_type") == "pdf_page"),
-            "location_type": d.get("location_type", "pdf_page" if d.get("page_count", 0) > 0 else "non_pdf"),
             "page_count": d["page_count"],
             "extraction_status": d["extraction_status"],
         }
         for d in paper_index.get("documents", [])
     ]
 
-    audit_md_path = output_dir / "audit_report.md"
     artifacts_list = [
         {"name": "structured_notes.md", "path": str(md_path), "format": "markdown"},
         {"name": "structured_notes.json", "path": str(json_path), "format": "json"},
         {"name": "knowledge_items.jsonl", "path": str(jsonl_path), "format": "jsonl"},
         {"name": "paper_card_row.csv", "path": str(csv_path), "format": "csv"},
-        {"name": "audit_report.md", "path": str(audit_md_path), "format": "markdown"},
     ]
-    for mf in mirrored_files:
-        artifacts_list.append({"name": mf, "path": str(output_dir / mf), "format": Path(mf).suffix.lstrip(".")})
 
     flat_anchors = _collect_all_anchors_flat(cleaned_notes)
     pc = cleaned_notes.get("paper_card", {})
@@ -708,9 +621,8 @@ def export_all(
         if p and p not in {"not_reported", "cannot_determine"}
     )
 
-    case_id = manifest.get("case_id") or cleaned_notes.get("metadata", {}).get("case_id") or "standalone_case"
     updates: Dict[str, Any] = {
-        "case_id": case_id,
+        "case_id": manifest.get("case_id") or cleaned_notes.get("metadata", {}).get("case_id") or "standalone_case",
         "status": status,
         "partial_limits": partial_limits,
         "sources": sources_list,
@@ -731,91 +643,29 @@ def export_all(
         "paper_card_csv_path": str(csv_path),
     }
 
-    vm = (verification or {}).get("summary_metrics", {})
-    verification_passed = (
-        bool(verification.get("passed", int(vm.get("errors_count", 0)) == 0))
-        if verification is not None
-        else (status == "completed")
-    )
-    verdict_val = (
-        "supported"
-        if status == "completed"
-        else ("uncertain" if status in {"partial", "cannot_determine"} else "unsupported")
-    )
-    section_count = len(cleaned_notes.get("section_summaries") or [])
-    boundary_count = len(cleaned_notes.get("condition_boundaries") or [])
-    anchor_count = len(flat_anchors)
-
-    bounded_md = md_text[:10000] + ("\n\n[Truncated for compact result.json; see structured_notes.md]" if len(md_text) > 10000 else "")
-    auto_alias_pool = {
-        "summary": concise_summary or f"Structured notes generated for {case_id} (status={status}).",
-        "overview": concise_summary or f"Structured notes generated for {case_id} (status={status}).",
-        "digest": concise_summary or f"Structured notes generated for {case_id} (status={status}).",
-        "paper_summary": concise_summary or f"Structured notes generated for {case_id} (status={status}).",
-        "verdict": verdict_val,
+    # Populate common output_contract field names automatically when declared by case.json
+    contract_field_set = set(contract_fields)
+    auto_mappings = {
+        "summary": concise_summary or f"Structured notes generated for {updates['case_id']} (status={status}).",
         "structured_notes": cleaned_notes,
-        "notes": cleaned_notes,
         "paper_card": pc,
-        "card": pc,
-        "note_card": pc,
-        "sections": cleaned_notes.get("section_summaries") or [],
         "section_summaries": cleaned_notes.get("section_summaries") or [],
-        "section_digest": cleaned_notes.get("section_summaries") or [],
-        "outline": cleaned_notes.get("section_summaries") or [],
-        "conditions": cleaned_notes.get("condition_boundaries") or [],
         "condition_boundaries": cleaned_notes.get("condition_boundaries") or [],
-        "validity_conditions": cleaned_notes.get("condition_boundaries") or [],
-        "premises": cleaned_notes.get("condition_boundaries") or [],
-        "boundaries": cleaned_notes.get("condition_boundaries") or [],
         "knowledge_items": cleaned_notes.get("knowledge_items") or [],
-        "knowledge": cleaned_notes.get("knowledge_items") or [],
-        "concepts": cleaned_notes.get("knowledge_items") or [],
-        "key_points": cleaned_notes.get("knowledge_items") or [],
         "answers": cleaned_notes.get("task_specific_answers") or [],
         "task_answers": cleaned_notes.get("task_specific_answers") or [],
-        "task_specific_answers": cleaned_notes.get("task_specific_answers") or [],
-        "qa": cleaned_notes.get("task_specific_answers") or [],
         "evidence": flat_anchors,
         "evidence_anchors": flat_anchors,
-        "evidence_locations": flat_anchors,
-        "locations": flat_anchors,
-        "citations": flat_anchors,
         "anchors": flat_anchors,
-        "provenance": flat_anchors,
-        "uncertainty": combined_uncertainty,
-        "uncertainties": combined_uncertainty,
-        "unreported": combined_uncertainty,
-        "unreported_items": combined_uncertainty,
-        "gaps": combined_uncertainty,
-        "missing_items": combined_uncertainty,
-        "conflicts": combined_uncertainty,
-        "limitations": combined_uncertainty,
-        "deliverables": artifacts_list,
-        "artifacts": artifacts_list,
-        "output_files": artifacts_list,
-        "sources": sources_list,
-        "verification_summary": vm,
-        "verification_passed": verification_passed,
-        "audit_passed": verification_passed,
-        "section_count": section_count,
-        "sections_count": section_count,
-        "num_sections": section_count,
-        "total_sections": section_count,
-        "knowledge_items_count": ki_count,
-        "knowledge_count": ki_count,
-        "num_knowledge_items": ki_count,
-        "anchor_count": anchor_count,
-        "anchors_count": anchor_count,
-        "total_anchors": anchor_count,
-        "condition_boundaries_count": boundary_count,
-        "source_count": len(sources_list),
-        "notes_markdown": bounded_md,
-        "markdown": bounded_md,
         "notes_markdown_path": str(md_path),
         "markdown_path": str(md_path),
         "notes_path": str(md_path),
     }
+    for cname, cval in auto_mappings.items():
+        if cname in contract_field_set:
+            updates[cname] = cval
 
+    vm = (verification or {}).get("summary_metrics", {})
     final_result = merge_contract_result(
         case_data=case_data,
         existing_result=existing_result,
@@ -829,18 +679,6 @@ def export_all(
             ),
             "artifacts": [str(md_path), str(json_path), str(jsonl_path), str(csv_path), str(result_path)],
         },
-        auto_alias_pool=auto_alias_pool,
-        contract_values=explicit_contract_values if isinstance(explicit_contract_values, dict) else None,
-    )
-    final_result, was_compacted, res_bytes = compact_result_payload(
-        final_result,
-        max_bytes=58000,
-        protected_keys=list(explicit_contract_values.keys()) if isinstance(explicit_contract_values, dict) else None,
-    )
-    leaks = find_contract_placeholder_leaks(case_data, final_result)
-    write_text_utf8(
-        audit_md_path,
-        _render_four_pillar_audit_md(case_id, status, verification, leaks, res_bytes, was_compacted, mirrored_files),
     )
     write_json(result_path, final_result)
 
@@ -848,11 +686,6 @@ def export_all(
         "status": status,
         "partial_limits": partial_limits,
         "result_json": str(result_path),
-        "result_json_bytes": res_bytes,
-        "compacted": was_compacted,
-        "contract_placeholder_leaks": leaks,
-        "mirrored_files": mirrored_files,
-        "audit_report_md": str(audit_md_path),
         "structured_notes_md": str(md_path),
         "structured_notes_json": str(json_path),
         "knowledge_items_jsonl": str(jsonl_path),
@@ -869,7 +702,6 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     parser.add_argument("--verification", type=Path, default=None, help="Path to verification_report.json.")
     parser.add_argument("--manifest", type=Path, default=None, help="Path to bootstrap_manifest.json.")
     parser.add_argument("--output-dir", type=Path, default=Path("/app/output"), help="Output directory.")
-    parser.add_argument("--contract-values", type=Path, default=None, help="Optional JSON file overriding top-level output_contract fields.")
     args = parser.parse_args(argv)
 
     summary = export_all(
@@ -878,7 +710,6 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         output_dir=args.output_dir,
         verification_path=args.verification,
         manifest_path=args.manifest,
-        contract_values_path=args.contract_values,
     )
     print(json.dumps(summary, ensure_ascii=False, indent=2))
     return 0

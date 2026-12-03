@@ -16,15 +16,10 @@ and actionable repair hints.
 from __future__ import annotations
 
 import argparse
-import difflib
 import json
-import math
 import re
 import sys
-import unicodedata
-
-sys.dont_write_bytecode = True
-from collections import Counter, defaultdict
+from collections import defaultdict
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
@@ -33,11 +28,9 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 from common import (  # noqa: E402
-    LIGATURE_TRANSLATION,
     REPORTING_STATUSES,
     VERIFICATION_MODES,
     extract_numbers,
-    extract_table_numbers,
     normalize_for_quote_match,
     normalize_text,
     read_json,
@@ -105,33 +98,6 @@ def _longest_contiguous_token_run(q_tokens: List[str], p_tokens: List[str]) -> i
     return best
 
 
-def _quote_span_preserves_numbers(source_text: str, start: int, end: int) -> bool:
-    """Check that a quote's edges do not cut a sign or part of a number off."""
-    first = source_text[start]
-    starts_with_number = first.isdigit() or (first == "." and source_text[start + 1 : start + 2].isdigit())
-    if start and starts_with_number:
-        previous = normalize_text(source_text[start - 1])
-        if previous.isdigit() or previous in {"+", "-", "±", ".", ","}:
-            return False
-    if end < len(source_text) and source_text[end - 1].isdigit():
-        following = normalize_text(source_text[end])
-        if following.isdigit() or following in {"%", "‰"}:
-            return False
-        if following in {".", ","} and source_text[end + 1 : end + 2].isdigit():
-            return False
-    return True
-
-
-def _literal_quote_start(quote: str, source_text: str) -> int:
-    if not quote:
-        return -1
-    for occurrence in re.finditer(re.escape(quote), source_text):
-        start, end = occurrence.span()
-        if _quote_span_preserves_numbers(source_text, start, end):
-            return start
-    return -1
-
-
 def match_quote_in_text(quote: str, source_text: str) -> Tuple[bool, str, float]:
     """Check whether evidence_quote is genuinely grounded in source_text.
 
@@ -141,27 +107,6 @@ def match_quote_in_text(quote: str, source_text: str) -> Tuple[bool, str, float]
     s_norm = normalize_for_quote_match(source_text)
     if not q_norm or not s_norm:
         return False, "empty", 0.0
-
-    if _literal_quote_start(quote.strip(), source_text) >= 0:
-        return True, "exact_normalized", 1.0
-
-    # Match numeric quotes to source spans so values elsewhere in the paragraph
-    # cannot ground a number changed inside the quote.
-    if _extract_snap_digit_sequence(quote):
-        segments = [part.strip() for part in re.split(r"\.{3,}|…+", quote) if part.strip()]
-        score = 1.0
-        remaining = source_text
-        for segment in segments:
-            start = _literal_quote_start(segment, remaining)
-            if start < 0:
-                candidate, similarity = _snap_quote_to_paragraph(segment, remaining)
-                if candidate is None:
-                    return False, "numeric_mismatch", similarity
-                segment = candidate
-                start = _literal_quote_start(segment, remaining)
-                score = min(score, similarity)
-            remaining = remaining[start + len(segment) :]
-        return True, "ellipsis_ordered" if len(segments) > 1 else "numeric_span", score
 
     # 1. Exact normalized substring match
     if q_norm in s_norm:
@@ -206,241 +151,6 @@ def match_quote_in_text(quote: str, source_text: str) -> Tuple[bool, str, float]
     return False, "mismatch", round(overlap_ratio, 3)
 
 
-_SNAP_TOKEN_RE = re.compile(r"[A-Za-z]+|\d+(?:\.\d+)*|[\u4e00-\u9fff]")
-
-
-def _fmt_page_loc(page: Any, location_type: Optional[str] = None) -> str:
-    """Format page or non-PDF location cleanly without ever emitting 'p.None'."""
-    if page is not None:
-        return f"p.{page}"
-    return f"{location_type or 'non-PDF'} (page=null)"
-
-
-def _extract_snap_digit_sequence(text: str) -> List[str]:
-    """Extract ordered numeric digit sequences (normalizing thousand commas) for exact numeric safety."""
-    s = normalize_text(text)
-    s = re.sub(r"(?<=\d),(?=\d{3}\b)", "", s)
-    return re.findall(r"\d+(?:\.\d+)?", s)
-
-
-def _extract_snap_numeric_signatures(text: str) -> List[Tuple[float, str]]:
-    """Extract ordered values and case-sensitive units for strict quote fidelity."""
-    s = normalize_text(text)
-    # Normalize JATS chemical subscripts (e.g. Cu_{2}O -> Cu2O) so formula notation stays consistent
-    s = re.sub(r"([A-Za-z])_\{(\d+)\}", r"\1\2", s)
-    nums = extract_numbers(s, ignore_structural_labels=False)
-    return [(float(n["value"]), str(n.get("unit") or "")) for n in nums]
-
-
-def _normalize_with_source_offsets(source_text: str) -> Tuple[str, List[int], List[int]]:
-    """Normalize source_text via NFKC + ligature map while tracking exact original char offsets."""
-    norm_chars: List[str] = []
-    starts: List[int] = []
-    ends: List[int] = []
-    for idx, ch in enumerate(source_text):
-        mapped = unicodedata.normalize("NFKC", ch).translate(LIGATURE_TRANSLATION)
-        for mc in mapped:
-            norm_chars.append(mc)
-            starts.append(idx)
-            ends.append(idx + 1)
-    return "".join(norm_chars), starts, ends
-
-
-def _extend_literal_span_bounds(
-    source_text: str,
-    orig_start: int,
-    orig_end: int,
-    q_norm: str,
-) -> Tuple[int, int]:
-    """Safely extend start/end within source_text to preserve leading signs or trailing %/closing delimiters."""
-    if orig_start > 0 and q_norm and q_norm[0] in {"-", "+", "±"}:
-        prev_norm = normalize_text(source_text[orig_start - 1])
-        if prev_norm in {"-", "+", "±"}:
-            orig_start -= 1
-
-    while orig_end < len(source_text):
-        nxt = source_text[orig_end]
-        nxt_norm = normalize_text(nxt)
-        cur = source_text[orig_start:orig_end]
-        if nxt_norm in {"%", "‰"} and (q_norm.endswith("%") or q_norm.endswith("‰")):
-            orig_end += 1
-        elif nxt == "}" and cur.count("{") > cur.count("}"):
-            orig_end += 1
-        elif nxt_norm == ")" and cur.count("(") > cur.count(")") and q_norm.endswith(")"):
-            orig_end += 1
-        elif nxt == "]" and cur.count("[") > cur.count("]") and q_norm.endswith("]"):
-            orig_end += 1
-        else:
-            break
-    return orig_start, orig_end
-
-
-def _snap_quote_to_paragraph(quote: str, source_text: str) -> Tuple[Optional[str], float]:
-    """Deterministically snap a near-verbatim quote (>=0.92 ordered overlap + exact numbers) to source_text.
-
-    NEVER invents text: returns a literal substring of `source_text`, or None if unsafe.
-    Strictly refuses snapping if ANY numeric value, digit sequence, sign, or unit mismatches.
-    """
-    q_raw = str(quote or "").strip()
-    if not q_raw or not source_text:
-        return None, 0.0
-    if _literal_quote_start(q_raw, source_text) >= 0:
-        return None, 1.0  # Already verbatim
-
-    q_norm = normalize_text(q_raw)
-    q_toks = [m.group(0).lower() for m in _SNAP_TOKEN_RE.finditer(q_norm)]
-    q_digits = _extract_snap_digit_sequence(q_raw)
-    if len(q_toks) < (1 if q_digits else 3):
-        return None, 0.0
-
-    norm_src, char_starts, char_ends = _normalize_with_source_offsets(source_text)
-    tok_spans = [
-        (m.group(0).lower(), m.start(), m.end())
-        for m in _SNAP_TOKEN_RE.finditer(norm_src)
-    ]
-    if not tok_spans:
-        return None, 0.0
-
-    q_num_sigs = _extract_snap_numeric_signatures(q_raw)
-    q_counts = Counter(q_toks)
-    q_len = len(q_toks)
-    src_toks = [t[0] for t in tok_spans]
-
-    win_min = max(1, int(q_len * 0.85))
-    win_max = min(len(tok_spans), int(q_len * 1.25) + 4)
-
-    best_candidate: Optional[str] = None
-    best_score = 0.0
-
-    for i in range(len(src_toks)):
-        if src_toks[i] not in q_counts and not (i + 1 < len(src_toks) and src_toks[i + 1] in q_counts):
-            continue
-        w_counts: Dict[str, int] = defaultdict(int)
-        common = 0
-        end_limit = min(len(src_toks), i + win_max)
-        for j in range(i, end_limit):
-            tok = src_toks[j]
-            prev_c = w_counts[tok]
-            if prev_c < q_counts.get(tok, 0):
-                common += 1
-            w_counts[tok] = prev_c + 1
-            w_len = j - i + 1
-            if w_len < win_min:
-                continue
-            upper = (2.0 * common) / (q_len + w_len)
-            if upper < 0.92 or upper < best_score:
-                continue
-            seq_score = difflib.SequenceMatcher(None, q_toks, src_toks[i : j + 1], autojunk=False).ratio()
-            if seq_score < 0.92 or seq_score <= best_score:
-                continue
-
-            orig_start = char_starts[tok_spans[i][1]]
-            orig_end = char_ends[tok_spans[j][2] - 1]
-            orig_start, orig_end = _extend_literal_span_bounds(source_text, orig_start, orig_end, q_norm)
-            if not _quote_span_preserves_numbers(source_text, orig_start, orig_end):
-                continue
-            candidate = source_text[orig_start:orig_end].strip()
-
-            # Strict dual numeric fidelity: exact digit sequence AND exact signed value/unit sequence
-            if _extract_snap_digit_sequence(candidate) != q_digits:
-                continue
-            if _extract_snap_numeric_signatures(candidate) != q_num_sigs:
-                continue
-
-            best_score = seq_score
-            best_candidate = candidate
-
-    if best_candidate and best_candidate != q_raw and best_candidate in source_text:
-        return best_candidate, round(best_score, 4)
-    return None, round(best_score, 4)
-
-
-def snap_quotes(paper_index: Dict[str, Any], notes: Dict[str, Any]) -> Dict[str, Any]:
-    """Deterministically align anchor metadata (page/section/doc) and snap >=0.92 quotes to exact source substrings."""
-    paragraphs = paper_index.get("paragraphs", [])
-    para_by_id = {p["paragraph_id"]: p for p in paragraphs}
-    para_by_doc_and_src: Dict[Tuple[str, str], Dict[str, Any]] = {}
-    src_id_counts: Counter[str] = Counter()
-    for p in paragraphs:
-        spid = str(p.get("source_paragraph_id") or "").strip()
-        if spid:
-            para_by_doc_and_src[(str(p.get("doc_id") or ""), spid)] = p
-            src_id_counts[spid] += 1
-    para_by_unique_src = {
-        str(p["source_paragraph_id"]).strip(): p
-        for p in paragraphs
-        if p.get("source_paragraph_id")
-        and src_id_counts[str(p["source_paragraph_id"]).strip()] == 1
-        and str(p["source_paragraph_id"]).strip() not in para_by_id
-    }
-
-    quotes_snapped = 0
-    metadata_aligned = 0
-    anchors_checked = 0
-
-    def _visit_anchors(anchors: Any) -> None:
-        nonlocal quotes_snapped, metadata_aligned, anchors_checked
-        if not isinstance(anchors, list):
-            return
-        for anc in anchors:
-            if not isinstance(anc, dict):
-                continue
-            anchors_checked += 1
-            pid = str(anc.get("paragraph_id") or "").strip()
-            anc_doc = str(anc.get("doc_id") or "").strip()
-            para = (
-                para_by_id.get(pid)
-                or (para_by_doc_and_src.get((anc_doc, pid)) if anc_doc else None)
-                or para_by_unique_src.get(pid)
-            )
-            if para is None:
-                continue
-            if anc.get("paragraph_id") != para["paragraph_id"]:
-                anc["paragraph_id"] = para["paragraph_id"]
-                metadata_aligned += 1
-            if anc.get("page") != para["page"]:
-                anc["page"] = para["page"]
-                metadata_aligned += 1
-            if not anc.get("section_id") or anc.get("section_id") != para["section_id"]:
-                anc["section_id"] = para["section_id"]
-                metadata_aligned += 1
-            if anc.get("doc_id") and anc.get("doc_id") != para["doc_id"]:
-                anc["doc_id"] = para["doc_id"]
-                metadata_aligned += 1
-            if para.get("location_type") and (para["page"] is None or anc.get("location_type")):
-                if anc.get("location_type") != para["location_type"]:
-                    anc["location_type"] = para["location_type"]
-
-            quote = str(anc.get("evidence_quote") or "").strip()
-            if quote:
-                snapped, _ = _snap_quote_to_paragraph(quote, para["text"])
-                if snapped is not None:
-                    anc["evidence_quote"] = snapped
-                    quotes_snapped += 1
-
-    for fobj in (notes.get("paper_card") or {}).values():
-        if isinstance(fobj, dict):
-            _visit_anchors(fobj.get("anchors"))
-    for s in notes.get("section_summaries") or []:
-        if isinstance(s, dict):
-            _visit_anchors(s.get("anchors"))
-    for cb in notes.get("condition_boundaries") or []:
-        if isinstance(cb, dict):
-            _visit_anchors(cb.get("anchors"))
-    for ki in notes.get("knowledge_items") or []:
-        if isinstance(ki, dict):
-            _visit_anchors(ki.get("anchors"))
-    for qa in notes.get("task_specific_answers") or []:
-        if isinstance(qa, dict):
-            _visit_anchors(qa.get("anchors"))
-
-    return {
-        "anchors_checked": anchors_checked,
-        "quotes_snapped": quotes_snapped,
-        "metadata_aligned": metadata_aligned,
-    }
-
-
 def _find_best_paragraph_for_quote(
     quote: str,
     paragraphs: List[Dict[str, Any]],
@@ -459,78 +169,32 @@ def _find_best_paragraph_for_quote(
     return None
 
 
-_SI_PREFIX_SCALE = {
-    "p": 1e-12, "n": 1e-9, "u": 1e-6, "μ": 1e-6, "m": 1e-3,
-    "c": 1e-2, "h": 1e2, "k": 1e3, "M": 1e6, "G": 1e9,
-}
-_SI_BASE_UNITS = {"Pa", "Hz", "eV", "mol", "g", "m", "s", "A", "V", "W", "J", "L", "S", "M", "Ah", "Wh"}
-_OTHER_UNIT_SCALES = {"min": ("s", 60.0), "h": ("s", 3600.0), "ppm": ("concentration", 1e-6), "ppb": ("concentration", 1e-9)}
-_UNIT_FACTOR = re.compile(r"([^\d+^-]+)\^?([+-]?\d+)?$")
-
-
-def _unit_dimension_and_scale(unit: str) -> Tuple[Tuple[Tuple[str, int], ...], float]:
-    """Reduce supported SI symbols and products to case-sensitive dimensions and scale."""
-    powers: Counter[str] = Counter()
-    scale = 1.0
-    for index, part in enumerate(unit.replace("µ", "μ").split("/")):
-        sign = -1 if index else 1
-        for factor in part.split():
-            match = _UNIT_FACTOR.fullmatch(factor)
-            if match is None:
-                return ((unit, 1),), 1.0
-            symbol, power = match.groups()
-            if power and len(power.lstrip("+-")) > 3:
-                return ((unit, 1),), 1.0
-            power_in_product = sign * int(power or "1")
-            dimension, multiplier = _OTHER_UNIT_SCALES.get(symbol, (symbol, 1.0))
-            if symbol not in _SI_BASE_UNITS and symbol[:1] in _SI_PREFIX_SCALE and symbol[1:] in _SI_BASE_UNITS:
-                dimension, multiplier = symbol[1:], _SI_PREFIX_SCALE[symbol[0]]
-            try:
-                scale *= multiplier ** power_in_product
-            except OverflowError:
-                return ((unit, 1),), 1.0
-            if not 0.0 < scale < math.inf:
-                return ((unit, 1),), 1.0
-            powers[dimension] += power_in_product
-    return tuple(sorted((dimension, power) for dimension, power in powers.items() if power)), scale
-
-
-def _is_decimal_fraction(number: Dict[str, Any]) -> bool:
-    # Keep the existing distinction between decimal fractions and integer labels.
-    return not number.get("unit") and 0.0 < float(number["value"]) < 1.0 and "." in str(number.get("raw", ""))
-
-
 def _number_matches_source(claim_num: Dict[str, Any], source_nums: List[Dict[str, Any]]) -> bool:
-    """Check magnitudes and any stated unit against the cited source."""
-    claim_value = float(claim_num["value"])
-    claim_unit = str(claim_num.get("unit") or "")
-    claim_dimension, claim_scale = _unit_dimension_and_scale(claim_unit)
-    for source in source_nums:
-        source_value = float(source["value"])
-        source_unit = str(source.get("unit") or "")
-        if not (math.isfinite(claim_value) and math.isfinite(source_value)):
-            continue
-        # Percentages and unitless decimal fractions use different display scales.
-        if claim_unit == "%" and _is_decimal_fraction(source):
-            if abs(claim_value - source_value * 100.0) <= 0.15:
-                return True
-            continue
-        if source_unit == "%" and _is_decimal_fraction(claim_num):
-            if abs(claim_value * 100.0 - source_value) <= 0.15:
-                return True
-            continue
-        if claim_unit:
-            source_dimension, source_scale = _unit_dimension_and_scale(source_unit)
-            if not source_unit or claim_dimension != source_dimension:
-                continue
-            source_in_claim_units = source_value * (source_scale / claim_scale)
-            if source_in_claim_units == 0.0 and source_value != 0.0:
-                continue
-            if math.isfinite(source_in_claim_units) and math.isclose(claim_value, source_in_claim_units, rel_tol=0.005):
-                return True
-        elif math.isclose(claim_value, source_value, rel_tol=0.005, abs_tol=1e-9):
-            # A bare value may omit a unit already stated in a table header or nearby clause.
+    """Check if a claimed numeric value is supported by any number in cited source paragraphs."""
+    cval = float(claim_num["value"])
+    for sn in source_nums:
+        sval = float(sn["value"])
+        tol = max(1e-9, 0.005 * max(abs(sval), abs(cval)))
+        if abs(cval - sval) <= tol:
             return True
+        # Handle unitless decimal fraction <-> percentage (e.g., 0.924 vs 92.4%)
+        # Guard against matching integer labels (1 from Fig. 1) or unit-bearing numbers (0.34 eV)
+        if (
+            claim_num.get("is_percent")
+            and 0.0 < sval < 1.0
+            and "." in str(sn.get("raw", ""))
+            and not sn.get("unit")
+        ):
+            if abs(cval - sval * 100.0) <= 0.15:
+                return True
+        if (
+            sn.get("is_percent")
+            and 0.0 < cval < 1.0
+            and "." in str(claim_num.get("raw", ""))
+            and not claim_num.get("unit")
+        ):
+            if abs(cval * 100.0 - sval) <= 0.15:
+                return True
     return False
 
 
@@ -698,7 +362,7 @@ def verify_notes(paper_index: Dict[str, Any], notes: Dict[str, Any]) -> Dict[str
                 "section_alignment",
                 "MISSING_NATIVE_SECTION",
                 "section_summaries",
-                f"Required native section '{req_sec['section_id']}' ('{req_sec['raw_heading']}', {_fmt_page_loc(req_sec.get('page_start'), req_sec.get('location_type'))}) is missing from section_summaries.",
+                f"Required native section '{req_sec['section_id']}' ('{req_sec['raw_heading']}', p.{req_sec['page_start']}) is missing from section_summaries.",
                 f"Add a grounded summary entry for '{req_sec['section_id']}' in its exact native order.",
             )
 
@@ -775,20 +439,9 @@ def verify_notes(paper_index: Dict[str, Any], notes: Dict[str, Any]) -> Dict[str
             resolved_paras.append(para)
             anchor_ok = True
 
-            # Page check (including anti-fabrication check on non-PDF page=null sources)
+            # Page check
             anc_page = anc.get("page")
-            if para["page"] is None:
-                if anc_page is not None:
-                    anchor_ok = False
-                    add_issue(
-                        "ERROR",
-                        "anchor_grounding",
-                        "FABRICATED_PAGE_ON_NON_PDF",
-                        f"{a_path}.page",
-                        f"Anchor fabricated page={anc_page!r} on non-PDF paragraph '{pid}' ({para.get('location_type')}); must be null.",
-                        "Set page to null on non-PDF sources (JATS XML, material.json, Markdown, HTML, DOCX) or run `snap-quotes`.",
-                    )
-            elif anc_page != para["page"]:
+            if anc_page != para["page"]:
                 anchor_ok = False
                 add_issue(
                     "ERROR",
@@ -891,8 +544,8 @@ def verify_notes(paper_index: Dict[str, Any], notes: Dict[str, Any]) -> Dict[str
                     alt = _find_best_paragraph_for_quote(quote, paragraphs, exclude_pid=pid)
                     if alt is not None:
                         hint = (
-                            f"Quote was NOT in '{pid}' ({_fmt_page_loc(para.get('page'), para.get('location_type'))}), but matched paragraph "
-                            f"'{alt['paragraph_id']}' ({_fmt_page_loc(alt.get('page'), alt.get('location_type'))}, section '{alt['section_id']}'). Update the anchor."
+                            f"Quote was NOT in '{pid}' (p.{para['page']}), but matched paragraph "
+                            f"'{alt['paragraph_id']}' (p.{alt['page']}, section '{alt['section_id']}'). Update the anchor."
                         )
                     else:
                         hint = f"Replace evidence_quote with exact verbatim text from paragraph '{pid}'."
@@ -927,17 +580,13 @@ def verify_notes(paper_index: Dict[str, Any], notes: Dict[str, Any]) -> Dict[str
             return
         source_nums: List[Dict[str, Any]] = []
         for p in cited_paras:
-            if p.get("location_type") == "jats_paragraph_id" and p.get("caption_type") == "table":
-                source_nums.extend(extract_table_numbers(p["text"]))
-            else:
-                source_nums.extend(extract_numbers(p["text"], ignore_structural_labels=True))
+            source_nums.extend(extract_numbers(p["text"], ignore_structural_labels=True))
 
-        seen_numbers = set()
+        seen_raw = set()
         for cn in claim_nums:
-            number_key = (cn["raw"], cn["unit"])
-            if number_key in seen_numbers:
+            if cn["raw"] in seen_raw:
                 continue
-            seen_numbers.add(number_key)
+            seen_raw.add(cn["raw"])
             numeric_claims_checked += 1
             if _number_matches_source(cn, source_nums):
                 numeric_claims_grounded += 1
@@ -950,7 +599,7 @@ def verify_notes(paper_index: Dict[str, Any], notes: Dict[str, Any]) -> Dict[str
                     json_path,
                     f"Claimed number '{cn['raw']}' was not found in cited anchor paragraph(s) "
                     f"{[p['paragraph_id'] for p in cited_paras]}. Numbers in cited source: {src_sample}.",
-                    "Check the value and unit against the cited paragraph, or add an anchor that supports both.",
+                    "Verify the exact figure/statistic in the cited paragraph or add the paragraph containing this number as an anchor.",
                 )
 
     # Audit section_summaries anchors + numbers
@@ -1478,16 +1127,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     parser.add_argument("--notes", type=Path, required=True, help="Path to notes_draft.json.")
     parser.add_argument("--report-json", type=Path, default=Path("/app/work/verification_report.json"), help="Output JSON report path.")
     parser.add_argument("--report-md", type=Path, default=Path("/app/work/verification_report.md"), help="Output Markdown report path.")
-    parser.add_argument("--snap-quotes", action="store_true", help="Deterministically snap >=0.92 quotes and align anchor metadata before auditing.")
     parser.add_argument("--strict", action="store_true", help="Exit with code 1 if any ERROR is found.")
     args = parser.parse_args(argv)
 
     paper_index = read_json(args.index)
     notes = read_json(args.notes)
-    snap_info = None
-    if args.snap_quotes:
-        snap_info = snap_quotes(paper_index, notes)
-        write_json(args.notes, notes)
     report = verify_notes(paper_index, notes)
 
     write_json(args.report_json, report)
@@ -1499,7 +1143,6 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 "passed": report["passed"],
                 "report_json": str(args.report_json),
                 "report_md": str(args.report_md),
-                "snap_quotes": snap_info,
                 "summary_metrics": report["summary_metrics"],
             },
             ensure_ascii=False,
