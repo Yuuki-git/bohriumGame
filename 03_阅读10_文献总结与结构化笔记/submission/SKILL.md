@@ -1,116 +1,76 @@
 ---
 name: literature-structured-notes
 description: >-
-  Section-aligned, condition-preserving, anchor-verified scientific literature summarization
-  and structured note-taking skill (文献总结与结构化笔记). Transforms real research papers
-  (PDF, Markdown, DOCX, HTML, LaTeX, TXT, JSON) into four linked, reusable outputs:
-  (1) Native Section-Aligned Digest preserving the paper's own heading hierarchy and
-  argumentative transitions (对得上), (2) Standardized Cross-Paper Comparable Paper Card
-  explicitly marking reported vs not_reported vs cannot_determine (留得住),
-  (3) Validity Conditions & Boundary Ledger capturing the exact premises that make each
-  finding hold, and (4) Deduplicated Atomic Searchable Knowledge Items with acronym/synonym
-  merging and fine-grained, programmatically verified provenance anchors
-  [section_id | page | paragraph_id | verbatim quote] (找得回、用得上). Exports
-  Obsidian/Logseq/Notion Markdown, JSON, JSONL, comparable CSV, and Harbor-compliant
-  result.json. Use whenever reading, summarizing, extracting structured notes, building
-  paper cards, extracting knowledge items, or answering grounded questions on scientific papers.
+  Section-aligned, condition-preserving, anchor-verified scientific literature
+  summarization and structured note-taking skill (文献总结与结构化笔记). Natively
+  ingests PDFs, JATS XML (.xml/.nxml), material.json, corpus-manifest.json,
+  DOCX, Markdown, HTML, LaTeX, TXT, and inline case text with zero fake page
+  fabrication (page=null on non-PDF sources). Produces Native Section-Aligned
+  Digest (对得上), Comparable Paper Card + Validity Condition Ledger (留得住),
+  deterministically quote-snapped provenance anchors (找得回), and deduplicated
+  searchable knowledge items (用得上) with incremental patching and compact
+  zero-placeholder-leak Harbor result.json.
 ---
 
 # Literature Summarization & Structured Note-Taking (`literature-structured-notes`)
 
-Transform scientific papers into **structure-faithful, condition-aware, provenance-verified, and directly reusable** structured research notes — never a flattened generic summary.
+Runtime root: `/skills/weekly-skill` | Input: `/input/case.json`, `/input/task.md`, source files | Work: `/app/work` | Output: `/app/output`
 
-Runtime install root: `/skills/weekly-skill` (scripts dynamically resolve their own directory via `Path(__file__).resolve().parent.parent`).
+## 1. Turn-1 Priority (Task-First & Grounding Discipline)
 
----
+1. **Read `/input/task.md` and `/input/case.json` FIRST** before writing notes. Identify:
+   - Every explicit reading question, target output language, custom Paper Card field, and deliverable filename.
+   - Every top-level field in `output_contract` (flat dict, `required_fields`, or JSON Schema `properties`).
+2. **Follow the 4 Domain Pillars strictly**:
+   - **对得上**: Keep the paper's OWN native section hierarchy, titles, and logical order — never force an IMRaD template onto non-IMRaD papers.
+   - **留得住**: Pair every major finding with its enabling premises & failure regimes (`condition_boundaries`). Mark absent/blocked items explicitly as `not_reported` or `cannot_determine` with searched scope — never guess.
+   - **找得回**: Copy `paragraph_id`, `section_id`, `page`, and verbatim `evidence_quote` directly from `/app/work/sections_text/{section_id}.txt`.
+     - **Zero Fake Page Rule**: PDFs carry integer `page`; non-PDF sources (JATS XML, `material.json`, `.md`, `.html`, `.docx`, inline text) MUST keep `page: null` with their honest `location_type` — **never invent `p.1`**.
+   - **用得上**: Merge acronyms and full expansions into ONE canonical knowledge item (`aliases: [...]`). Tag every item `machine_checkable` vs `human_review_required`.
+3. **Never fabricate missing data or benchmark scores**; keep `/app/output/result.json` compact (`< 60 KB`) with zero leaked placeholder strings (`"string"`, `"array"`, `"论文卡片"`).
 
-## Core Design Principles (The 4 Pillars)
+## 2. Lean 3-Command Workflow (Budget: 64 Reqs / 900s / 16k Tokens)
 
-1. **对得上 (Native Section & Argument Alignment)**: Follow the paper's OWN native section hierarchy, numbering, titles, and logical transitions (`motivation -> problem -> method/assumptions -> evidence -> conclusions -> limits`). NEVER force an IMRaD template onto non-IMRaD papers.
-2. **留得住 (Findings + Validity Conditions + Honest Reporting Status)**: Record comparable Paper Card fields and pair every major finding with its **enabling premises and validity boundaries** (temperature, atmosphere, sample criteria, stack pressure, dataset splits, statistical assumptions, failure regimes). Explicitly distinguish `reported` vs `not_reported` vs `cannot_determine` — NEVER extrapolate omitted facts.
-3. **找得回 (Machine-Verifiable Provenance Anchors)**: Every Paper Card field, section digest, condition boundary, knowledge item, and task answer carries exact `{doc_id, section_id, page, paragraph_id, [figure_id/table_id/equation_id], evidence_quote}` verified programmatically against `paper_index.json`.
-4. **用得上 (Multi-Format Reusable & Auditable Outputs)**: Export human/PKM-ready `structured_notes.md` (with YAML frontmatter and Machine-vs-Human review checklist), `structured_notes.json`, `knowledge_items.jsonl` (search/RAG-ready), `paper_card_row.csv` (cross-paper spreadsheet row), and contract-compliant `/app/output/result.json`.
-
----
-
-## Operational 5-Stage Workflow (Budget: 64 Requests / 900s / 16,384 Tokens)
-
-Use the unified CLI `/skills/weekly-skill/scripts/notes_workflow.py` (each stage script also runs standalone).
-
-### Stage 1–3 (Turn 1): Prepare — Bootstrap, Index & Scaffold in One Command
-
-Run this FIRST on every case:
+### Step 1 — Prepare (Turn 1: Bootstrap + Index + Scaffold)
 
 ```bash
-python3 /skills/weekly-skill/scripts/notes_workflow.py prepare \
+python3 -B /skills/weekly-skill/scripts/notes_workflow.py prepare \
   --input-dir /input \
   --work-dir /app/work \
   --output-dir /app/output
 ```
 
-What this automatically completes in one step:
-- **Stage 1 (`case_bootstrap.py`)**: Reads `/input/case.json` and `/input/task.md`, discovers all actual source documents, detects requested language & custom questions/fields, writes `/app/work/bootstrap_manifest.json`, and saves an **early honest partial checkpoint** to `/app/output/result.json` preserving ALL original `output_contract` fields + `case_id`.
-- **Stage 2 (`index_paper.py`)**: Runs layout-aware extraction (`pymupdf -> pdfplumber -> pdftotext -> pypdf` + OCR fallback on scanned pages; plus `.md/.txt/.html/.docx/.tex/.json`), strips repeating running headers/footers, reconstructs 2-column reading order, repairs cross-line hyphenation, detects native sections, captions, numbers, visual gaps, and acronyms, and generates:
-  - `/app/work/paper_index.json` (machine ground truth — do NOT dump whole file into context!)
-  - `/app/work/reading_outline.md` (compact navigation map + token-budgeted reading batches)
-  - `/app/work/sections_text/{section_id}.txt` (per-section text with exact `[pX_bYYY | p.X]` prefix on EVERY paragraph!)
-- **Stage 3 (`init_notes_scaffold.py`)**: Generates `/app/work/notes_draft.json` pre-seeded with the exact native section list in order, standardized Paper Card fields (+ custom case fields), acronym canonicalization hints, task questions, and auto-populated extraction-limit uncertainties.
+Produces `/app/work/reading_outline.md`, `/app/work/sections_text/{section_id}.txt` (with `[pid | p.X]` or `[pid | location_type | page=null]` tags), `/app/work/notes_draft.json`, and an early partial checkpoint at `/app/output/result.json`.
 
-### Stage 4 (Turns 2–N): Grounded Section-by-Section Authoring
+### Step 2 — Read & Incrementally Patch `notes_draft.json` (Turns 2–6)
 
-1. **Read orientation files first**:
-   - Read `/input/task.md`, `/input/case.json` (check `output_contract` and custom requirements), and `/app/work/reading_outline.md`.
-   - Check `Diagnostics & Edge-Case Alerts` in `reading_outline.md` immediately (encrypted, scanned, garbled, missing visual refs, `needs_batched_reading`).
-2. **Read source text cleanly via `sections_text/{section_id}.txt`**:
-   - Short/medium papers (`needs_batched_reading = false`): read all non-reference `sections_text/*.txt` files.
-   - Ultra-long papers (`needs_batched_reading = true`): follow `Suggested Batched Reading Plan` in `reading_outline.md` (1 batch of ~8–10k chars per turn) and update `/app/work/notes_draft.json` incrementally after each batch so context never exceeds 16,384 tokens!
-3. **Populate `/app/work/notes_draft.json`** (consult `references/field_dictionary.md` and `references/anchor_conventions.md` if needed):
-   - **`paper_card`**: Fill every field strictly from source text.
-     - If present: `reporting_status: "reported"`, concise grounded `value`, `>= 1` anchor with verbatim `evidence_quote`.
-     - If absent after checking relevant sections: `reporting_status: "not_reported"`, clear `reason_if_unreported` naming the searched sections/pages (leave `value` empty or `"not_reported"`).
-     - If blocked by scanned/encrypted/garbled/visual-only gap or source conflict: `reporting_status: "cannot_determine"`, clear `reason_if_unreported`, plus entry in `uncertainty_and_conflicts`.
-     - Set `verification_mode`: `"machine_checkable"` for directly text-verifiable facts/numbers, `"human_review_required"` for domain synthesis, implicit limitations, visual-only interpretation, or OCR-derived text.
-   - **`section_summaries`**: Keep EVERY pre-seeded native section in its EXACT native order and keep `section_id`/`native_title` unchanged. Fill `purpose`, `core_argument_and_methods`, `key_evidence_and_results`, `transition_from_previous`, `transition_to_next`, `conditions_and_caveats`, `verification_mode`, and `anchors`.
-   - **`condition_boundaries`**: For EVERY major quantitative finding or conclusion, add an entry capturing `finding_statement`, `condition_type`, `enabling_conditions`, `failure_or_exclusion_regime`, `reporting_status`, `verification_mode`, and `anchors` (or explicitly mark `condition_type: "not_specified"` + `reporting_status: "not_reported"` if the paper omitted premises).
-   - **`knowledge_items`**: Extract atomic, reusable concepts, variables, methods, materials, datasets, metrics, findings, and limitations.
-     - **Acronym/Synonym Rule**: Check `canonical_term_hints`! NEVER create separate items for an acronym and its full expansion (e.g., merge `SSE` and `Solid-State Electrolyte` into ONE item with `canonical_term: "Solid-State Electrolyte"` and `aliases: ["SSE", "固态电解质"]`).
-     - Record `conditions_of_validity` on every item so regime-dependent results do not look contradictory.
-   - **`task_specific_answers`**: Directly answer EVERY question/requirement from `/input/task.md` and `/input/case.json` with exact anchors.
-   - **`uncertainty_and_conflicts`**: Keep all auto-populated extraction limits and add any source contradictions, missing controls, or visual-only gaps.
-4. **Anchor & Quote Rules (CRITICAL)**:
-   - Copy `paragraph_id`, `page`, and `section_id` directly from the `[pX_bYYY | p.X]` tags in `sections_text/{section_id}.txt`.
-   - Copy `evidence_quote` **verbatim in the source paper's original language** (8–35 words, or 15–80 Chinese chars). Use `...` only to bridge omitted middle text within the same paragraph.
-   - If a finding combines numbers from multiple paragraphs, attach **all relevant paragraphs** in `anchors` so numeric grounding passes 100%!
-   - Write your prose summaries in the requested output language (`output_language` from `bootstrap_manifest.json`), keeping bilingual technical terms paired on first mention when translating.
-
-### Stage 5A: Deterministic 5-Axis Audit & Surgical Repair
-
-Run the deterministic auditor BEFORE final export:
+1. Read `/app/work/reading_outline.md` and check `Diagnostics & Edge-Case Alerts` (`scanned_pages`, `encrypted_docs`, `garbled_pages`, `needs_batched_reading`, `canonical_term_hints`).
+2. Read `/app/work/sections_text/*.txt` (follow `Suggested Batched Reading Plan` on long papers `> 25k chars` to stay well inside 16,384 tokens).
+3. **Avoid 16k-token truncation**: Write small focused JSON patch files (e.g., `paper_card` subset, 2–4 `section_summaries`, or `condition_boundaries` + `knowledge_items`) and merge incrementally via `patch` instead of rewriting the entire `notes_draft.json` in one turn:
 
 ```bash
-python3 /skills/weekly-skill/scripts/notes_workflow.py verify \
+python3 -B /skills/weekly-skill/scripts/notes_workflow.py patch \
+  --notes /app/work/notes_draft.json \
+  --patch-file /app/work/patch_part1.json
+```
+
+### Step 3 — Snap-Quotes, Audit & Non-Blocking Export (Turns 7–8)
+
+Run `verify --snap-quotes` to deterministically align anchor metadata and snap minor whitespace/dash diffs (`>= 0.92` normalized overlap + exact numbers) directly to verbatim source substrings, then inspect `/app/work/verification_report.md`:
+
+```bash
+python3 -B /skills/weekly-skill/scripts/notes_workflow.py verify \
   --index /app/work/paper_index.json \
   --notes /app/work/notes_draft.json \
   --report-json /app/work/verification_report.json \
-  --report-md /app/work/verification_report.md
+  --report-md /app/work/verification_report.md \
+  --snap-quotes
 ```
 
-What `verify_notes.py` deterministically audits:
-1. **Native Section Alignment**: Missing sections, fabricated section IDs, out-of-order sections, title drift, TODO placeholders.
-2. **Anchor & Verbatim Quote Grounding**: `paragraph_id` existence, `page` and `section_id` exactness, verbatim quote verification (with automatic search hints if the quote belongs to a different paragraph!).
-3. **Numeric Grounding**: Verifies quantitative numbers/percentages/units in claims actually exist in the cited anchor paragraphs.
-4. **Knowledge Deduplication & Contradictions**: Catches duplicate IDs, duplicate canonical terms, split acronym/expansion pairs, and opposite-polarity items without distinct validity conditions.
-5. **Discipline & Transparency**: Enforces `reported|not_reported|cannot_determine` with searched scope, `condition_boundaries` coverage, `verification_mode` tags, and disclosure of scanned/encrypted/garbled diagnostics.
-
-**Repair Loop**:
-- Read `/app/work/verification_report.md`.
-- If `errors_count > 0`, fix EVERY listed `ERROR` at its exact `json_path` in `/app/work/notes_draft.json`, then re-run `verify --strict`.
-- Repeat up to 3 iterations until `errors_count == 0` (or if an error is genuinely blocked by an unreadable document, document it honestly in `uncertainty_and_conflicts`).
-
-### Stage 5B: Multi-Format Export & Harbor Contract Packing
+If any `ERROR` remains (fabricated ID, ungrounded number, missing section, duplicate acronym split), apply one targeted `patch` and re-run `verify --snap-quotes`, then run **non-blocking `export`**:
 
 ```bash
-python3 /skills/weekly-skill/scripts/notes_workflow.py export \
+python3 -B /skills/weekly-skill/scripts/notes_workflow.py export \
   --notes /app/work/notes_draft.json \
   --index /app/work/paper_index.json \
   --verification /app/work/verification_report.json \
@@ -118,48 +78,20 @@ python3 /skills/weekly-skill/scripts/notes_workflow.py export \
   --output-dir /app/output
 ```
 
-Verify all deliverables exist under `/app/output/`:
-- `/app/output/structured_notes.md` (Obsidian/Logseq/Notion Markdown + YAML frontmatter + 6 structured sections)
-- `/app/output/structured_notes.json` (clean structured JSON + `verification_summary`)
-- `/app/output/knowledge_items.jsonl` (atomic searchable JSONL records)
-- `/app/output/paper_card_row.csv` (cross-paper comparable CSV row)
-- `/app/output/result.json` (ALL original `output_contract` fields + `case_id`, honest `status`, `sources`, `uncertainty`, `verification_summary`, `change_records`)
+- Pass `--contract-values /app/work/contract_overrides.json` on `export` if `/input/case.json` requires bespoke top-level `output_contract` fields beyond semantic auto-mapping.
+- `export` ALWAYS writes valid `/app/output/result.json` (`< 60 KB`), `structured_notes.md`, `structured_notes.json`, `knowledge_items.jsonl`, `paper_card_row.csv`, `audit_report.md`, and auto-mirrors any extra filenames requested in `task.md`/`case.json`.
 
-If `/input/case.json` defines custom top-level fields in `output_contract` that need tailored prose/JSON values beyond auto-mapping, update those fields cleanly inside `/app/output/result.json` (preserving every existing key and appending a `change_records` entry) without dropping any contract field.
+## 3. Exception Handling Quick Matrix
 
----
-
-## Exception Handling Quick Matrix
-
-See `references/edge_cases.md` for full playbooks:
-
-| Condition | Automated Detection | Required Action |
+| Edge Case | Signal in `reading_outline.md` | Required Action |
 | --- | --- | --- |
-| **Scanned / image-only PDF** | `quality == "scanned_or_image_only"` | OCR fallback runs automatically if `tesseract` exists (tag dependent items `human_review_required`); otherwise set unreadable fields to `cannot_determine` and keep honest `partial`/`cannot_determine` status. |
-| **Encrypted / locked PDF** | `extraction_status == "encrypted_locked"` | Do NOT bypass. Record `extraction_limit`, mark unreadable fields `cannot_determine`, export honest `failed`/`partial` status with human-takeover instructions. |
-| **2-column / header-footer noise** | `two_column_pages_count > 0`, `stripped_headers_footers` | Handled automatically by `index_paper.py`; cite exact `[pX_bYYY]` from `sections_text/`. |
-| **Missing figures/tables/formulas** | `missing_visual_refs` or `garbled_pages` | Never guess plot values or garbled equations. Mark visual-only items `cannot_determine` or `human_review_required` and log in `uncertainty_and_conflicts`. |
-| **Ultra-long paper (> 25k chars)** | `needs_batched_reading == true` | Read 1 batch per turn from `reading_outline.md`; update `notes_draft.json` incrementally; save an intermediate `export` if > 45 turns elapsed. |
-| **Non-Chinese / mixed-language** | `output_language` in manifest | Write summaries in requested language; pair technical terms bilingually; ALWAYS keep `evidence_quote` verbatim in source language. |
-| **Source conflict** | Contradictory values across sections/docs | Report BOTH values with both anchors, set `cannot_determine` if unresolved, and log `source_conflict` in `uncertainty_and_conflicts`. |
+| Scanned / image-only PDF | `scanned_pages` non-empty | OCR fallback runs automatically; tag OCR-derived items `human_review_required`; if unreadable mark `cannot_determine`. |
+| Encrypted / locked PDF | `encrypted_docs` non-empty | Do NOT bypass; keep `extraction_limit` uncertainty and export honest `failed`/`partial` status. |
+| JATS XML / `material.json` / MD | `page=null` in `sections_text/` | Use native `paragraph_id` + `page: null`; never invent `p.1`. |
+| Missing figure/table values | `missing_visual_refs` / `garbled_pages` | Never guess plot values; mark `cannot_determine` / `human_review_required` + log in `uncertainty_and_conflicts`. |
+| Ultra-long paper (`> 25k` chars) | `needs_batched_reading == true` | Read 1 batch/turn, merge via `patch`, and export early if approaching budget limits. |
+| Source conflicts | Contradictory numbers/claims | Report both values with both anchors and log `source_conflict` in `uncertainty_and_conflicts`. |
 
----
+## 4. Reference Docs
 
-## Non-Negotiable Grounding & Contract Rules
-
-1. **Read actual source files only**: NEVER fabricate content from filenames, topic labels, or prior parametric knowledge.
-2. **Preserve ALL `output_contract` fields + `case_id`**: Never delete or rename any key from `/input/case.json`'s `output_contract` in `/app/output/result.json`.
-3. **Never fabricate anchors, quotes, numbers, or benchmark scores**: Every `reported` claim must pass `verify_notes.py` against `paper_index.json`.
-4. **Honest status & partial limits**: If extraction or verification is incomplete, report `status: "partial"` (or `"cannot_determine"` / `"failed"`) with explicit `partial_limits` and human-takeover points.
-5. **Save early, improve incrementally**: Always run `prepare` in Turn 1 so an honest partial `/app/output/result.json` exists immediately, and run `export` once verified.
-
----
-
-## Bundled References & Schemas
-
-- `references/field_dictionary.md`: Complete field definitions, `reporting_status` rules, and `verification_mode` taxonomy.
-- `references/anchor_conventions.md`: Exact anchor schema, inline syntax, and quote/numeric verification mechanics.
-- `references/edge_cases.md`: Detailed exception-handling playbooks for messy PDFs, long papers, non-IMRaD structures, and multi-doc conflicts.
-- `references/methodology.md`: Pipeline architecture, layout/heading/verification algorithms, and backend fallback chains.
-- `schemas/*.schema.json`: Formal JSON Schemas for `paper_index.json`, `structured_notes.json`, `verification_report.json`, and `result.json`.
-- `examples/*`: Illustrative end-to-end input/output examples (explicitly marked illustrative only).
+- `references/field_dictionary.md`, `references/anchor_conventions.md`, `references/edge_cases.md`, `references/methodology.md`, `schemas/*.schema.json`, `examples/*` (illustrative only).

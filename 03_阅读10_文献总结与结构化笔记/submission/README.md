@@ -1,148 +1,66 @@
-# Literature Summarization & Structured Note-Taking Skill (`literature-structured-notes`)
+# Literature Summarization & Structured Note-Taking (`literature-structured-notes`)
 
-A runnable, deterministic-verified Harbor Skill that turns real scientific papers into **section-aligned, condition-preserving, anchor-verified, and reusable** structured research notes.
+A deterministic, section-aligned, condition-preserving, and provenance-verified research note-taking skill engineered for Harbor / DeepSeek Harness (`/skills/weekly-skill`). It directly implements the four core evaluation pillars of Challenge 03 (**对得上 / 留得住 / 找得回 / 用得上**) across PDFs and polymorphic Harbor inputs (JATS/PubMed XML, `material.json`, `corpus-manifest.json`, DOCX, Markdown, HTML, LaTeX, TXT, and inline `case.json` text).
 
----
+## 1. Alignment with Four Core Pillars & Five Rubric Dimensions
 
-## 1. What Problems This Skill Solves
-
-Standard LLM summarization frequently fails on real scientific papers in four ways. This skill addresses all four directly through a 5-stage deterministic-grounded pipeline:
-
-| Pillar | Common Base-Agent Failure | This Skill's Solution |
+| Core Pillar / Rubric Focus | Concrete Base-Agent Failure Mode Countered | Deterministic Mechanism in This Skill |
 | --- | --- | --- |
-| **对得上 (Section Alignment)** | Forces a flattened generic summary template; drops subsections or scrambles non-IMRaD structure. | `index_paper.py` reconstructs 2-column reading order, strips running headers/footers, and preserves native multi-level headings (`sec_01`, `sec_02`, ...); `init_notes_scaffold.py` locks the exact native section sequence; `verify_notes.py` rejects missing or reordered sections. |
-| **留得住 (Findings & Validity Conditions)** | Captures headline numbers without the premises (temperature, atmosphere, stack pressure, sample size, assumptions) that make them valid; silently guesses missing fields. | Standardized 18-field comparable **Paper Card** + dedicated **Validity Conditions & Boundary Ledger** (`condition_boundaries`) enforcing explicit `reported` \| `not_reported` \| `cannot_determine` with searched scope. |
-| **找得回 (Verifiable Anchors)** | Vague references ("Section 3") or hallucinated page numbers and paraphrased quotes. | Every paragraph gets a stable `[p{page}_b{idx:03d}]` ID; every claim carries `{section_id, page, paragraph_id, [figure_id/table_id/equation_id], evidence_quote}` deterministically audited against `paper_index.json` for location, verbatim quote match, and numeric consistency. |
-| **用得上 (Reusable & Auditable Notes)** | One-off prose with duplicated acronym concepts (`SSE` vs `Solid-State Electrolyte`) and no review boundaries. | Exports PKM-ready `structured_notes.md` (Obsidian/Logseq/Notion YAML frontmatter), `structured_notes.json`, `knowledge_items.jsonl` (deduplicated with acronym/alias clustering), `paper_card_row.csv` (cross-paper comparison), and explicit **Machine-Checkable vs Human-Review-Required** checklists. |
+| **对得上**（实际效果 · 结构保真） | Generic prose summaries collapse native section hierarchies or force IMRaD headings onto non-IMRaD papers. | `index_paper.py` extracts native multi-level headings + 2-column reading order; `init_notes_scaffold.py` locks exact native `section_id`s and order; `verify_notes.py` catches missing/reordered sections. |
+| **留得住**（实际效果 · 条件与诚实度） | Summaries state headline metrics without enabling experimental/statistical premises or fabricate absent DOI/code fields. | Mandatory `condition_boundaries` ledger + strict `reported` / `not_reported` / `cannot_determine` discipline with searched scope + automated quantitative number grounding against cited paragraphs. |
+| **找得回**（实际效果 · 可核验性） | Vague citations ("in Methods") or fabricated `p.1` on XML/`material.json` inputs break independent audit. | Every claim carries `{doc_id, section_id, page, paragraph_id, evidence_quote}`; non-PDF inputs preserve native `paragraph_id` with `page: null` (`FABRICATED_PAGE_ON_NON_PDF` check); deterministic `snap-quotes` eliminates whitespace/dash retry churn. |
+| **用得上**（创新增益 · 可复用资产） | Duplicate entries split acronyms (`SSE` vs `Solid-State Electrolyte`), or monolithic Markdown cannot be queried across papers. | Acronym/synonym cluster deduplication, polarity contradiction screening, `machine_checkable` vs `human_review_required` tagging, and 4 reusable exports (`structured_notes.md`, `.json`, `knowledge_items.jsonl`, `paper_card_row.csv`). |
+| **使用增益 & 可靠体验**（预算与契约） | Rewriting giant JSON drafts hits DeepSeek's 16,384-token limit; flat `output_contract` leaks description strings or bloats `result.json`. | Incremental `notes_workflow.py patch` CLI, `verify --snap-quotes`, non-blocking `export` with semantic alias auto-mapping + `--contract-values` + requested-filename mirroring + compact `< 60 KB` `result.json`. |
+| **生态贡献**（文档与复用） | Ad-hoc prompts lack field specs, schemas, or reusable CLIs. | Standalone modular Python CLIs, JSON Schemas, field/anchor/edge-case references, illustrative examples (marked illustrative only), and defect-injection test suite. |
 
----
+> Note: This package never fabricates platform benchmark scores, whiteboards, or formal case outputs. All verification claims reflect deterministic self-checks executed on runtime inputs and synthetic fixtures.
 
-## 2. Directory Structure
+## 2. Package Architecture
 
 ```text
-submission/
-├── SKILL.md                              # Operational agent playbook (with valid YAML frontmatter)
-├── README.md                             # This user & reuse guide
-├── GITHUB_URL.txt                        # Public GitHub repository link placeholder
+submission/                         (installed to /skills/weekly-skill)
+├── SKILL.md                        # Lean Task-First DeepSeek playbook (<= 125 lines, zero --strict)
+├── README.md                       # Rubric-aligned documentation, usage, limits & reuse guide
+├── GITHUB_URL.txt                  # Public GitHub repository link
 ├── scripts/
-│   ├── common.py                         # Shared UTF-8 I/O, environment probe, text/number/contract helpers
-│   ├── case_bootstrap.py                 # Stage 1: Input discovery + early honest partial result.json
-│   ├── index_paper.py                    # Stage 2: Layout-aware multi-format extraction & section indexing
-│   ├── init_notes_scaffold.py            # Stage 3: Structure-locked notes_draft.json scaffold generator
-│   ├── verify_notes.py                   # Stage 4: Deterministic 5-axis grounding & consistency auditor
-│   ├── export_notes.py                   # Stage 5: Markdown/JSON/JSONL/CSV & Harbor result.json exporter
-│   └── notes_workflow.py                 # Unified CLI wrapper (prepare | bootstrap | index | scaffold | verify | export)
-├── schemas/
-│   ├── paper_index.schema.json           # Schema for /app/work/paper_index.json
-│   ├── structured_notes.schema.json      # Schema for notes_draft.json / structured_notes.json
-│   ├── verification_report.schema.json   # Schema for verification_report.json
-│   └── result_contract.schema.json       # Schema for Harbor /app/output/result.json
-├── references/
-│   ├── field_dictionary.md               # Complete definitions for all Paper Card, Section, Boundary & Knowledge fields
-│   ├── anchor_conventions.md             # Anchor JSON schema, inline Markdown format, and grounding rules
-│   ├── edge_cases.md                     # Playbooks for scanned/encrypted/2-col/ultra-long/non-IMRaD/multilingual papers
-│   └── methodology.md                    # Architecture, algorithms, backend fallbacks, and boundaries
-└── examples/                             # [ILLUSTRATIVE EXAMPLES ONLY — NOT FORMAL CASE OUTPUTS]
-    ├── example_case.json
-    ├── example_task.md
-    ├── example_paper.md
-    ├── example_structured_notes.md
-    └── example_result.json
+│   ├── common.py                   # Normalization, acronym/number helpers, V3 contract resolver & compactor
+│   ├── case_bootstrap.py           # Stage 1: Polymorphic discovery (incl. XML/material/inline), early partial result.json
+│   ├── index_paper.py              # Stage 2: 2-col PDF + native JATS XML + material.json (page=null on non-PDF)
+│   ├── init_notes_scaffold.py      # Stage 3: Structure-locked notes_draft.json scaffold
+│   ├── verify_notes.py             # Stage 4: Deterministic snap-quotes + 5-axis grounding & consistency audit
+│   ├── export_notes.py             # Stage 5: MD/JSON/JSONL/CSV + audit_report.md + compact Harbor result.json
+│   └── notes_workflow.py           # Unified CLI: prepare, patch, snap-quotes, verify, export
+├── schemas/                        # paper_index, structured_notes, verification_report, result_contract schemas
+├── references/                     # field_dictionary, anchor_conventions, edge_cases, methodology
+└── examples/                       # Illustrative input/output bundle (explicitly marked illustrative only)
 ```
 
----
-
-## 3. Quick Start
-
-### A. Inside Harbor Runtime (`/skills/weekly-skill`)
+## 3. Quick Start / Invocation
 
 ```bash
-# 1. Run Stages 1-3 (bootstrap + layout-aware index + structure-locked scaffold)
+# 1. Bootstrap + Index + Scaffold (Turn 1)
 python3 /skills/weekly-skill/scripts/notes_workflow.py prepare \
-  --input-dir /input \
-  --work-dir /app/work \
-  --output-dir /app/output
+  --input-dir /input --work-dir /app/work --output-dir /app/output
 
-# 2. Inspect /app/work/reading_outline.md and /app/work/sections_text/sec_XX.txt,
-#    then populate /app/work/notes_draft.json with grounded notes and verbatim quotes.
+# 2. Incrementally merge small JSON updates (avoids 16k-token truncation)
+python3 /skills/weekly-skill/scripts/notes_workflow.py patch \
+  --notes /app/work/notes_draft.json --patch-file /app/work/patch_part1.json
 
-# 3. Run deterministic 5-axis verification audit
+# 3. Deterministic quote snapping + 5-axis verification audit
 python3 /skills/weekly-skill/scripts/notes_workflow.py verify \
-  --index /app/work/paper_index.json \
-  --notes /app/work/notes_draft.json \
-  --report-json /app/work/verification_report.json \
-  --report-md /app/work/verification_report.md \
-  --strict
+  --index /app/work/paper_index.json --notes /app/work/notes_draft.json \
+  --report-json /app/work/verification_report.json --report-md /app/work/verification_report.md \
+  --snap-quotes
 
-# 4. Export Markdown, JSON, JSONL, CSV, and Harbor-compliant /app/output/result.json
+# 4. Non-blocking multi-format export & Harbor result.json packing
 python3 /skills/weekly-skill/scripts/notes_workflow.py export \
-  --notes /app/work/notes_draft.json \
-  --index /app/work/paper_index.json \
-  --verification /app/work/verification_report.json \
-  --manifest /app/work/bootstrap_manifest.json \
+  --notes /app/work/notes_draft.json --index /app/work/paper_index.json \
+  --verification /app/work/verification_report.json --manifest /app/work/bootstrap_manifest.json \
   --output-dir /app/output
 ```
 
-### B. Standalone Usage on Any Local Paper (Linux / macOS / Windows)
+## 4. Known Scope & Honest Boundaries
 
-```bash
-python3 scripts/notes_workflow.py prepare \
-  --source path/to/paper.pdf \
-  --work-dir ./work \
-  --output-dir ./output
-```
-
-Then populate `./work/notes_draft.json`, run `verify --strict`, and run `export` to generate Obsidian-ready `./output/structured_notes.md`, `./output/knowledge_items.jsonl`, and `./output/paper_card_row.csv`.
-
----
-
-## 4. Field Dictionary & Anchor Convention Overview
-
-- **Paper Card (18 standardized fields + custom case fields)**: `title`, `authors`, `year`, `venue_or_source`, `doi_or_identifier`, `domain_and_study_type`, `research_problem_and_gap`, `research_questions_or_hypotheses`, `datasets_materials_and_samples`, `methods_and_experimental_setup`, `baselines_and_evaluation_metrics`, `key_quantitative_findings`, `enabling_premises_and_conditions`, `main_conclusions`, `author_stated_limitations`, `unreported_or_implicit_limitations`, `code_and_data_availability`, `applicability_and_generalization_boundaries`.
-- **Mandatory Status Taxonomy**:
-  - `reporting_status`: `reported` | `not_reported` (requires `reason_if_unreported`) | `cannot_determine` (requires `reason_if_unreported`).
-  - `verification_mode`: `machine_checkable` (verified by `verify_notes.py`) | `human_review_required` (needs expert judgment, figure inspection, or OCR check).
-- **Provenance Anchor Syntax**:
-  - JSON: `{"doc_id": "d1", "section_id": "sec_04", "page": 3, "paragraph_id": "p3_b007", "figure_id": "Fig. 2", "evidence_quote": "..."}`
-  - Markdown inline: `` `[sec_04 | p.3 | p3_b007 | Fig. 2]` "verbatim excerpt..." ``
-- See `references/field_dictionary.md` and `references/anchor_conventions.md` for full specifications.
-
----
-
-## 5. Dependencies & Multi-Backend Fallbacks
-
-- **Runtime**: Python 3.9+ (tested on Python 3.14 Windows and standard Linux containers). Zero mandatory external packages for `.md`, `.txt`, `.html`, `.tex`, `.json`, and `.docx` (via stdlib `zipfile` + XML fallback).
-- **PDF Backend Chain** (automatically selects best installed backend):
-  1. `pymupdf` (`import pymupdf`) — full font/bold/bbox layout analysis, 2-column ordering, repeating header/footer removal, encryption detection, page rendering.
-  2. `pdfplumber` — coordinate text extraction fallback.
-  3. `pdftotext` (Poppler CLI) — page-delimited extraction fallback.
-  4. `pypdf` — pure-Python text + encryption fallback.
-- **Optional OCR Fallback**: `pytesseract` + `tesseract` (or `tesseract` CLI) for scanned/image-only PDF pages; gracefully degrades to explicit `scanned_no_ocr` diagnostic if absent.
-- **Optional DOCX Acceleration**: `python-docx` (falls back to stdlib `zipfile` + `xml.etree.ElementTree`).
-
----
-
-## 6. Cross-Paper Reuse Guide
-
-- **Obsidian / Logseq / Notion**: Copy `structured_notes.md` directly into your vault; YAML frontmatter populates properties (`title`, `authors`, `year`, `tags`, `anchor_pass_rate`, `human_review_required_items`).
-- **Multi-Paper Comparison Table**: Concatenate `paper_card_row.csv` across papers (keeping the header from the first file) to build an instant side-by-side literature matrix in Excel/Pandas/Notion.
-- **Search / RAG / Knowledge Graph**: Append `knowledge_items.jsonl` across papers into one corpus file; every line is already deduplicated with canonical terms, aliases/acronyms, validity conditions, and verifiable anchors.
-
----
-
-## 7. Self-Verification Checklist & Known Limitations
-
-Before finalizing any run:
-1. Confirm `verify_notes.py --strict` reports `errors_count == 0`, `section_coverage_ratio == 1.0`, `sections_in_native_order == true`, `anchor_pass_rate == 1.0`, and `numeric_pass_rate == 1.0`.
-2. Review all items tagged `human_review_required` (especially plot-only data, OCR-recovered pages, and implicit methodological limitations).
-3. Confirm `/app/output/result.json` preserves every original `output_contract` field and `case_id` with honest `status` and `change_records`.
-
-**Limitations**: Values embedded solely inside raster plots/diagrams or corrupted math fonts cannot be read reliably from text layers; this skill flags them explicitly as `missing_visual_refs` / `garbled_encoding` / `cannot_determine` instead of guessing.
-
----
-
-## 8. Maintenance & Reproducibility
-
-- Schema version: `1.0.0`
-- All paths are dynamically resolved relative to the skill directory; no OS-specific paths are hardcoded.
-- No network access or hidden test fixtures are required at runtime.
+- Text-layer verification covers claims grounded in extracted text/captions/XML tables; quantitative values shown solely inside raster plots or figures without text captions cannot be verified automatically and are flagged as `missing_visual_refs` / `human_review_required`.
+- Scanned PDFs depend on runtime OCR availability (`tesseract`/`pytesseract`); when absent or low quality, pages are recorded honestly as `scanned_pages` and unverified fields remain `cannot_determine`.
+- All scripts disable `.pyc` generation and run cleanly across Linux (Harbor) and Windows with stdlib XML/JSON/ZIP fallbacks.

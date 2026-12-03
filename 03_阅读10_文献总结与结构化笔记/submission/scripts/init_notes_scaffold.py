@@ -18,6 +18,8 @@ import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence
 
+sys.dont_write_bytecode = True
+
 SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
@@ -168,8 +170,9 @@ def build_notes_scaffold(
                 "raw_heading": sec.get("raw_heading", ""),
                 "level": sec.get("level", 1),
                 "section_role": role,
-                "page_start": sec.get("page_start", 1),
-                "page_end": sec.get("page_end", 1),
+                "location_type": sec.get("location_type", "pdf_page"),
+                "page_start": sec.get("page_start"),
+                "page_end": sec.get("page_end"),
                 "paragraph_id_range": f"{pids[0]}..{pids[-1]}" if pids else "",
                 "source_text_file": f"sections_text/{sec['section_id']}.txt",
                 "purpose": "TODO: State the role/objective of this section in the paper's argument.",
@@ -244,7 +247,10 @@ def build_notes_scaffold(
         issue_idx += 1
 
     if diag.get("scanned_pages"):
-        pages_desc = ", ".join(f"{p['filename']} p.{p['page']}" for p in diag["scanned_pages"][:15])
+        pages_desc = ", ".join(
+            f"{p['filename']} {'p.' + str(p['page']) if p.get('page') is not None else 'page=null'}"
+            for p in diag["scanned_pages"][:15]
+        )
         uncertainty_and_conflicts.append(
             {
                 "issue_id": f"unc_{issue_idx:02d}",
@@ -259,7 +265,10 @@ def build_notes_scaffold(
         issue_idx += 1
 
     if diag.get("garbled_pages"):
-        pages_desc = ", ".join(f"{p['filename']} p.{p['page']}" for p in diag["garbled_pages"][:15])
+        pages_desc = ", ".join(
+            f"{p['filename']} {'p.' + str(p['page']) if p.get('page') is not None else 'page=null'}"
+            for p in diag["garbled_pages"][:15]
+        )
         uncertainty_and_conflicts.append(
             {
                 "issue_id": f"unc_{issue_idx:02d}",
@@ -268,6 +277,20 @@ def build_notes_scaffold(
                 "searched_scope": pages_desc,
                 "impact": "Some mathematical symbols, units, or text spans on these pages may be corrupted.",
                 "human_action_needed": "Visually inspect original PDF pages to verify formulas and numeric symbols.",
+                "related_anchors": [],
+            }
+        )
+        issue_idx += 1
+
+    if manifest.get("case_load_error"):
+        uncertainty_and_conflicts.append(
+            {
+                "issue_id": f"unc_{issue_idx:02d}",
+                "category": "corrupt_case_json",
+                "description": str(manifest["case_load_error"]),
+                "searched_scope": "input/case.json",
+                "impact": "Output contract and case metadata were unavailable due to malformed case.json; workflow proceeded using discovered sources.",
+                "human_action_needed": "Verify or repair input case.json if contract fields or task metadata are required.",
                 "related_anchors": [],
             }
         )
@@ -298,6 +321,8 @@ def build_notes_scaffold(
                 {
                     "doc_id": d["doc_id"],
                     "filename": d["filename"],
+                    "has_pdf_pages": d.get("has_pdf_pages", d.get("location_type") == "pdf_page"),
+                    "location_type": d.get("location_type", "pdf_page" if d.get("page_count", 0) > 0 else "non_pdf"),
                     "page_count": d["page_count"],
                     "extraction_status": d["extraction_status"],
                     "backend": d["backend"],
