@@ -1,6 +1,4 @@
 {
-  "is_illustrative_example": true,
-  "example_notice": "Illustrative synthetic schema example only — not a real evaluation output.",
   "_notice": "[ILLUSTRATIVE EXAMPLE ONLY — NOT A FORMAL CASE OUTPUT]",
   "case_id": "example-lit-parse-001",
   "output_contract": {
@@ -37,69 +35,11 @@
     "uncertainty",
     "change_records"
   ],
-  "parse_status": "ok",
-  "case_status": "complete",
   "status": "completed",
-  "status_reason": "[ILLUSTRATIVE EXAMPLE ONLY — NOT A FORMAL CASE OUTPUT] All selected pages parsed cleanly with verified anchors, zero placeholder leaks, and passing deterministic checks.",
+  "status_reason": "[ILLUSTRATIVE EXAMPLE ONLY — NOT A FORMAL CASE OUTPUT] All selected pages parsed cleanly with verified anchors.",
   "generated_at": "2026-01-01T00:00:00Z",
-  "document_structure": {
-    "title": "Illustrative Study on Layout-Faithful Scientific Document Parsing",
-    "authors": "A. Researcher, B. Collaborator",
-    "has_abstract": true,
-    "section_tree": [
-      { "heading": "1 Introduction", "level": 1, "page": 1, "location_id": "p1_b5" },
-      { "heading": "2 Experimental Results", "level": 1, "page": 2, "location_id": "p2_b2" },
-      { "heading": "3 Discussion", "level": 1, "page": 3, "location_id": "p3_b2" },
-      { "heading": "References", "level": 1, "page": 3, "location_id": "p3_b4" }
-    ],
-    "figure_captions": [
-      { "id": "fig_cap_1", "page": 1, "caption_preview": "Figure 1. Illustrative schematic of alternating spanning and multi-column bands." }
-    ],
-    "tables_summary": [
-      {
-        "table_id": "p2_t1",
-        "caption": "Table 1. Illustrative comparison of parsing configurations.",
-        "pages": [2],
-        "headers": ["Method", "Precision", "Recall", "Latency (ms)"],
-        "row_count": 4,
-        "is_cross_page": false,
-        "extraction_mode": "vector_text"
-      },
-      {
-        "table_id": "stitched_p2_t2_to_p3_t1",
-        "caption": "Table 2. Illustrative cross-page parameter breakdown.",
-        "pages": [2, 3],
-        "headers": ["Dataset", "Samples", "F1 Score"],
-        "row_count": 5,
-        "is_cross_page": true,
-        "extraction_mode": "vector_text_stitched",
-        "segment_ids": ["p2_t2", "p3_t1"]
-      }
-    ],
-    "equation_count": 1,
-    "equation_pages": [1],
-    "reference_count": 3,
-    "reference_pages": [3],
-    "stripped_headers_footers": [
-      "Journal of Illustrative Parsing, Vol. 1",
-      "Copyright 2026 Illustrative Press - Page 1"
-    ]
-  },
-  "verification": {
-    "required_fields": { "status": "pass", "detail": "All Harbor required envelope fields, case_id, and unmodified output_contract verified." },
-    "contract_coverage": { "status": "pass", "detail": "All declared output_contract fields populated." },
-    "placeholder_leak_free": { "status": "pass", "detail": "Zero leaked schema placeholders or nulls across all output_contract fields." },
-    "page_range_validity": { "status": "pass", "detail": "All PDF pages within 1..3 and non-PDF page_pdf_index=null verified." },
-    "verbatim_quote_grounding": { "status": "pass", "detail": "No external verbatim quote claims supplied to verify." },
-    "numeric_grounding": { "status": "pass", "detail": "No external numeric/unit claims supplied to verify." },
-    "table_structure_consistency": { "status": "pass", "detail": "Tables=3, stitched=1, 0 ragged, 0 missing captioned segments, 0 incoherent cross-page merges." },
-    "missing_info_declared": { "status": "pass", "detail": "All detected gaps explicitly declared (0 missing_information, 0 uncertainty item(s))." },
-    "cross_engine_sanity": { "status": "pass", "detail": "Illustrative cross-engine char-count agreement ok (ratio=1.0000, threshold=0.90)." }
-  },
-  "missing_information": [],
   "summary": {
     "document_class": "born_digital",
-    "document_count": 1,
     "page_count": 3,
     "title": "Illustrative Study on Layout-Faithful Scientific Document Parsing",
     "authors": "A. Researcher, B. Collaborator",
@@ -110,7 +50,6 @@
       "section_count": 4,
       "table_count": 3,
       "stitched_table_count": 1,
-      "missing_table_segments": 0,
       "equation_count": 1,
       "figure_caption_count": 1,
       "footnote_count": 1,
@@ -158,7 +97,7 @@
         "table_number": "2",
         "page_span": [2, 3],
         "segment_ids": ["p2_t2", "p3_t1"],
-        "row_count": 5,
+        "row_count": 6,
         "col_count": 3
       }
     ],
@@ -191,18 +130,16 @@
     {
       "timestamp": "2026-01-01T00:00:00Z",
       "stage": "case_bootstrap",
-      "action": "Initialized directories, probed backends, and wrote early partial safe-floor checkpoint."
+      "action": "Initialized directories, probed backends, and wrote early partial checkpoint."
     },
     {
       "timestamp": "2026-01-01T00:00:01Z",
       "stage": "verify_and_pack",
-      "action": "Ran deterministic verification (parse_status=ok, case_status=complete) and packed Harbor result.json."
+      "action": "Ran deterministic audit (overall_status=completed) and packed Harbor result.json."
     }
   ],
   "audit_summary": {
     "overall_status": "completed",
-    "parse_status": "ok",
-    "case_status": "complete",
     "checks": [
       { "check": "anchor_validity", "status": "pass", "detail": "All anchors valid." },
       { "check": "reading_order_column_monotonicity", "status": "pass", "detail": "0 violations." },

@@ -45,57 +45,6 @@ TABLE_CAPTION_RE = re.compile(
 )
 CONTINUED_RE = re.compile(r"\b(?:continued|cont\.?|cont'd)\b|续表|（续）|\(续\)", re.IGNORECASE)
 TABLE_NOTE_RE = re.compile(r"^\s*(?:Notes?:|Note\.|\*{1,3}|†|‡|§|[a-d]\s+[A-Z]|注[:：])", re.IGNORECASE)
-FIG_CAPTION_BREAK_RE = re.compile(
-    r"^\s*(?:Figure|Fig\.|Scheme|Algorithm|Chart|图)\s*[A-Za-z]?\d+[A-Za-z]?(?:[\.\:\-\—\–\s]|$)",
-    re.IGNORECASE,
-)
-SECTION_HEADING_BREAK_RE = re.compile(
-    r"^\s*(?:(?:\d+(?:\.\d+){0,3}\.?|[IVXLCDM]+\.)\s+[A-Z]|"
-    r"(?:Introduction|Background|Methods?|Materials?\s+and\s+Methods?|Results?|Discussion|Conclusions?|References|Appendix)\b)",
-    re.IGNORECASE,
-)
-INLINE_TABLE_REF_EN_RE = re.compile(
-    r"^\s+(?:reports?|shows?|summarizes?|lists?|compares?|presents?|gives?|provides?|"
-    r"contains?|indicates?|demonstrates?|illustrates?|depicts?|describes?|displays?|"
-    r"details?|outlines?|highlights?|reveals?|confirms?|evaluates?|measures?|tabulates?|"
-    r"is|are|was|were|has|have|had|can|could|may|might|will|would|also|further|below|above)\b"
-)
-INLINE_TABLE_REF_ZH_RE = re.compile(
-    r"^\s*(?:显示|列出|给出|表明|比较|汇总了|总结了|展示了|呈现了|包含|记录了|中|为|是|的|所示|如下)"
-)
-
-
-def is_likely_table_caption(text: str, block: Optional[Dict[str, Any]] = None) -> bool:
-    """Return True if text looks like a genuine Table/表 caption rather than an in-text prose reference."""
-    s = (text or "").strip()
-    if not s or len(s) > 400:
-        return False
-    m = TABLE_CAPTION_RE.match(s)
-    if not m:
-        return False
-    raw_rest = m.group(2) or ""
-    rest = raw_rest.strip()
-    if not rest:
-        return True
-    if rest[0] in (".", ":", "：", "-", "—", "–", "|"):
-        return True
-    if rest[0] in ("(", "（") and CONTINUED_RE.search(rest[:40]):
-        return True
-    if s.startswith("表"):
-        return not bool(INLINE_TABLE_REF_ZH_RE.match(rest))
-    if INLINE_TABLE_REF_EN_RE.match(raw_rest):
-        return False
-    bold_ratio = 0.0
-    if isinstance(block, dict):
-        fs = block.get("font_stats")
-        if isinstance(fs, dict):
-            bold_ratio = float(fs.get("bold_ratio") or 0.0)
-    if bold_ratio >= 0.5:
-        return True
-    # Unpunctuated English caption (e.g. 'Table 1 Summary of parameters') starts with uppercase/digit/CJK
-    if len(s) <= 180 and (rest[0].isupper() or rest[0].isdigit() or ("\u4e00" <= rest[0] <= "\u9fff")):
-        return True
-    return False
 
 
 def _clean_cell_text(val: Any) -> str:
@@ -311,136 +260,6 @@ def _build_cells_from_matrix(
     return clean_mat, cells
 
 
-def _rule_covered_by_existing_box(rule: List[float], eb: List[float], tol: float = 3.0) -> bool:
-    """Return True if a horizontal drawing rule lies within (or within ±tol pt of) an existing table bbox."""
-    rx0, ry0, rx1, ry1 = rule
-    ex0, ey0, ex1, ey1 = eb
-    if not (ry0 >= ey0 - tol and ry1 <= ey1 + tol):
-        return False
-    if rx0 >= ex0 - tol and rx1 <= ex1 + tol:
-        return True
-    rlen = max(1.0, rx1 - rx0)
-    hov = min(rx1, ex1 + tol) - max(rx0, ex0 - tol)
-    return (hov / rlen) >= 0.70
-
-
-def _extract_page_visual_lines(page: Any) -> List[Dict[str, Any]]:
-    """Extract lightweight visual lines on a page for rule-group boundary detection."""
-    spans: List[Dict[str, Any]] = []
-    try:
-        raw_dict = page.get_text("dict")
-    except Exception:
-        return []
-    for blk in raw_dict.get("blocks", []):
-        if blk.get("type") != 0:
-            continue
-        for ln in blk.get("lines", []):
-            for sp in ln.get("spans", []):
-                t = normalize_text(sp.get("text", ""), sp.get("font", "")).strip()
-                if t and sp.get("bbox"):
-                    spans.append({"text": t, "bbox": [float(v) for v in sp["bbox"]]})
-    if not spans:
-        return []
-    spans.sort(key=lambda s: ((s["bbox"][1] + s["bbox"][3]) / 2.0, s["bbox"][0]))
-    groups: List[List[Dict[str, Any]]] = []
-    for sp in spans:
-        yc = (sp["bbox"][1] + sp["bbox"][3]) / 2.0
-        sh = max(5.0, sp["bbox"][3] - sp["bbox"][1])
-        placed = False
-        for grp in groups:
-            gyc = sum((x["bbox"][1] + x["bbox"][3]) / 2.0 for x in grp) / len(grp)
-            if abs(yc - gyc) <= sh * 0.55:
-                grp.append(sp)
-                placed = True
-                break
-        if not placed:
-            groups.append([sp])
-
-    lines: List[Dict[str, Any]] = []
-    for grp in groups:
-        grp.sort(key=lambda s: s["bbox"][0])
-        bbox = bbox_union([s["bbox"] for s in grp])
-        parts: List[str] = []
-        token_groups = 1
-        prev_x1: Optional[float] = None
-        for sp in grp:
-            if prev_x1 is not None:
-                gap = sp["bbox"][0] - prev_x1
-                if gap > 12.0:
-                    token_groups += 1
-                if gap > 1.8 and parts and not parts[-1].endswith(" ") and not sp["text"].startswith(" "):
-                    parts.append(" ")
-            parts.append(sp["text"])
-            prev_x1 = sp["bbox"][2]
-        txt = re.sub(r"\s+", " ", "".join(parts)).strip()
-        if txt:
-            lines.append({
-                "text": txt,
-                "bbox": bbox,
-                "yc": (bbox[1] + bbox[3]) / 2.0,
-                "token_groups": token_groups,
-            })
-    lines.sort(key=lambda l: (l["yc"], l["bbox"][0]))
-    return lines
-
-
-def _should_split_rule_group(
-    grp: List[List[float]],
-    r0: List[float],
-    rj: List[float],
-    page_lines: List[Dict[str, Any]],
-) -> bool:
-    """Decide whether a subsequent horizontal rule starts a new table rather than extending grp."""
-    prev_r = grp[-1]
-    band_y0 = prev_r[3] + 1.0
-    band_y1 = rj[1] - 1.0
-    v_dist = rj[1] - prev_r[1]
-    x_lo = min(r0[0], rj[0]) - 20.0
-    x_hi = max(r0[2], rj[2]) + 20.0
-    rule_w = max(80.0, r0[2] - r0[0])
-
-    full_in_grp = [g for g in grp if abs(g[0] - r0[0]) <= 25.0 and abs(g[2] - r0[2]) <= 25.0]
-    inter_lines = [
-        ln for ln in page_lines
-        if band_y0 < ln["yc"] < band_y1
-        and (min(ln["bbox"][2], x_hi) - max(ln["bbox"][0], x_lo)) > 15.0
-    ]
-
-    # 1. Always split on intervening table/figure caption, section heading, or post-table footnote
-    for ln in inter_lines:
-        txt = ln["text"]
-        if is_likely_table_caption(txt):
-            return True
-        if FIG_CAPTION_BREAK_RE.match(txt):
-            return True
-        if len(full_in_grp) >= 2 and TABLE_NOTE_RE.match(txt):
-            return True
-        if len(full_in_grp) >= 2 and ln["token_groups"] == 1 and SECTION_HEADING_BREAK_RE.match(txt):
-            return True
-
-    # 2. Split on intervening continuous non-table prose once a candidate already has >=2 full rules
-    if len(full_in_grp) >= 2:
-        for ln in inter_lines:
-            lw = ln["bbox"][2] - ln["bbox"][0]
-            txt = ln["text"]
-            word_cnt = len(txt.split())
-            cjk_cnt = len(re.findall(r"[\u4e00-\u9fff]", txt))
-            if ln["token_groups"] == 1 and lw >= rule_w * 0.48 and (word_cnt >= 7 or cjk_cnt >= 16):
-                return True
-
-    # 3. Closed 3-rule booktabs table (toprule + midrule + bottomrule) followed by a blank gap / separator
-    if len(full_in_grp) >= 3:
-        if not inter_lines and v_dist >= 32.0:
-            return True
-        if v_dist >= 55.0 and inter_lines:
-            top_pad = inter_lines[0]["bbox"][1] - prev_r[3]
-            bot_pad = rj[1] - inter_lines[-1]["bbox"][3]
-            if top_pad >= 18.0 or bot_pad >= 18.0:
-                return True
-
-    return False
-
-
 def _detect_booktabs_tables_pymupdf(
     page: Any,
     existing_boxes: List[List[float]],
@@ -455,11 +274,7 @@ def _detect_booktabs_tables_pymupdf(
                 continue
             rx0, ry0, rx1, ry1 = float(r.x0), float(r.y0), float(r.x1), float(r.y1)
             if (ry1 - ry0) <= 3.5 and (rx1 - rx0) >= 80.0:
-                rule = [rx0, ry0, rx1, ry1]
-                # Filter out rules already belonging to existing find_tables() boxes BEFORE grouping!
-                if existing_boxes and any(_rule_covered_by_existing_box(rule, eb, tol=3.0) for eb in existing_boxes):
-                    continue
-                h_rules.append(rule)
+                h_rules.append([rx0, ry0, rx1, ry1])
     except Exception:
         return []
 
@@ -476,30 +291,24 @@ def _detect_booktabs_tables_pymupdf(
         else:
             dedup_rules.append(list(r))
 
-    page_lines = _extract_page_visual_lines(page)
-
-    # Group horizontal rules with compatible X-ranges into candidate table envelopes,
-    # splitting cleanly across captions, footnotes, intervening prose, or closed 3-rule gaps.
+    # Group horizontal rules with compatible X-ranges into candidate table envelopes
     groups: List[List[List[float]]] = []
     used = [False] * len(dedup_rules)
     for i, r0 in enumerate(dedup_rules):
         if used[i]:
             continue
+        w0 = r0[2] - r0[0]
         grp = [r0]
         used[i] = True
         for j in range(i + 1, len(dedup_rules)):
             if used[j]:
                 continue
             rj = dedup_rules[j]
-            v_dist = rj[1] - grp[-1][1]
-            if v_dist > 260.0:
-                break
             # Compatible horizontal band (either full-width rule or interior cmidrule within r0's x-span)
             same_span = abs(rj[0] - r0[0]) <= 25.0 and abs(rj[2] - r0[2]) <= 25.0
             is_cmidrule = rj[0] >= r0[0] - 8.0 and rj[2] <= r0[2] + 8.0 and (rj[2] - rj[0]) >= 30.0
-            if (same_span or is_cmidrule) and v_dist >= 8.0:
-                if _should_split_rule_group(grp, r0, rj, page_lines):
-                    break
+            v_dist = rj[1] - grp[-1][1]
+            if (same_span or is_cmidrule) and 8.0 <= v_dist <= 260.0:
                 grp.append(rj)
                 used[j] = True
         # Require at least 2 full-span rules (top and bottom)
@@ -834,14 +643,13 @@ def _associate_captions_and_footnotes(
     pdf_page_obj: Any,
     crops_dir: Optional[Path],
     render_crops: bool,
-) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
-    """Match captions & footnotes to extracted tables, flag image-only tables, and detect missing table segments."""
+) -> List[Dict[str, Any]]:
+    """Match captions & footnotes to extracted tables and flag image-only tables."""
     caption_blocks = [
         b for b in page_blocks
-        if b.get("bbox") and is_likely_table_caption(b.get("text", ""), b)
+        if b.get("bbox") and TABLE_CAPTION_RE.match(b.get("text", ""))
     ]
     used_caption_ids = set()
-    missing_segments: List[Dict[str, Any]] = []
 
     for idx, tbl in enumerate(page_tables, start=1):
         tbox = tbl["bbox"]
@@ -890,7 +698,7 @@ def _associate_captions_and_footnotes(
             if tbox[3] - 3.0 <= bb[1] <= tbox[3] + 42.0:
                 if min(bb[2], tbox[2]) - max(bb[0], tbox[0]) > 20.0:
                     if TABLE_NOTE_RE.match(b["text"]) or b["font_stats"]["avg_size"] <= 9.0:
-                        if not is_likely_table_caption(b["text"], b):
+                        if not TABLE_CAPTION_RE.match(b["text"]):
                             notes.append({
                                 "block_id": b["block_id"],
                                 "bbox": bb,
@@ -916,7 +724,7 @@ def _associate_captions_and_footnotes(
         tbl["requires_visual_or_ocr_verification"] = False
         tbl["crop_path"] = None
 
-    # Check unmatched Table captions -> potential image-only / raster tables OR missing table segments!
+    # Check unmatched Table captions -> potential image-only / raster tables!
     extra_idx = len(page_tables)
     for cb in caption_blocks:
         if cb["block_id"] in used_caption_ids:
@@ -934,11 +742,9 @@ def _associate_captions_and_footnotes(
                 matched_img = img
                 break
 
-        m = TABLE_CAPTION_RE.match(cb["text"])
-        tbl_num = m.group(1) if m else None
         if matched_img is not None:
-            used_caption_ids.add(cb["block_id"])
             extra_idx += 1
+            m = TABLE_CAPTION_RE.match(cb["text"])
             crop_file = None
             if render_crops and crops_dir and pdf_page_obj is not None:
                 try:
@@ -956,7 +762,7 @@ def _associate_captions_and_footnotes(
                 "table_id": f"p{page_no}_t{extra_idx}",
                 "page_pdf_index": page_no,
                 "printed_page_label": printed_label,
-                "table_number": tbl_num,
+                "table_number": m.group(1) if m else None,
                 "is_continued_caption": bool(CONTINUED_RE.search(cb["text"])),
                 "caption": cb["text"],
                 "caption_block_id": cb["block_id"],
@@ -975,22 +781,8 @@ def _associate_captions_and_footnotes(
                 "requires_visual_or_ocr_verification": True,
                 "crop_path": crop_file,
             })
-        else:
-            missing_segments.append({
-                "caption_block_id": cb["block_id"],
-                "table_number": tbl_num,
-                "page_pdf_index": page_no,
-                "printed_page_label": printed_label,
-                "bbox": cbox,
-                "caption": cb["text"],
-                "reason": "missing_table_segment",
-                "detail": (
-                    f"Captioned table '{cb['text'][:140]}' on page {page_no} has no extracted "
-                    f"vector, booktabs, or image-only table segment."
-                ),
-            })
 
-    return page_tables, missing_segments
+    return page_tables
 
 
 def _stitch_continued_tables(
@@ -1112,7 +904,6 @@ def run_table_extraction(
     pdfplumber = import_optional("pdfplumber")
 
     all_tables: List[Dict[str, Any]] = []
-    all_missing_segments: List[Dict[str, Any]] = []
     page_heights: Dict[int, float] = {}
     backend_used = "none"
     error_msg: Optional[str] = None
@@ -1131,7 +922,7 @@ def run_table_extraction(
                     page_heights[pno] = float(page.rect.height)
                     raw_tables = _extract_tables_page_pymupdf(page)
                     p_meta = page_meta.get(pno, {})
-                    page_tables, page_missing = _associate_captions_and_footnotes(
+                    page_tables = _associate_captions_and_footnotes(
                         page_tables=raw_tables,
                         page_blocks=blocks_by_page.get(pno, []),
                         page_images=p_meta.get("images", []),
@@ -1142,7 +933,6 @@ def run_table_extraction(
                         render_crops=render_crops,
                     )
                     all_tables.extend(page_tables)
-                    all_missing_segments.extend(page_missing)
             finally:
                 doc.close()
         except Exception as exc:
@@ -1157,7 +947,7 @@ def run_table_extraction(
                     page_heights[pno] = float(page.height)
                     raw_tables = _extract_tables_page_pdfplumber(page)
                     p_meta = page_meta.get(pno, {})
-                    page_tables, page_missing = _associate_captions_and_footnotes(
+                    page_tables = _associate_captions_and_footnotes(
                         page_tables=raw_tables,
                         page_blocks=blocks_by_page.get(pno, []),
                         page_images=p_meta.get("images", []),
@@ -1168,7 +958,6 @@ def run_table_extraction(
                         render_crops=False,
                     )
                     all_tables.extend(page_tables)
-                    all_missing_segments.extend(page_missing)
         except Exception as exc:
             error_msg = str(exc)
     else:
@@ -1185,10 +974,8 @@ def run_table_extraction(
         "table_count": len(all_tables),
         "stitched_table_count": len(stitched),
         "image_only_table_count": sum(1 for t in all_tables if t.get("extraction_mode") == "image_only"),
-        "missing_table_segment_count": len(all_missing_segments),
         "tables": all_tables,
         "stitched_tables": stitched,
-        "missing_table_segments": all_missing_segments,
     }
     write_json_atomic(out_path, result)
     return result

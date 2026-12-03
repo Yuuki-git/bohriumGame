@@ -57,37 +57,6 @@ CAPTION_START_RE = re.compile(
     r"^\s*(?:Table|Tab\.|Figure|Fig\.|Scheme|Algorithm|Box|Chart|表|图)\s*[A-Za-z]?\d+[A-Za-z]?(?:[\.\:\-\s]|$)",
     re.IGNORECASE,
 )
-CAPTION_INLINE_VERB_EN_RE = re.compile(
-    r"^\s*(?:Table|Tab\.|Figure|Fig\.|Scheme|Algorithm|Box|Chart)\s*[A-Za-z]?\d+[A-Za-z]?\s+"
-    r"(?:reports?|shows?|summarizes?|lists?|compares?|presents?|gives?|provides?|"
-    r"contains?|indicates?|demonstrates?|illustrates?|depicts?|describes?|displays?|"
-    r"details?|outlines?|highlights?|reveals?|confirms?|evaluates?|measures?|tabulates?|"
-    r"is|are|was|were|has|have|had|can|could|may|might|will|would|also|further|below|above)\b"
-)
-CAPTION_INLINE_VERB_ZH_RE = re.compile(
-    r"^\s*(?:表|图)\s*[A-Za-z]?\d+[A-Za-z]?\s*(?:显示|列出|给出|表明|比较|汇总了|总结了|展示了|呈现了|包含|记录了|中|为|是|的|所示|如下)"
-)
-
-
-def _is_genuine_caption_line(text: str) -> bool:
-    s = (text or "").strip()
-    if not s or not CAPTION_START_RE.match(s):
-        return False
-    if CAPTION_INLINE_VERB_EN_RE.match(s) or CAPTION_INLINE_VERB_ZH_RE.match(s):
-        return False
-    return True
-
-
-def _looks_like_section_title(ln: Dict[str, Any], body_size: float) -> bool:
-    """Return True if a margin-adjacent line looks like a genuine section heading rather than a running header."""
-    txt = (ln.get("text") or "").strip()
-    if not txt or PAGE_NUM_RE.match(txt) or len(txt) > 140:
-        return False
-    if not HEADING_START_RE.match(txt):
-        return False
-    sz = float(ln.get("font_size") or 0.0)
-    is_bold = bool(ln.get("is_bold"))
-    return (sz >= body_size + 0.3) or (is_bold and sz >= body_size - 0.3)
 HEADING_START_RE = re.compile(
     r"^\s*(?:(?:\d+(?:\.\d+){0,3}\.?|[IVXLCDM]+\.|[A-Z]\.|第[一二三四五六七八九十\d]+[章节部分]|[一二三四五六七八九十]+、)\s+\S|"
     r"(?:Abstract|Introduction|Background|Related\s+Work|Materials?\s+and\s+Methods?|Methods?|Experimental|"
@@ -787,10 +756,9 @@ def _compute_document_body_font_size(pages_data: List[Dict[str, Any]]) -> float:
     return float(counts.most_common(1)[0][0])
 
 
-def _separate_running_elements(pages_data: List[Dict[str, Any]], body_size: float = 10.0) -> None:
-    """Detect repeating running headers/footers (>= 40% page frequency) & margin page numbers across pages."""
+def _separate_running_elements(pages_data: List[Dict[str, Any]]) -> None:
+    """Detect repeating running headers/footers & margin page numbers across pages."""
     num_pages = len(pages_data)
-    min_repeat_pages = max(2, math.ceil(num_pages * 0.40))
     top_sigs: Dict[Tuple[str, int], set] = defaultdict(set)
     bot_sigs: Dict[Tuple[str, int], set] = defaultdict(set)
 
@@ -809,8 +777,8 @@ def _separate_running_elements(pages_data: List[Dict[str, Any]], body_size: floa
             elif y0 >= ph * 0.875:
                 bot_sigs[(sig, y_bin)].add(pno)
 
-    repeating_top = {sig for (sig, _), pset in top_sigs.items() if len(pset) >= min_repeat_pages}
-    repeating_bot = {sig for (sig, _), pset in bot_sigs.items() if len(pset) >= min_repeat_pages}
+    repeating_top = {sig for (sig, _), pset in top_sigs.items() if len(pset) >= 2}
+    repeating_bot = {sig for (sig, _), pset in bot_sigs.items() if len(pset) >= 2}
 
     # Pass 2: separate running elements from content lines on each page
     for pg in pages_data:
@@ -825,12 +793,12 @@ def _separate_running_elements(pages_data: List[Dict[str, Any]], body_size: floa
             role: Optional[str] = None
 
             if y1 <= ph * 0.125:
-                if sig in repeating_top and not _is_genuine_caption_line(txt) and not _looks_like_section_title(ln, body_size):
+                if sig in repeating_top and not CAPTION_START_RE.match(txt):
                     role = "page_number" if PAGE_NUM_RE.match(txt) else "running_header"
                 elif y1 <= ph * 0.085 and PAGE_NUM_RE.match(txt):
                     role = "page_number"
             elif y0 >= ph * 0.875:
-                if sig in repeating_bot and not _is_genuine_caption_line(txt) and not _looks_like_section_title(ln, body_size):
+                if sig in repeating_bot and not CAPTION_START_RE.match(txt):
                     role = "page_number" if PAGE_NUM_RE.match(txt) else "running_footer"
                 elif y0 >= ph * 0.90 and PAGE_NUM_RE.match(txt):
                     role = "page_number"
@@ -1179,7 +1147,7 @@ def _group_ordered_lines_into_blocks(
         ):
             should_split = True
         # 4. Explicit structural markers
-        elif _is_genuine_caption_line(curr_txt) or REF_ENTRY_START_RE.match(curr_txt):
+        elif CAPTION_START_RE.match(curr_txt) or REF_ENTRY_START_RE.match(curr_txt):
             should_split = True
         elif HEADING_START_RE.match(curr_txt) and (ln["is_bold"] or ln["font_size"] >= body_size + 0.5):
             should_split = True
@@ -1223,7 +1191,7 @@ def _group_ordered_lines_into_blocks(
         role = "body"
         if eq_hint:
             role = "equation"
-        elif _is_genuine_caption_line(joined_text):
+        elif CAPTION_START_RE.match(joined_text):
             role = "caption"
 
         blocks.append({
@@ -1428,7 +1396,7 @@ def run_layout_extraction(
         return result
 
     body_size = _compute_document_body_font_size(pages_data)
-    _separate_running_elements(pages_data, body_size=body_size)
+    _separate_running_elements(pages_data)
 
     all_blocks: List[Dict[str, Any]] = []
     all_running: List[Dict[str, Any]] = []
