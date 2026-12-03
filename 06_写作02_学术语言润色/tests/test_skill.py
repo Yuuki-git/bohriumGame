@@ -1776,6 +1776,328 @@ def test_v31_adversarial_defenses() -> None:
     )
 
 
+# ---------------------------------------------------------------------------
+# TEST 12: GRAMMAR_CORRECTNESS Axis & "改得对" Pillar Adversarial Regression
+# ---------------------------------------------------------------------------
+def test_grammar_correctness_pillar_gate() -> None:
+    print("[Test 12] Running GRAMMAR_CORRECTNESS axis & '改得对' pillar adversarial regression tests...")
+    scripts_dir = str(SUBMISSION_DIR / "scripts")
+    if scripts_dir not in sys.path:
+        sys.path.insert(0, scripts_dir)
+    from common import detect_grammar_defects
+
+    # 12A: Clean sentences left untouched (no_change via empty sparse patch) -> PASS with 0 false positives
+    with tempfile.TemporaryDirectory(prefix="polish_t12a_") as tmp:
+        root = Path(tmp)
+        in_dir, work_dir, out_dir = root / "in", root / "work", root / "out"
+        in_dir.mkdir()
+
+        write_json(in_dir / "case.json", {"case_id": "CASE-GRAMMAR-CLEAN-12A", "target_genre": "journal_paper"})
+        (in_dir / "task.md").write_text("Minimally polish this manuscript, leaving clean sentences unchanged.\n", encoding="utf-8")
+        clean_draft = (
+            "## Results and Discussion\n\n"
+            "The analysis of these results shows a consistent trend across all runs. "
+            "The impact of these factors is significant across all temperatures. "
+            "The United States was included in the analysis. "
+            "The United States of America was included in the regional cohort. "
+            "The United Nations has published updated environmental standards. "
+            "The Netherlands is represented in the European dataset. "
+            "The mechanism that drives these results is still under investigation. "
+            "The method producing results achieves high throughput with a uniform grid. "
+            "We recommend that this method remain unchanged in future benchmarks. "
+            "If this model were trained longer, variance would decrease within an hour. "
+            "Model A accuracy was observed in in situ XRD using a unique probe and an SVM classifier. "
+            "There is multiple scattering in turbid media, and there is two-fold symmetry in the lattice. "
+            "The study reports uses of carbon nanotubes, and the training data is normalized before evaluation. "
+            "The measurements of temperature increases show a steady climb. "
+            'Quoted examples such as "These results shows" and code spans like `a experiment` remain protected.\n'
+        )
+        (in_dir / "clean.md").write_text(clean_draft, encoding="utf-8")
+
+        run_cli(["prepare", "--input-dir", str(in_dir), "--work-dir", str(work_dir), "--output-dir", str(out_dir)])
+        diag = read_json(work_dir / "style_and_term_diagnostics.json")
+        assert diag.get("grammar_sentences") == [], f"False-positive grammar hints on clean prose: {diag.get('grammar_sentences')}"
+
+        empty_patch = work_dir / "empty_patch.json"
+        write_json(empty_patch, {"edits": []})
+        run_cli(["apply-edits", "--work-dir", str(work_dir), "--edits-file", str(empty_patch)])
+        run_cli(["audit", "--work-dir", str(work_dir), "--strict"], expect_code=0)
+
+        aud = read_json(work_dir / "audit_report.json")
+        assert aud["passed"] is True
+        assert aud["pillar_summary"]["改得对"]["status"] == "PASS"
+        assert aud["axis_counts"]["GRAMMAR_CORRECTNESS"] == 0
+        assert aud["summary"]["error_count"] == 0
+
+        run_cli(["export", "--work-dir", str(work_dir), "--output-dir", str(out_dir)], expect_code=0)
+        res = read_json(out_dir / "result.json")
+        assert res["status"] == "completed", f"Expected clean no_change export to complete, got {res['status']}"
+        assert res["audit_summary"]["passed"] is True
+
+    # 12B: Clear SVA errors + empty sparse patch -> audit FAILS ('改得对' = FAIL), export NOT completed -> fix -> PASS
+    with tempfile.TemporaryDirectory(prefix="polish_t12b_") as tmp:
+        root = Path(tmp)
+        in_dir, work_dir, out_dir = root / "in", root / "work", root / "out"
+        in_dir.mkdir()
+
+        write_json(in_dir / "case.json", {"case_id": "CASE-GRAMMAR-FAIL-12B", "target_genre": "journal_paper"})
+        (in_dir / "task.md").write_text("Proofread and fix grammatical errors in this English excerpt.\n", encoding="utf-8")
+        buggy_draft = (
+            "These results shows a significant gain over the baseline across all metrics (p = 0.012). "
+            "The experiments demonstrates stable convergence under ambient conditions.\n"
+        )
+        (in_dir / "draft.md").write_text(buggy_draft, encoding="utf-8")
+
+        run_cli(["prepare", "--input-dir", str(in_dir), "--work-dir", str(work_dir), "--output-dir", str(out_dir)])
+        units = read_json(work_dir / "manuscript_units.json")
+        assert len(units["sentences"]) == 2
+        s1_id = units["sentences"][0]["sent_id"]
+        s2_id = units["sentences"][1]["sent_id"]
+
+        # Verify prepare surfaces grammar hints in diagnostics and scaffold _baseline_hints
+        diag = read_json(work_dir / "style_and_term_diagnostics.json")
+        diag_sids = {item["sent_id"] for item in diag.get("grammar_sentences", [])}
+        assert diag_sids == {s1_id, s2_id}, f"Expected both sent_ids in grammar_sentences, got {diag_sids}"
+        scaff = read_json(Path(units["batch_plan"][0]["scaffold_path"]))
+        for entry in scaff["edits"]:
+            assert entry["_baseline_hints"]["grammar_flags"], f"Missing grammar_flags hint on {entry['sent_id']}"
+
+        # Empty sparse patch leaves both defective sentences as no_change
+        empty_patch = work_dir / "empty_patch.json"
+        write_json(empty_patch, {"edits": []})
+        run_cli(["apply-edits", "--work-dir", str(work_dir), "--edits-file", str(empty_patch)])
+
+        # Strict audit MUST FAIL and flag both sent_ids under GRAMMAR_CORRECTNESS / '改得对'
+        run_cli(["audit", "--work-dir", str(work_dir), "--strict"], expect_code=1)
+        aud_fail = read_json(work_dir / "audit_report.json")
+        assert aud_fail["passed"] is False
+        assert aud_fail["pillar_summary"]["改得对"]["status"] == "FAIL"
+        assert "GRAMMAR_CORRECTNESS" in aud_fail["pillar_summary"]["改得对"]["axes"]
+        assert aud_fail["axis_counts"]["GRAMMAR_CORRECTNESS"] == 2
+        gram_defects = [d for d in aud_fail["defects"] if d["axis"] == "GRAMMAR_CORRECTNESS"]
+        assert len(gram_defects) == 2
+        assert {d["sent_id"] for d in gram_defects} == {s1_id, s2_id}
+        for d in gram_defects:
+            assert d["code"] == "UNRESOLVED_GRAMMAR_ERROR"
+            assert d["severity"] == "ERROR"
+            assert d["evidence"].get("matched") and d["evidence"].get("suggested_fix") and d["evidence"].get("explanation")
+
+        # Export MUST NOT silently claim 'completed' with 0 defects
+        run_cli(["export", "--work-dir", str(work_dir), "--output-dir", str(out_dir)], expect_code=0)
+        res_fail = read_json(out_dir / "result.json")
+        assert res_fail["status"] != "completed", f"Export silently claimed completed despite unresolved grammar errors: {res_fail}"
+        assert res_fail["status"] == "partial"
+        assert res_fail["audit_summary"]["passed"] is False
+        assert res_fail["audit_summary"]["error_count"] == 2
+        assert res_fail["audit_summary"]["pillar_summary"]["改得对"]["status"] == "FAIL"
+        assert any(u.get("category") == "unresolved_audit_defects" for u in res_fail["uncertainty"])
+
+        # Fix both sentences via apply-edits -> audit PASSES and export emits 'completed'
+        fix_patch = work_dir / "fix_patch.json"
+        write_json(
+            fix_patch,
+            {
+                "edits": [
+                    {
+                        "sent_id": s1_id,
+                        "polished": "These results show a significant gain over the baseline across all metrics (p = 0.012).",
+                        "edit_types": ["grammar_agreement"],
+                        "rationale": "Fixed plural subject-verb agreement ('These results shows' -> 'These results show') while preserving p = 0.012.",
+                        "needs_author_confirmation": False,
+                    },
+                    {
+                        "sent_id": s2_id,
+                        "polished": "The experiments demonstrate stable convergence under ambient conditions.",
+                        "edit_types": ["grammar_agreement"],
+                        "rationale": "Fixed plural subject-verb agreement ('The experiments demonstrates' -> 'The experiments demonstrate').",
+                        "needs_author_confirmation": False,
+                    },
+                ]
+            },
+        )
+        run_cli(["apply-edits", "--work-dir", str(work_dir), "--edits-file", str(fix_patch)])
+        run_cli(["audit", "--work-dir", str(work_dir), "--strict"], expect_code=0)
+        aud_pass = read_json(work_dir / "audit_report.json")
+        assert aud_pass["passed"] is True
+        assert aud_pass["pillar_summary"]["改得对"]["status"] == "PASS"
+        assert aud_pass["axis_counts"]["GRAMMAR_CORRECTNESS"] == 0
+
+        run_cli(["export", "--work-dir", str(work_dir), "--output-dir", str(out_dir)], expect_code=0)
+        res_pass = read_json(out_dir / "result.json")
+        assert res_pass["status"] == "completed", f"Expected completed after fixing grammar errors, got {res_pass['status']}"
+        assert res_pass["audit_summary"]["passed"] is True
+        assert res_pass["audit_summary"]["error_count"] == 0
+
+    # 12C: Unit matrix across all 6 grammar rules + false-positive defenses
+    positive_cases = [
+        ("These results shows a gain.", "PLURAL_SUBJECT_SINGULAR_VERB", "These results show"),
+        ("The experiments demonstrates convergence.", "PLURAL_SUBJECT_SINGULAR_VERB", "The experiments demonstrate"),
+        ("Our findings indicates higher selectivity.", "PLURAL_SUBJECT_SINGULAR_VERB", "Our findings indicate"),
+        ("Those models achieves lower latency.", "PLURAL_SUBJECT_SINGULAR_VERB", "Those models achieve"),
+        ("These observations confirms the trend.", "PLURAL_SUBJECT_SINGULAR_VERB", "These observations confirm"),
+        ("The measurements suggests linear scaling.", "PLURAL_SUBJECT_SINGULAR_VERB", "The measurements suggest"),
+        ("Both approaches requires large memory.", "PLURAL_SUBJECT_SINGULAR_VERB", "Both approaches require"),
+        ("Several methods uses attention.", "PLURAL_SUBJECT_SINGULAR_VERB", "Several methods use"),
+        ("Many studies reports rapid decay.", "PLURAL_SUBJECT_SINGULAR_VERB", "Many studies report"),
+        ("The results of the experiment shows a clear trend.", "PLURAL_SUBJECT_SINGULAR_VERB", "The results of the experiment show"),
+        ("Our findings from the ablation study demonstrates robustness.", "PLURAL_SUBJECT_SINGULAR_VERB", "Our findings from the ablation study demonstrate"),
+        ("These observations across all trials indicates linear scaling.", "PLURAL_SUBJECT_SINGULAR_VERB", "These observations across all trials indicate"),
+        ("These results is consistent with theory.", "PLURAL_SUBJECT_SINGULAR_COPULA", "These results are"),
+        ("The experiments was conducted at 300 K.", "PLURAL_SUBJECT_SINGULAR_COPULA", "The experiments were"),
+        ("Our findings has been replicated.", "PLURAL_SUBJECT_SINGULAR_COPULA", "Our findings have"),
+        ("They was evaluated on three benchmarks.", "PLURAL_SUBJECT_SINGULAR_COPULA", "They were"),
+        ("The parameters of this model is fixed.", "PLURAL_SUBJECT_SINGULAR_COPULA", "The parameters of this model are"),
+        ("The measurements in Table 1 was normalized.", "PLURAL_SUBJECT_SINGULAR_COPULA", "The measurements in Table 1 were"),
+        ("This result show strong alignment.", "SINGULAR_SUBJECT_PLURAL_VERB", "This result shows"),
+        ("This study demonstrate high stability.", "SINGULAR_SUBJECT_PLURAL_VERB", "This study demonstrates"),
+        ("This method require minimal tuning.", "SINGULAR_SUBJECT_PLURAL_VERB", "This method requires"),
+        ("This model achieve 95% accuracy.", "SINGULAR_SUBJECT_PLURAL_VERB", "This model achieves"),
+        ("This finding indicate surface oxidation.", "SINGULAR_SUBJECT_PLURAL_VERB", "This finding indicates"),
+        ("The method are robust to noise.", "SINGULAR_SUBJECT_PLURAL_VERB", "The method is"),
+        ("This study were carried out in triplicate.", "SINGULAR_SUBJECT_PLURAL_VERB", "This study was"),
+        ("There is several factors affecting stability.", "EXISTENTIAL_AGREEMENT_MISMATCH", "There are several"),
+        ("There is many studies on this topic.", "EXISTENTIAL_AGREEMENT_MISMATCH", "There are many"),
+        ("There is multiple limitations in prior work.", "EXISTENTIAL_AGREEMENT_MISMATCH", "There are multiple"),
+        ("There is two main mechanisms involved.", "EXISTENTIAL_AGREEMENT_MISMATCH", "There are two"),
+        ("The sample was placed in the the chamber.", "DOUBLED_CONSECUTIVE_WORD", "the"),
+        ("A summary of of the baseline follows.", "DOUBLED_CONSECUTIVE_WORD", "of"),
+        ("Noise accumulated in in the sensor.", "DOUBLED_CONSECUTIVE_WORD", "in"),
+        ("This parameter is is fixed at 0.5.", "DOUBLED_CONSECUTIVE_WORD", "is"),
+        ("We trained the model to to converge.", "DOUBLED_CONSECUTIVE_WORD", "to"),
+        ("We observed a a shift in phase.", "DOUBLED_CONSECUTIVE_WORD", "a"),
+        ("We designed a experiment to test drift.", "INDEFINITE_ARTICLE_MISMATCH", "an experiment"),
+        ("This provides a approach for calibration.", "INDEFINITE_ARTICLE_MISMATCH", "an approach"),
+        ("We propose a algorithm for clustering.", "INDEFINITE_ARTICLE_MISMATCH", "an algorithm"),
+        ("We derived a equation for flux.", "INDEFINITE_ARTICLE_MISMATCH", "an equation"),
+        ("We performed a analysis of residuals.", "INDEFINITE_ARTICLE_MISMATCH", "an analysis"),
+        ("The model reached a accuracy of 92%.", "INDEFINITE_ARTICLE_MISMATCH", "an accuracy"),
+        ("We introduced an method for alignment.", "INDEFINITE_ARTICLE_MISMATCH", "a method"),
+        ("We trained an model on synthetic data.", "INDEFINITE_ARTICLE_MISMATCH", "a model"),
+        ("We conducted an study across five sites.", "INDEFINITE_ARTICLE_MISMATCH", "a study"),
+        ("We reviewed an paper on catalysis.", "INDEFINITE_ARTICLE_MISMATCH", "a paper"),
+        ("This yields an result consistent with theory.", "INDEFINITE_ARTICLE_MISMATCH", "a result"),
+        ("Metrics are listed in an table below.", "INDEFINITE_ARTICLE_MISMATCH", "a table"),
+        ("Trends are plotted in an figure below.", "INDEFINITE_ARTICLE_MISMATCH", "a figure"),
+    ]
+    for sentence, exp_rule, exp_fix in positive_cases:
+        hits = detect_grammar_defects(sentence)
+        assert hits, f"Missed grammar error in: {sentence!r}"
+        assert any(h["rule"] == exp_rule and h["suggested_fix"] == exp_fix for h in hits), (
+            f"Unexpected grammar match for {sentence!r}: expected ({exp_rule}, {exp_fix!r}), got {hits}"
+        )
+
+    negative_cases = [
+        "We trained a user model with a uniform grid and a unique objective.",
+        "The reaction completed within an hour with an MSE of 0.01 and an SVM baseline.",
+        "We achieved an F1 score of 0.91 on an RGB dataset.",
+        "Measurements were recorded in in situ XRD and in in vivo assays.",
+        "Gallium was doped in In-doped oxide films.",
+        "Model A accuracy and Group A analysis matched the An method.",
+        "The analysis of these results shows strong repeatability.",
+        "The impact of these factors is significant.",
+        "The United States was included in the analysis.",
+        "The United States of America was included in the analysis.",
+        "The United Nations has adopted the framework.",
+        "The Netherlands is included in the cohort.",
+        "The National Institutes of Health funds this research.",
+        "The Centers for Disease Control recommends annual screening.",
+        "The Nature Methods reports a new imaging protocol.",
+        "The measurements of temperature increases show a steady climb.",
+        "The parameters for which the model converges are listed in Table 2.",
+        "The mechanism that drives these results is thermally activated.",
+        "The method producing results achieves linear scaling.",
+        "We recommend that this method remain unchanged.",
+        "If this study were repeated, the variance would narrow.",
+        "Does this model achieve convergence under noisy labels?",
+        "There is multiple scattering and two-fold symmetry in this crystal.",
+        "The study reports uses of porous frameworks in catalysis.",
+        "We showed that that model had had lower validation loss.",
+        'The phrase "These results shows" is cited as an example alongside `a experiment` and $a + b$.',
+        "The data is split into training and validation subsets.",
+    ]
+    for sentence in negative_cases:
+        hits = detect_grammar_defects(sentence)
+        assert not hits, f"False-positive grammar hit on clean sentence {sentence!r}: {hits}"
+
+    # 12D: End-to-end PP-bridged SVA regression ('The results of the experiment shows a clear trend.')
+    with tempfile.TemporaryDirectory(prefix="polish_t12d_") as tmp:
+        root = Path(tmp)
+        in_dir, work_dir, out_dir = root / "in", root / "work", root / "out"
+        in_dir.mkdir()
+
+        write_json(in_dir / "case.json", {"case_id": "CASE-GRAMMAR-PP-12D", "target_genre": "journal_paper"})
+        (in_dir / "task.md").write_text("Proofread and fix grammatical errors in this excerpt.\n", encoding="utf-8")
+        (in_dir / "draft.md").write_text(
+            "The results of the experiment shows a clear trend. "
+            "The parameters of this model is fixed. "
+            "The United States was included in the analysis.\n",
+            encoding="utf-8",
+        )
+
+        run_cli(["prepare", "--input-dir", str(in_dir), "--work-dir", str(work_dir), "--output-dir", str(out_dir)])
+        units = read_json(work_dir / "manuscript_units.json")
+        s_pp1 = next(s for s in units["sentences"] if "results of the experiment shows" in s["original"])
+        s_pp2 = next(s for s in units["sentences"] if "parameters of this model is" in s["original"])
+        s_us = next(s for s in units["sentences"] if "United States was included" in s["original"])
+
+        empty_patch = work_dir / "empty_patch.json"
+        write_json(empty_patch, {"edits": []})
+        run_cli(["apply-edits", "--work-dir", str(work_dir), "--edits-file", str(empty_patch)])
+        run_cli(["audit", "--work-dir", str(work_dir), "--strict"], expect_code=1)
+
+        aud_fail = read_json(work_dir / "audit_report.json")
+        assert aud_fail["passed"] is False
+        assert aud_fail["pillar_summary"]["改得对"]["status"] == "FAIL"
+        gram_defects = [d for d in aud_fail["defects"] if d["axis"] == "GRAMMAR_CORRECTNESS"]
+        assert {d["sent_id"] for d in gram_defects} == {s_pp1["sent_id"], s_pp2["sent_id"]}, (
+            f"Expected only PP SVA sentences flagged (NOT United States), got {gram_defects}"
+        )
+        assert s_us["sent_id"] not in {d["sent_id"] for d in gram_defects}
+
+        run_cli(["export", "--work-dir", str(work_dir), "--output-dir", str(out_dir)], expect_code=0)
+        res_fail = read_json(out_dir / "result.json")
+        assert res_fail["status"] != "completed" and res_fail["status"] == "partial"
+
+        fix_patch = work_dir / "fix_pp_patch.json"
+        write_json(
+            fix_patch,
+            {
+                "edits": [
+                    {
+                        "sent_id": s_pp1["sent_id"],
+                        "polished": "The results of the experiment show a clear trend.",
+                        "edit_types": ["grammar_agreement"],
+                        "rationale": "Fixed plural head subject-verb agreement across prepositional phrase ('results of the experiment shows' -> 'show').",
+                        "needs_author_confirmation": False,
+                    },
+                    {
+                        "sent_id": s_pp2["sent_id"],
+                        "polished": "The parameters of this model are fixed.",
+                        "edit_types": ["grammar_agreement"],
+                        "rationale": "Fixed plural head subject-verb agreement across prepositional phrase ('parameters of this model is' -> 'are').",
+                        "needs_author_confirmation": False,
+                    },
+                ]
+            },
+        )
+        run_cli(["apply-edits", "--work-dir", str(work_dir), "--edits-file", str(fix_patch)])
+        run_cli(["audit", "--work-dir", str(work_dir), "--strict"], expect_code=0)
+        aud_pass = read_json(work_dir / "audit_report.json")
+        assert aud_pass["passed"] is True
+        assert aud_pass["pillar_summary"]["改得对"]["status"] == "PASS"
+        assert aud_pass["axis_counts"]["GRAMMAR_CORRECTNESS"] == 0
+
+        run_cli(["export", "--work-dir", str(work_dir), "--output-dir", str(out_dir)], expect_code=0)
+        res_pass = read_json(out_dir / "result.json")
+        assert res_pass["status"] == "completed", f"Expected completed after fixing PP SVA, got {res_pass['status']}"
+        assert res_pass["audit_summary"]["passed"] is True
+
+    print(
+        f"  [OK] GRAMMAR_CORRECTNESS axis & '改得对' pillar gate passed 100% "
+        f"(clean no_change + proper-noun PASS, empty-patch SVA & PP-SVA FAIL -> fix -> PASS, {len(positive_cases)} positive + {len(negative_cases)} zero-FP unit cases)!"
+    )
+
+
 def main() -> int:
     test_markdown_e2e_and_8class_fault_injection()
     test_latex_roundtrip()
@@ -1787,8 +2109,9 @@ def main() -> int:
     test_v3_output_contract_flat_schema_and_mirroring()
     test_v3_polymorphic_jats_xml_and_material_json()
     test_v31_adversarial_defenses()
+    test_grammar_correctness_pillar_gate()
     test_harbor_submission_compliance()
-    print("\nALL 11 TEST SUITES PASSED 100%!")
+    print("\nALL 12 TEST SUITES PASSED 100%!")
     return 0
 
 

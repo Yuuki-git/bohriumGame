@@ -7,13 +7,17 @@ import sys
 os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
 sys.dont_write_bytecode = True
 
+import hashlib
 import json
 import re
+import shlex
+import shutil
 import struct
 import subprocess
 import tempfile
 import zlib
 from pathlib import Path
+from typing import List, Optional, Tuple
 
 CHALLENGE_DIR = Path(__file__).resolve().parent.parent
 SUBMISSION_DIR = CHALLENGE_DIR / "submission"
@@ -780,6 +784,506 @@ def test_6_strict_harbor_submission_audit() -> None:
     )
 
 
+def _sha256_file(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _extract_pdf_text_and_pages(pdf_path: Path) -> Tuple[int, str]:
+    try:
+        import pymupdf
+
+        doc = pymupdf.open(str(pdf_path))
+        try:
+            pages = len(doc)
+            txt = "\n".join((doc[i].get_text("text") or "") for i in range(pages))
+            return pages, txt
+        finally:
+            doc.close()
+    except ImportError:
+        import pypdf
+
+        reader = pypdf.PdfReader(str(pdf_path))
+        pages = len(reader.pages)
+        txt = "\n".join((p.extract_text() or "") for p in reader.pages)
+        return pages, txt
+
+
+def _find_working_bash() -> Optional[str]:
+    """Locate a working bash executable with TeX access (skipping unconfigured WindowsApps WSL stubs)."""
+    candidates: List[str] = []
+    which_bash = shutil.which("bash")
+    if which_bash:
+        candidates.append(which_bash)
+    if os.name == "nt":
+        which_git = shutil.which("git")
+        if which_git:
+            git_root = Path(which_git).resolve().parent.parent
+            for rel_b in (Path("bin") / "bash.exe", Path("usr") / "bin" / "bash.exe"):
+                cand = git_root / rel_b
+                if cand.exists():
+                    candidates.append(str(cand))
+    seen = set()
+    for cand in candidates:
+        if cand in seen:
+            continue
+        seen.add(cand)
+        try:
+            proc = subprocess.run(
+                [cand, "-c", "command -v pdflatex >/dev/null 2>&1 && command -v makeindex >/dev/null 2>&1"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=10,
+                check=False,
+            )
+            if proc.returncode == 0:
+                return cand
+        except Exception:
+            continue
+    return None
+
+
+def _run_repro_script_or_steps(build_sh: Path, run_dir: Path, tex_subdir: Optional[str]) -> str:
+    """Execute build.sh with working bash if available; otherwise execute extracted step-by-step TeX commands."""
+    bash_bin = _find_working_bash()
+    if bash_bin:
+        proc = subprocess.run(
+            [bash_bin, build_sh.name],
+            cwd=str(run_dir),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            timeout=120,
+            check=False,
+        )
+        out = proc.stdout.decode("utf-8", errors="replace")
+        assert proc.returncode == 0, f"Executing {build_sh.name} in {run_dir} failed (rc={proc.returncode}):\n{out}"
+        return f"bash ({Path(bash_bin).name})"
+
+    # Fallback when no bash is available: execute the exact TeX/bib/makeindex commands listed in build.sh
+    exec_cwd = (run_dir / tex_subdir) if (tex_subdir and (run_dir / tex_subdir).is_dir()) else run_dir
+    for raw_line in build_sh.read_text(encoding="utf-8").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith(("pdflatex ", "xelatex ", "lualatex ", "makeindex ", "biber ", "bibtex ")):
+            cmd_part = line.split("||", 1)[0].strip()
+            argv = shlex.split(cmd_part)
+            proc = subprocess.run(
+                argv,
+                cwd=str(exec_cwd),
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                timeout=120,
+                check=False,
+            )
+            out = proc.stdout.decode("utf-8", errors="replace")
+            if argv[0] == "bibtex":
+                assert proc.returncode in (0, 1), f"bibtex failed (rc={proc.returncode}):\n{out}"
+            else:
+                assert proc.returncode == 0, f"Step {argv} failed (rc={proc.returncode}):\n{out}"
+    return "step-by-step"
+
+
+def test_7_repeated_compile_export_refreshes_mirrored_outputs() -> None:
+    print("\n=== Test 7: Repeated Compile + Export Refreshes Mirrored Outputs (camera_ready.pdf, refs.bib, main.tex) ===")
+    with tempfile.TemporaryDirectory(prefix="harbor_latex_t7_") as tmp:
+        root = Path(tmp)
+        in_dir, work_dir, out_dir = root / "input", root / "work", root / "output"
+
+        write_utf8(
+            in_dir / "case.json",
+            json.dumps(
+                {
+                    "case_id": "t7_repeated_export_mirror",
+                    "task_mode": "fix_broken_latex",
+                    "main_tex": "main.tex",
+                    "output_contract": {
+                        "pdf_deliverable": "camera_ready.pdf",
+                        "bib_deliverable": "refs.bib",
+                        "audit_clean": False,
+                    },
+                },
+                indent=2,
+            ),
+        )
+        write_utf8(
+            in_dir / "task.md",
+            "# Task\nCompile manuscript and deliver `/app/output/camera_ready.pdf` and `/app/output/refs.bib`.\n",
+        )
+        write_utf8(
+            in_dir / "main.tex",
+            "\\documentclass[11pt,a4paper]{article}\n"
+            "\\usepackage[T1]{fontenc}\n"
+            "\\usepackage{amsmath,amssymb}\n"
+            "\\title{Iterative Revision Synchronization Study}\n"
+            "\\author{Alice Lin}\n"
+            "\\date{2026}\n"
+            "\\begin{document}\n"
+            "\\maketitle\n"
+            "\\section{Overview}\n"
+            "Current manuscript revision marker: VERSION\\_ALPHA\\_101 \\cite{rev2026}.\n"
+            "\\bibliographystyle{plain}\n"
+            "\\bibliography{refs}\n"
+            "\\end{document}\n",
+        )
+        write_utf8(
+            in_dir / "refs.bib",
+            "@article{rev2026,\n"
+            "  author  = {Alice Lin},\n"
+            "  title   = {Initial Bibliography Title ALPHA},\n"
+            "  journal = {Journal of Reproducible Builds},\n"
+            "  year    = {2026},\n"
+            "  note    = {\\detokenize{INITIAL_BIB_NOTE_101}}\n"
+            "}\n",
+        )
+
+        # Pass 1: prepare -> compile -> export (v1)
+        run_cli("prepare", "--input-dir", str(in_dir), "--work-dir", str(work_dir), "--output-dir", str(out_dir))
+        run_cli("compile", "--work-dir", str(work_dir), "--input-dir", str(in_dir), expect_rc=0)
+        run_cli("export", "--work-dir", str(work_dir), "--output-dir", str(out_dir), "--input-dir", str(in_dir), "--strict", expect_rc=0)
+
+        main_pdf = out_dir / "main.pdf"
+        cam_pdf = out_dir / "camera_ready.pdf"
+        assert main_pdf.exists() and cam_pdf.exists(), "Both main.pdf and camera_ready.pdf must exist on v1!"
+        _, txt_main_v1 = _extract_pdf_text_and_pages(main_pdf)
+        _, txt_cam_v1 = _extract_pdf_text_and_pages(cam_pdf)
+        assert "VERSION_ALPHA_101" in txt_main_v1 and "VERSION_ALPHA_101" in txt_cam_v1
+        assert _sha256_file(main_pdf) == _sha256_file(cam_pdf)
+
+        # Modify project files to v2
+        tex_v2 = (work_dir / "project" / "main.tex").read_text(encoding="utf-8").replace(
+            "VERSION\\_ALPHA\\_101", "VERSION\\_BETA\\_202"
+        )
+        write_utf8(work_dir / "project" / "main.tex", tex_v2)
+        bib_v2 = (work_dir / "project" / "refs.bib").read_text(encoding="utf-8").replace(
+            "INITIAL_BIB_NOTE_101", "UPDATED_BIB_NOTE_202"
+        )
+        write_utf8(work_dir / "project" / "refs.bib", bib_v2)
+
+        # Pass 2: re-compile -> re-export to the SAME output_dir
+        run_cli("compile", "--work-dir", str(work_dir), "--input-dir", str(in_dir), expect_rc=0)
+        run_cli("export", "--work-dir", str(work_dir), "--output-dir", str(out_dir), "--input-dir", str(in_dir), "--strict", expect_rc=0)
+
+        _, txt_main_v2 = _extract_pdf_text_and_pages(main_pdf)
+        _, txt_cam_v2 = _extract_pdf_text_and_pages(cam_pdf)
+        assert "VERSION_BETA_202" in txt_main_v2 and "VERSION_ALPHA_101" not in txt_main_v2
+        assert "VERSION_BETA_202" in txt_cam_v2 and "VERSION_ALPHA_101" not in txt_cam_v2, (
+            "camera_ready.pdf was NOT refreshed on repeated export!"
+        )
+        assert _sha256_file(main_pdf) == _sha256_file(cam_pdf), "main.pdf and camera_ready.pdf SHA-256 diverged on v2!"
+
+        out_bib_txt = (out_dir / "refs.bib").read_text(encoding="utf-8")
+        assert "UPDATED_BIB_NOTE_202" in out_bib_txt, "Mirrored refs.bib stayed stale on repeated export!"
+
+        res_v2 = json.loads((out_dir / "result.json").read_text(encoding="utf-8"))
+        assert "camera_ready.pdf" in res_v2["deliverables"]["mirrored_outputs"], (
+            f"mirrored_outputs lost camera_ready.pdf on v2: {res_v2['deliverables']['mirrored_outputs']}"
+        )
+        assert res_v2["pdf_deliverable"] == "camera_ready.pdf", (
+            f"Contract pdf_deliverable should stay 'camera_ready.pdf', got {res_v2.get('pdf_deliverable')}"
+        )
+        print("  [PASS] Test 7 passed completely (v2 refreshed camera_ready.pdf, main.pdf, refs.bib & result.json contract).")
+
+
+def test_8_indexed_project_clean_directory_reproducibility() -> None:
+    print("\n=== Test 8: Indexed Project (makeindex) + Clean-Directory Reproducibility (Structured & Flat) ===")
+    with tempfile.TemporaryDirectory(prefix="harbor_latex_t8_") as tmp:
+        root = Path(tmp)
+        in_dir, work_dir, out_dir = root / "input", root / "work", root / "output"
+
+        write_utf8(in_dir / "case.json", json.dumps({"case_id": "t8_makeindex_repro"}, indent=2))
+        write_utf8(
+            in_dir / "task.md",
+            "# Task\nCompile a document with makeidx index entries and verify clean-directory reproducibility.\n",
+        )
+        write_utf8(
+            in_dir / "main.tex",
+            "\\documentclass[11pt,a4paper]{article}\n"
+            "\\usepackage[T1]{fontenc}\n"
+            "\\usepackage{amsmath,amssymb,makeidx}\n"
+            "\\makeindex\n"
+            "\\title{Indexed Spectral Methods Note}\n"
+            "\\author{Lin Chen}\n"
+            "\\date{2026}\n"
+            "\\begin{document}\n"
+            "\\maketitle\n"
+            "\\section{Spectral Operators}\n"
+            "We study Spectral Regularization\\index{Spectral Regularization} and "
+            "Adaptive Filtering\\index{Adaptive Filtering} following \\cite{warn2026}.\n"
+            "\\bibliographystyle{plain}\n"
+            "\\bibliography{refs}\n"
+            "\\printindex\n"
+            "\\end{document}\n",
+        )
+        # Include both author and editor on @book to trigger a harmless BibTeX warning (exit code 1)
+        # and verify build.sh handles BibTeX warning exit-1 gracefully under set -euo pipefail!
+        write_utf8(
+            in_dir / "refs.bib",
+            "@book{warn2026,\n"
+            "  author    = {Lin Chen},\n"
+            "  editor    = {Hao Wang},\n"
+            "  title     = {Spectral Regularization Handbook},\n"
+            "  publisher = {Academic Press},\n"
+            "  year      = {2026}\n"
+            "}\n",
+        )
+
+        run_cli("prepare", "--input-dir", str(in_dir), "--work-dir", str(work_dir), "--output-dir", str(out_dir))
+        run_cli("compile", "--work-dir", str(work_dir), "--input-dir", str(in_dir), expect_rc=0)
+        run_cli("audit", "--work-dir", str(work_dir), "--input-dir", str(in_dir), "--strict", expect_rc=0)
+        run_cli("export", "--work-dir", str(work_dir), "--output-dir", str(out_dir), "--input-dir", str(in_dir), "--strict", expect_rc=0)
+
+        pages_orig, txt_orig = _extract_pdf_text_and_pages(out_dir / "main.pdf")
+        assert pages_orig == 2, f"Expected 2 pages (body + Index), got {pages_orig}"
+        assert "Index" in txt_orig and "Spectral Regularization" in txt_orig and "Adaptive Filtering" in txt_orig
+
+        bm = json.loads((out_dir / "build_manifest.json").read_text(encoding="utf-8"))
+        assert bm.get("index_tool") == "makeindex", f"Expected index_tool='makeindex', got {bm.get('index_tool')}"
+        assert bm.get("ran_makeindex") is True, f"Expected ran_makeindex=True, got {bm.get('ran_makeindex')}"
+
+        res = json.loads((out_dir / "result.json").read_text(encoding="utf-8"))
+        assert res["reproducibility"]["index_tool"] == "makeindex"
+        assert res["reproducibility"]["ran_makeindex"] is True
+
+        for repro_file in ("build.sh", "Makefile", "BUILD_REPRODUCIBILITY.md"):
+            content = (out_dir / repro_file).read_text(encoding="utf-8")
+            assert "makeindex" in content, f"Exported {repro_file} must mention 'makeindex'!"
+
+        # Verify Axis 8 detects missing makeindex recipe if work_dir/build.sh omits makeindex
+        orig_work_sh = (work_dir / "build.sh").read_text(encoding="utf-8")
+        write_utf8(
+            work_dir / "build.sh",
+            "\n".join(ln for ln in orig_work_sh.splitlines() if "makeindex" not in ln) + "\n",
+        )
+        run_cli("audit", "--work-dir", str(work_dir), "--input-dir", str(in_dir), "--strict", expect_rc=1)
+        ax8_rep = next(
+            a
+            for a in json.loads((work_dir / "audit_report.json").read_text(encoding="utf-8"))["axes"]
+            if a["axis"] == "REPRODUCIBILITY_RECIPE_COMPLETENESS"
+        )
+        assert not ax8_rep["passed"] and any("makeindex" in v for v in ax8_rep["violations"]), (
+            f"Axis 8 must fail when build.sh omits makeindex: {ax8_rep}"
+        )
+        write_utf8(work_dir / "build.sh", orig_work_sh)
+
+        # Clean Dir A (structured layout: latex_src/ + build.sh)
+        clean_a = root / "clean_a"
+        shutil.copytree(out_dir / "latex_src", clean_a / "latex_src")
+        shutil.copy2(out_dir / "build.sh", clean_a / "build.sh")
+        mode_a = _run_repro_script_or_steps(clean_a / "build.sh", clean_a, tex_subdir="latex_src")
+
+        pdf_a = clean_a / "latex_src" / "main.pdf"
+        assert pdf_a.exists(), "Clean Dir A rebuild did not produce latex_src/main.pdf!"
+        pages_a, txt_a = _extract_pdf_text_and_pages(pdf_a)
+        assert pages_a == 2, f"Clean Dir A rebuilt PDF expected 2 pages, got {pages_a}"
+        assert "Index" in txt_a and "Spectral Regularization" in txt_a and "Adaptive Filtering" in txt_a
+
+        # Clean Dir B (flat layout: files inside latex_src/* + build.sh directly in clean_b/)
+        clean_b = root / "clean_b"
+        clean_b.mkdir(parents=True, exist_ok=True)
+        for item in (out_dir / "latex_src").iterdir():
+            dst = clean_b / item.name
+            if item.is_dir():
+                shutil.copytree(item, dst)
+            else:
+                shutil.copy2(item, dst)
+        shutil.copy2(out_dir / "build.sh", clean_b / "build.sh")
+        mode_b = _run_repro_script_or_steps(clean_b / "build.sh", clean_b, tex_subdir=None)
+
+        pdf_b = clean_b / "main.pdf"
+        assert pdf_b.exists(), "Clean Dir B rebuild did not produce main.pdf!"
+        pages_b, txt_b = _extract_pdf_text_and_pages(pdf_b)
+        assert pages_b == 2, f"Clean Dir B rebuilt PDF expected 2 pages, got {pages_b}"
+        assert "Index" in txt_b and "Spectral Regularization" in txt_b and "Adaptive Filtering" in txt_b
+
+        print(
+            f"  [PASS] Test 8 passed completely (makeindex + Axis 8 guard + BibTeX warn exit-1 + "
+            f"Clean Dir A [{mode_a}] & Clean Dir B [{mode_b}] rebuilds)."
+        )
+
+
+def test_9_requested_subfile_mirroring_preserves_true_subfile() -> None:
+    print("\n=== Test 9: Requested Subfile Mirroring Preserves True Subfile (chapters/methods.tex) + Alias Fallback ===")
+    with tempfile.TemporaryDirectory(prefix="harbor_latex_t9_") as tmp:
+        root = Path(tmp)
+        in_dir, work_dir, out_dir = root / "input", root / "work", root / "output"
+
+        write_utf8(
+            in_dir / "case.json",
+            json.dumps(
+                {
+                    "case_id": "t9_subfile_mirror_integrity",
+                    "task_mode": "fix_broken_latex",
+                    "main_tex": "main.tex",
+                    "output_contract": {
+                        "pdf_deliverable": "camera_ready.pdf",
+                        "methods_source": "chapters/methods.tex",
+                        "main_alias": "paper_final.tex",
+                        "style_file": "styles/custom.sty",
+                    },
+                },
+                indent=2,
+            ),
+        )
+        write_utf8(
+            in_dir / "task.md",
+            "# Task\nDeliver `/app/output/camera_ready.pdf`, `/app/output/chapters/methods.tex`, `/app/output/paper_final.tex`, and `/app/output/styles/custom.sty`.\n",
+        )
+        write_utf8(
+            in_dir / "styles" / "custom.sty",
+            "\\NeedsTeXFormat{LaTeX2e}\n"
+            "\\ProvidesPackage{custom}[2026/01/01 Custom Helper]\n"
+            "% CUSTOM_STYLE_MARKER_V1\n"
+            "\\newcommand{\\mytag}{CustomStyleTag}\n",
+        )
+        write_utf8(
+            in_dir / "main.tex",
+            "\\documentclass[11pt,a4paper]{article}\n"
+            "\\usepackage[T1]{fontenc}\n"
+            "\\usepackage{amsmath,amssymb}\n"
+            "\\usepackage{custom}\n"
+            "\\title{Modular Multi-File Export Fidelity}\n"
+            "\\author{Lin Chen}\n"
+            "\\date{2026}\n"
+            "\\begin{document}\n"
+            "\\maketitle\n"
+            "% MAIN_FILE_UNIQUE_SENTINEL_V1\n"
+            "\\input{chapters/methods}\n"
+            "\\end{document}\n",
+        )
+        write_utf8(
+            in_dir / "chapters" / "methods.tex",
+            "\\section{Methods}\n"
+            "Subfile methods payload: METHODS\\_SUBFILE\\_ALPHA\\_101.\n",
+        )
+
+        # First export (v1)
+        run_cli("prepare", "--input-dir", str(in_dir), "--work-dir", str(work_dir), "--output-dir", str(out_dir))
+        run_cli("compile", "--work-dir", str(work_dir), "--input-dir", str(in_dir), expect_rc=0)
+        run_cli("export", "--work-dir", str(work_dir), "--output-dir", str(out_dir), "--input-dir", str(in_dir), "--strict", expect_rc=0)
+
+        out_methods = out_dir / "chapters" / "methods.tex"
+        out_alias = out_dir / "paper_final.tex"
+        out_sty = out_dir / "styles" / "custom.sty"
+        out_cam = out_dir / "camera_ready.pdf"
+        assert out_methods.exists(), "Requested chapters/methods.tex must exist in output_dir!"
+        methods_v1 = out_methods.read_text(encoding="utf-8")
+        assert "METHODS\\_SUBFILE\\_ALPHA\\_101" in methods_v1, "output/chapters/methods.tex missing true subfile content!"
+        assert "\\documentclass" not in methods_v1 and "MAIN_FILE_UNIQUE_SENTINEL" not in methods_v1, (
+            "Bug regression: output/chapters/methods.tex was overwritten with main.tex!"
+        )
+        assert out_alias.exists() and "MAIN_FILE_UNIQUE_SENTINEL_V1" in out_alias.read_text(encoding="utf-8"), (
+            "Non-existent .tex alias paper_final.tex should still fall back to main.tex!"
+        )
+        assert out_sty.exists() and "CUSTOM_STYLE_MARKER_V1" in out_sty.read_text(encoding="utf-8")
+        _, cam_txt_v1 = _extract_pdf_text_and_pages(out_cam)
+        assert "METHODS_SUBFILE_ALPHA_101" in cam_txt_v1
+
+        # Edit both chapters/methods.tex and main.tex to v2 and re-export to SAME output_dir
+        write_utf8(
+            work_dir / "project" / "chapters" / "methods.tex",
+            "\\section{Methods}\n"
+            "Subfile methods payload: METHODS\\_SUBFILE\\_BETA\\_202.\n",
+        )
+        write_utf8(
+            work_dir / "project" / "main.tex",
+            (work_dir / "project" / "main.tex").read_text(encoding="utf-8").replace(
+                "MAIN_FILE_UNIQUE_SENTINEL_V1", "MAIN_FILE_UNIQUE_SENTINEL_V2"
+            ),
+        )
+        run_cli("compile", "--work-dir", str(work_dir), "--input-dir", str(in_dir), expect_rc=0)
+        run_cli("export", "--work-dir", str(work_dir), "--output-dir", str(out_dir), "--input-dir", str(in_dir), "--strict", expect_rc=0)
+
+        methods_v2 = out_methods.read_text(encoding="utf-8")
+        assert "METHODS\\_SUBFILE\\_BETA\\_202" in methods_v2 and "METHODS\\_SUBFILE\\_ALPHA\\_101" not in methods_v2, (
+            "Repeated export failed to refresh output/chapters/methods.tex!"
+        )
+        assert "\\documentclass" not in methods_v2 and "MAIN_FILE_UNIQUE_SENTINEL" not in methods_v2, (
+            "Bug regression on v2: output/chapters/methods.tex was overwritten with main.tex!"
+        )
+        assert "MAIN_FILE_UNIQUE_SENTINEL_V2" in out_alias.read_text(encoding="utf-8"), (
+            "Repeated export failed to refresh paper_final.tex alias!"
+        )
+        _, cam_txt_v2 = _extract_pdf_text_and_pages(out_cam)
+        assert "METHODS_SUBFILE_BETA_202" in cam_txt_v2 and "METHODS_SUBFILE_ALPHA_101" not in cam_txt_v2
+        assert _sha256_file(out_cam) == _sha256_file(out_dir / "main.pdf")
+        print("  [PASS] Test 9 passed completely (chapters/methods.tex preserved & refreshed on v1/v2; aliases & camera_ready.pdf refreshed).")
+
+
+def test_10_unreferenced_index_demo_does_not_trigger_makeindex() -> None:
+    print("\n=== Test 10: Unreferenced examples/index-demo.tex Does Not Falsely Trigger makeindex ===")
+    with tempfile.TemporaryDirectory(prefix="harbor_latex_t10_") as tmp:
+        root = Path(tmp)
+        in_dir, work_dir, out_dir = root / "input", root / "work", root / "output"
+
+        write_utf8(in_dir / "case.json", json.dumps({"case_id": "t10_unreferenced_index_demo"}, indent=2))
+        write_utf8(
+            in_dir / "task.md",
+            "# Task\nCompile `main.tex` cleanly without being affected by unused demo files in `examples/`.\n",
+        )
+        # Main manuscript has NO \makeindex / \printindex
+        write_utf8(
+            in_dir / "main.tex",
+            "\\documentclass[11pt,a4paper]{article}\n"
+            "\\usepackage[T1]{fontenc}\n"
+            "\\usepackage{amsmath,amssymb}\n"
+            "\\title{Non-Indexed Primary Manuscript}\n"
+            "\\author{Lin Chen}\n"
+            "\\date{2026}\n"
+            "\\begin{document}\n"
+            "\\maketitle\n"
+            "\\section{Introduction}\n"
+            "This primary manuscript does not generate an index.\n"
+            "\\end{document}\n",
+        )
+        # Unreferenced demo file inside examples/ contains \makeindex and \printindex
+        write_utf8(
+            in_dir / "examples" / "index-demo.tex",
+            "\\documentclass{article}\n"
+            "\\usepackage{makeidx}\n"
+            "\\makeindex\n"
+            "\\begin{document}\n"
+            "Demo only\\index{Unused Demo Entry}.\n"
+            "\\printindex\n"
+            "\\end{document}\n",
+        )
+
+        # 1. Normal compile -> strict audit -> strict export
+        run_cli("prepare", "--input-dir", str(in_dir), "--work-dir", str(work_dir), "--output-dir", str(out_dir))
+        run_cli("compile", "--work-dir", str(work_dir), "--input-dir", str(in_dir), expect_rc=0)
+        run_cli("audit", "--work-dir", str(work_dir), "--input-dir", str(in_dir), "--strict", expect_rc=0)
+        run_cli("export", "--work-dir", str(work_dir), "--output-dir", str(out_dir), "--input-dir", str(in_dir), "--strict", expect_rc=0)
+
+        bm = json.loads((out_dir / "build_manifest.json").read_text(encoding="utf-8"))
+        assert bm.get("index_tool") == "none" and bm.get("ran_makeindex") is False
+        for repro_file in ("build.sh", "Makefile", "BUILD_REPRODUCIBILITY.md"):
+            content = (out_dir / repro_file).read_text(encoding="utf-8")
+            assert "makeindex" not in content, (
+                f"Unreferenced examples/index-demo.tex falsely injected makeindex into {repro_file}!"
+            )
+
+        # Clean-directory rebuild MUST succeed with rc == 0 (previously failed with 'main.idx not found'!)
+        clean_dir = root / "clean_no_idx"
+        shutil.copytree(out_dir / "latex_src", clean_dir / "latex_src")
+        shutil.copy2(out_dir / "build.sh", clean_dir / "build.sh")
+        mode_run = _run_repro_script_or_steps(clean_dir / "build.sh", clean_dir, tex_subdir="latex_src")
+
+        rebuilt_pdf = clean_dir / "latex_src" / "main.pdf"
+        assert rebuilt_pdf.exists(), "Clean-dir rebuild did not produce latex_src/main.pdf!"
+        pages_c, txt_c = _extract_pdf_text_and_pages(rebuilt_pdf)
+        assert pages_c == 1 and "Non-Indexed Primary Manuscript" in txt_c
+
+        # 2. Verify static fallback (--simulate-no-compiler) ALSO ignores unreferenced examples/index-demo.tex
+        work_nc, out_nc = root / "work_nc", root / "out_nc"
+        run_cli("prepare", "--input-dir", str(in_dir), "--work-dir", str(work_nc), "--output-dir", str(out_nc), "--simulate-no-compiler")
+        run_cli("compile", "--work-dir", str(work_nc), "--input-dir", str(in_dir), "--simulate-no-compiler", expect_rc=2)
+        run_cli("export", "--work-dir", str(work_nc), "--output-dir", str(out_nc), "--input-dir", str(in_dir), "--simulate-no-compiler")
+        assert "makeindex" not in (out_nc / "build.sh").read_text(encoding="utf-8"), (
+            "Static fallback falsely triggered makeindex from unreferenced examples/index-demo.tex!"
+        )
+        assert "makeindex" not in (out_nc / "Makefile").read_text(encoding="utf-8")
+        print(f"  [PASS] Test 10 passed completely (unreferenced index-demo.tex ignored in compiled & no-compiler paths; clean rebuild [{mode_run}] rc=0).")
+
+
 def main() -> int:
     test_1_broken_multifile_autofix_graphicspath_visual_qa_and_guards()
     test_2_chinese_xelatex_and_unavailable_cjk_font_fallback()
@@ -787,7 +1291,11 @@ def main() -> int:
     test_4_template_migration_json_md_nested_cls_and_contract_values()
     test_5_missing_cls_and_simulated_no_compiler_fallback()
     test_6_strict_harbor_submission_audit()
-    print("\nALL 6 END-TO-END V2 TEST SUITES PASSED 100%!")
+    test_7_repeated_compile_export_refreshes_mirrored_outputs()
+    test_8_indexed_project_clean_directory_reproducibility()
+    test_9_requested_subfile_mirroring_preserves_true_subfile()
+    test_10_unreferenced_index_demo_does_not_trigger_makeindex()
+    print("\nALL 10 END-TO-END V2 TEST SUITES PASSED 100%!")
     return 0
 
 

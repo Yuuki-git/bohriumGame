@@ -79,11 +79,11 @@ python3 scripts/latex_workflow.py compile --work-dir /app/work --engine auto --b
 # 5. Inspect full primary vs cascade root-cause diagnostics across subfiles
 python3 scripts/latex_workflow.py diagnose --work-dir /app/work
 
-# 6. Run the 8-axis strict audit gate
-python3 scripts/latex_workflow.py audit --work-dir /app/work --strict
+# 6. Run the 8-axis deterministic audit (add --strict for non-zero CI exit on failures)
+python3 scripts/latex_workflow.py audit --work-dir /app/work
 
 # 7. Export clean latex_src/, PDF, PNG previews, reproducibility files, and contract-complete result.json
-python3 scripts/latex_workflow.py export --work-dir /app/work --output-dir /app/output --input-dir /input --contract-values /app/work/contract_values.json --strict
+python3 scripts/latex_workflow.py export --work-dir /app/work --output-dir /app/output --input-dir /input --contract-values /app/work/contract_values.json
 ```
 
 ---

@@ -1124,6 +1124,632 @@ ER  -
             # Verify style_assumption uncertainty was preserved cleanly
             self.assertTrue(any(u["type"] == "style_assumption" for u in res["uncertainty"]))
 
+    def test_07_inline_case_json_equivalence_and_provenance(self) -> None:
+        own_prose = (
+            "# SparseGate-Edge: Low-Latency Fog-Resilient 3D Detection\n\n"
+            "## 1. Problem Context\n"
+            "Embedded LiDAR-radar detectors must suppress fog backscatter without exceeding strict edge latency budgets.\n\n"
+            "## 2. Proposed Method\n"
+            "- **Attenuation Sparse Gate (ASG, Section 2.1, Eq. (1))**: Filters fog-corrupted LiDAR voxels prior to pillar fusion.\n\n"
+            "## 3. Experiments\n"
+            "Evaluated on SeeingThroughFog-3D (Table 1), SparseGate-Edge achieves 93.4% mAP at 12 ms end-to-end latency on Jetson Orin.\n"
+        )
+        bib_entry = (
+            "@inproceedings{miller2020point,\n"
+            "  author = {Miller, Lucas and Chen, Wei},\n"
+            "  title = {Early Point-Level LiDAR-Radar Concatenation for Urban 3D Detection},\n"
+            "  booktitle = {Proc. IEEE ICRA},\n"
+            "  year = {2020},\n"
+            "  pages = {1201--1208},\n"
+            "  abstract = {Projects radar returns onto raw LiDAR points via k-NN association, achieving 86.4% mAP in clear weather, however directly injects Mie fog backscatter clutter under dense fog.}\n"
+            "}\n"
+        )
+        inline_ref_dict = {
+            "citekey": "miller2020point",
+            "authors": "Miller, Lucas and Chen, Wei",
+            "title": "Early Point-Level LiDAR-Radar Concatenation for Urban 3D Detection",
+            "booktitle": "Proc. IEEE ICRA",
+            "year": 2020,
+            "pages": "1201-1208",
+            "abstract": "Projects radar returns onto raw LiDAR points via k-NN association, achieving 86.4% mAP in clear weather, however directly injects Mie fog backscatter clutter under dense fog.",
+        }
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+
+            # Case A: Inline case.json ONLY (no standalone .md or .bib files)
+            in_a, work_a, out_a = root / "in_a", root / "work_a", root / "out_a"
+            in_a.mkdir(parents=True)
+            (in_a / "case.json").write_text(json.dumps({
+                "case_id": "case_inline_eq_007",
+                "language": "en",
+                "citation_style": "ieee",
+                "task": "Write an IEEE Introduction and Related Work for SparseGate-Edge.",
+                "own_materials": own_prose,
+                "references": [inline_ref_dict],
+            }, ensure_ascii=False, indent=2), encoding="utf-8")
+
+            # Case B: Exact same content in standalone own_notes.md and refs.bib
+            in_b, work_b, out_b = root / "in_b", root / "work_b", root / "out_b"
+            in_b.mkdir(parents=True)
+            (in_b / "case.json").write_text(json.dumps({
+                "case_id": "case_inline_eq_007",
+                "language": "en",
+                "citation_style": "ieee",
+                "task": "Write an IEEE Introduction and Related Work for SparseGate-Edge.",
+            }, ensure_ascii=False, indent=2), encoding="utf-8")
+            (in_b / "own_notes.md").write_text(own_prose, encoding="utf-8")
+            (in_b / "refs.bib").write_text(bib_entry, encoding="utf-8")
+
+            run_cli(["prepare", "--input-dir", str(in_a), "--work-dir", str(work_a), "--output-dir", str(out_a)])
+            run_cli(["prepare", "--input-dir", str(in_b), "--work-dir", str(work_b), "--output-dir", str(out_b)])
+
+            man_a = json.loads((work_a / "manifest.json").read_text(encoding="utf-8"))
+            man_b = json.loads((work_b / "manifest.json").read_text(encoding="utf-8"))
+            self.assertEqual(man_a["configuration"], man_b["configuration"])
+            self.assertEqual(len(man_a["inline_own_materials"]), 1)
+            self.assertEqual(len(man_a["inline_literature_sources"]), 1)
+
+            lit_a = json.loads((work_a / "literature_catalog.json").read_text(encoding="utf-8"))
+            lit_b = json.loads((work_b / "literature_catalog.json").read_text(encoding="utf-8"))
+            self.assertEqual(lit_a["total_works"], 1)
+            self.assertEqual(lit_b["total_works"], 1)
+            wa, wb = lit_a["works"][0], lit_b["works"][0]
+            self.assertEqual(wa["title"], wb["title"])
+            self.assertEqual(wa["first_author_surname"], wb["first_author_surname"])
+            self.assertEqual(wa["year"], wb["year"])
+            self.assertEqual(wa["venue"], wb["venue"])
+            self.assertTrue(
+                any(sf.startswith("case.json#references") for sf in wa["source_files"]),
+                f"Expected case.json#references provenance, got {wa['source_files']}",
+            )
+
+            own_a = json.loads((work_a / "own_work_facts.json").read_text(encoding="utf-8"))
+            own_b = json.loads((work_b / "own_work_facts.json").read_text(encoding="utf-8"))
+            self.assertEqual(own_a["study_title"], own_b["study_title"])
+            self.assertEqual(own_a["missing_evidence_flags"], [])
+            self.assertEqual(own_b["missing_evidence_flags"], [])
+
+            ms_metrics_a = [
+                m for m in own_a["verified_metrics"]
+                if round(float(m["numeric_value"]), 2) == 12.0 and m.get("unit") == "ms"
+            ]
+            ms_metrics_b = [
+                m for m in own_b["verified_metrics"]
+                if round(float(m["numeric_value"]), 2) == 12.0 and m.get("unit") == "ms"
+            ]
+            self.assertTrue(ms_metrics_a, f"Case A missing 12 ms metric: {own_a['verified_metrics']}")
+            self.assertTrue(ms_metrics_b, f"Case B missing 12 ms metric: {own_b['verified_metrics']}")
+            self.assertTrue(
+                all(str(m.get("source_file", "")).startswith("case.json#own_materials") for m in ms_metrics_a),
+                f"Expected case.json#own_materials provenance on 12 ms metric: {ms_metrics_a}",
+            )
+            self.assertTrue(
+                all(str(mc.get("source_file", "")).startswith("case.json#own_materials") for mc in own_a["method_components"]),
+                f"Expected case.json#own_materials provenance on method_components: {own_a['method_components']}",
+            )
+
+            # Verify Case A does NOT emit false missing_own_materials / empty_literature_sources uncertainties
+            early_res_a = json.loads((out_a / "result.json").read_text(encoding="utf-8"))
+            unc_types_a = {u.get("type") for u in early_res_a.get("uncertainty") or []}
+            self.assertNotIn("missing_own_materials", unc_types_a)
+            self.assertNotIn("empty_literature_sources", unc_types_a)
+            self.assertNotIn("missing_literature_sources", unc_types_a)
+            self.assertTrue(any(s["path"].startswith("case.json#own_materials") for s in early_res_a["sources"]))
+            self.assertTrue(any(s["path"].startswith("case.json#references") for s in early_res_a["sources"]))
+
+            # Verify audit + export accept case.json#... provenance cleanly with 0 errors and 0 warnings
+            wid = wa["work_id"]
+            bp = json.loads((work_a / "argument_blueprint.json").read_text(encoding="utf-8"))
+            bp["background_framing"]["domain_context"] = "Embedded autonomous perception must sustain reliable 3D detection in dense fog under tight compute budgets."
+            bp["background_framing"]["concrete_technical_bottleneck"] = "Mie fog backscatter corrupts raw LiDAR points while radar exhibits coarse angular resolution."
+            bp["background_framing"]["why_now_driver"] = "Edge deployment on Jetson Orin requires sub-15 ms adverse-weather multi-sensor filtering."
+            bp["related_work_groups"][0]["route_title"] = "Early Point-Level LiDAR-Radar Fusion"
+            bp["related_work_groups"][0]["grouping_rationale"] = "Associates raw radar returns with LiDAR points before encoding."
+            bp["related_work_groups"][0]["shared_comparison_axis"] = "Clear-weather accuracy vs dense-fog backscatter propagation."
+            bp["related_work_groups"][0]["works"][0]["method_route"] = "Deterministic k-NN point concatenation"
+            bp["related_work_groups"][0]["works"][0]["data_and_eval_regime"] = "Urban clear weather (86.4% mAP) and fog"
+            bp["related_work_groups"][0]["works"][0]["applicable_conditions"] = "Clear visibility without fog backscatter"
+            bp["related_work_groups"][0]["works"][0]["verified_limitation"] = "Directly injects Mie fog backscatter clutter under dense fog."
+            bp["related_work_groups"][0]["cross_work_synthesis"] = f"Although early point concatenation [cite:{wid}] achieves 86.4% clear-weather mAP, it lacks attenuation filtering under fog."
+            bp["research_gaps"] = [{
+                "gap_id": "GAP1",
+                "gap_statement": "Early point-level concatenation injects Mie fog backscatter clutter into fused representations under dense fog.",
+                "derivation_type": "literature_limitation",
+                "derived_from_work_ids": [wid],
+                "limitation_evidence_summary": "Miller and Chen (2020) directly inject Mie fog backscatter clutter under dense fog.",
+                "addressed_by_our_mechanism": "Our Attenuation Sparse Gate (ASG, Section 2.1, Eq. (1)) filters fog-corrupted voxels prior to pillar fusion.",
+                "internal_mechanism_anchors": ["MC1", "Section 2.1", "Eq. (1)"],
+            }]
+            bp["contributions"] = [{
+                "contrib_id": "C1",
+                "claim_type": "empirical",
+                "claim_text": "We introduce the Attenuation Sparse Gate (ASG, Section 2.1, Eq. (1)), achieving 93.4% mAP at 12 ms latency on Jetson Orin in SeeingThroughFog-3D (Table 1).",
+                "addresses_gap_ids": ["GAP1"],
+                "internal_artifact_anchors": ["MC1", "Section 2.1", "Eq. (1)", "Table 1"],
+                "verified_numbers": ["93.4%", "12 ms"],
+                "scope_and_boundary": "Evaluated on SeeingThroughFog-3D using Jetson Orin hardware.",
+            }]
+            bp["section_prose"]["introduction_paragraphs"] = [
+                {"para_id": "P1", "role": "grounded_background", "text": f"Embedded LiDAR-radar 3D detectors must suppress atmospheric fog backscatter while meeting real-time edge latency constraints [cite:{wid}]."},
+                {"para_id": "P2", "role": "prior_routes_tension", "text": f"While early point concatenation [cite:{wid}] reaches 86.4% clear-weather mAP, it directly injects Mie fog backscatter clutter when visibility degrades."},
+                {"para_id": "P3", "role": "contributions_block", "text": "To resolve this bottleneck, we propose SparseGate-Edge:\n- **Attenuation Sparse Gate**: We design ASG (Section 2.1, Eq. (1)) to filter fog-corrupted LiDAR voxels before fusion, reaching 93.4% mAP at 12 ms latency on Jetson Orin (Table 1)."},
+            ]
+            bp["section_prose"]["related_work_intro"] = "We examine early LiDAR-radar fusion along accuracy and dense-fog robustness."
+            bp["section_prose"]["related_work_subsections"] = [{
+                "group_id": "G1",
+                "subheading": "2.1 Early Point-Level LiDAR-Radar Fusion",
+                "paragraphs": [f"Early point-level pipelines fuse raw radar targets directly onto LiDAR geometry [cite:{wid}]; however, although Miller and Chen (2020) [cite:{wid}] achieve 86.4% mAP in clear weather, their k-NN association injects Mie fog backscatter clutter under dense fog."],
+            }]
+            bp["section_prose"]["related_work_closing_synthesis"] = f"Unlike uncalibrated point concatenation [cite:{wid}], our SparseGate-Edge filters fog backscatter prior to fusion within 12 ms."
+            (work_a / "argument_blueprint.json").write_text(json.dumps(bp, indent=2), encoding="utf-8")
+
+            run_cli(["audit", "--work-dir", str(work_a), "--strict", "--fail-on-warn"], expect_code=0)
+            run_cli(["export", "--work-dir", str(work_a), "--output-dir", str(out_a)], expect_code=0)
+            final_res_a = json.loads((out_a / "result.json").read_text(encoding="utf-8"))
+            self.assertEqual(final_res_a["status"], "completed")
+            self.assertEqual(final_res_a["audit_overall_status"], "PASS")
+            self.assertTrue(any(s["path"].startswith("case.json#own_materials") for s in final_res_a["sources"]))
+            self.assertTrue(any(s["path"].startswith("case.json#references") for s in final_res_a["sources"]))
+
+            # Additional inline shapes: dict own_materials + raw BibTeX string & formatted string + file-path guard
+            in_c, work_c, out_c = root / "in_c", root / "work_c", root / "out_c"
+            in_c.mkdir(parents=True)
+            (in_c / "case.json").write_text(json.dumps({
+                "case_id": "case_inline_dict_bib",
+                "own_materials": {
+                    "title": "SparseGate-Edge",
+                    "method_notes": "- **Attenuation Sparse Gate**: Filters fog noise.",
+                    "results": {"latency_ms": 12, "mAP": "93.4%"},
+                },
+                "references": bib_entry,
+            }, ensure_ascii=False, indent=2), encoding="utf-8")
+            run_cli(["prepare", "--input-dir", str(in_c), "--work-dir", str(work_c), "--output-dir", str(out_c)])
+            man_c = json.loads((work_c / "manifest.json").read_text(encoding="utf-8"))
+            # Verify venue "IEEE" inside inline BibTeX did NOT falsely set citation_style_explicit=True
+            self.assertFalse(man_c["configuration"]["citation_style_explicit"])
+            lit_c = json.loads((work_c / "literature_catalog.json").read_text(encoding="utf-8"))
+            own_c = json.loads((work_c / "own_work_facts.json").read_text(encoding="utf-8"))
+            self.assertEqual(lit_c["total_works"], 1)
+            self.assertEqual(lit_c["works"][0]["first_author_surname"], "Miller")
+            self.assertEqual(lit_c["works"][0]["source_files"], ["case.json#references"])
+            self.assertTrue(
+                any(round(float(m["numeric_value"]), 2) == 12.0 and m.get("unit") == "ms" for m in own_c["verified_metrics"]),
+                f"Expected 12 ms extracted from dict latency_ms: {own_c['verified_metrics']}",
+            )
+
+            # Formatted reference string list + file-path guard test
+            in_d, work_d, out_d = root / "in_d", root / "work_d", root / "out_d"
+            in_d.mkdir(parents=True)
+            (in_d / "own_notes.md").write_text(own_prose, encoding="utf-8")
+            (in_d / "refs.bib").write_text(bib_entry, encoding="utf-8")
+            (in_d / "case.json").write_text(json.dumps({
+                "case_id": "case_file_guard",
+                "own_materials": ["own_notes.md"],
+                "references": ["refs.bib"],
+            }, ensure_ascii=False, indent=2), encoding="utf-8")
+            run_cli(["prepare", "--input-dir", str(in_d), "--work-dir", str(work_d), "--output-dir", str(out_d)])
+            man_d = json.loads((work_d / "manifest.json").read_text(encoding="utf-8"))
+            lit_d = json.loads((work_d / "literature_catalog.json").read_text(encoding="utf-8"))
+            self.assertEqual(man_d["inline_own_materials"], [])
+            self.assertEqual(man_d["inline_literature_sources"], [])
+            self.assertEqual(lit_d["total_works"], 1)
+            self.assertEqual(lit_d["works"][0]["source_files"], ["refs.bib"])
+
+            # Unnumbered formatted citation string inside case.json["references"]
+            in_e, work_e, out_e = root / "in_e", root / "work_e", root / "out_e"
+            in_e.mkdir(parents=True)
+            (in_e / "case.json").write_text(json.dumps({
+                "case_id": "case_inline_formatted_str",
+                "own_materials": "SparseGate runs at 12 ms latency on edge hardware.",
+                "references": [
+                    "Miller, L., & Chen, W. (2020). Early Point-Level LiDAR-Radar Concatenation for Urban 3D Detection. Proc. IEEE ICRA."
+                ],
+            }, ensure_ascii=False, indent=2), encoding="utf-8")
+            run_cli(["prepare", "--input-dir", str(in_e), "--work-dir", str(work_e), "--output-dir", str(out_e)])
+            lit_e = json.loads((work_e / "literature_catalog.json").read_text(encoding="utf-8"))
+            own_e = json.loads((work_e / "own_work_facts.json").read_text(encoding="utf-8"))
+            self.assertEqual(lit_e["total_works"], 1)
+            self.assertEqual(lit_e["works"][0]["first_author_surname"], "Miller")
+            self.assertEqual(lit_e["works"][0]["year"], "2020")
+            self.assertEqual(lit_e["works"][0]["title"], "Early Point-Level LiDAR-Radar Concatenation for Urban 3D Detection")
+            self.assertEqual(lit_e["works"][0]["source_files"], ["case.json#references[0]"])
+            self.assertTrue(
+                any(round(float(m["numeric_value"]), 2) == 12.0 and m.get("unit") == "ms" for m in own_e["verified_metrics"])
+            )
+
+    def test_08_csl_json_in_materials_vs_references_strict_isolation(self) -> None:
+        csl_record = {
+            "id": "chen2023spectral",
+            "type": "article-journal",
+            "title": "Spectral Norm Regularization for Sensor-Fault Forecasting",
+            "author": [
+                {"family": "Chen", "given": "Wei"},
+                {"family": "Patel", "given": "Asha"},
+            ],
+            "issued": {"date-parts": [[2023, 5]]},
+            "container-title": "Journal of Machine Learning Research",
+            "volume": "24",
+            "issue": "2",
+            "page": "101-125",
+            "DOI": "10.1234/jmlr.2023.001",
+            "URL": "https://example.org/chen2023spectral",
+            "abstract": "Applies spectral norm penalties across temporal blocks and achieves 91.2% accuracy on clean splits, however degrades sharply under prolonged sensor bursts.",
+        }
+        own_text = (
+            "# BurstGuard-Net\n\n"
+            "## Proposed Method\n"
+            "- **Burst-Aware Gated Estimator (BAGE, Eq. (1))**: Masks corrupted burst windows before temporal aggregation.\n\n"
+            "## Experiments\n"
+            "On the severe-burst benchmark (Table 1), BurstGuard-Net achieves 73.1% accuracy.\n"
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+
+            # Entry point 1: CSL-JSON record placed inside case.json["materials"] alongside own work
+            in_mat, work_mat, out_mat = root / "in_mat", root / "work_mat", root / "out_mat"
+            in_mat.mkdir(parents=True)
+            (in_mat / "case.json").write_text(json.dumps({
+                "case_id": "case_csl_materials_008",
+                "language": "en",
+                "citation_style": "ieee",
+                "materials": [
+                    {"role": "own_work", "content": own_text},
+                    csl_record,
+                ],
+            }, ensure_ascii=False, indent=2), encoding="utf-8")
+
+            # Entry point 2: Exact same CSL-JSON record placed inside case.json["references"]
+            in_ref, work_ref, out_ref = root / "in_ref", root / "work_ref", root / "out_ref"
+            in_ref.mkdir(parents=True)
+            (in_ref / "case.json").write_text(json.dumps({
+                "case_id": "case_csl_materials_008",
+                "language": "en",
+                "citation_style": "ieee",
+                "own_materials": own_text,
+                "references": [csl_record],
+            }, ensure_ascii=False, indent=2), encoding="utf-8")
+
+            run_cli(["prepare", "--input-dir", str(in_mat), "--work-dir", str(work_mat), "--output-dir", str(out_mat)])
+            run_cli(["prepare", "--input-dir", str(in_ref), "--work-dir", str(work_ref), "--output-dir", str(out_ref)])
+
+            lit_mat = json.loads((work_mat / "literature_catalog.json").read_text(encoding="utf-8"))
+            lit_ref = json.loads((work_ref / "literature_catalog.json").read_text(encoding="utf-8"))
+            own_mat = json.loads((work_mat / "own_work_facts.json").read_text(encoding="utf-8"))
+            own_ref = json.loads((work_ref / "own_work_facts.json").read_text(encoding="utf-8"))
+
+            self.assertEqual(lit_mat["total_works"], 1)
+            self.assertEqual(lit_ref["total_works"], 1)
+            wm, wr = lit_mat["works"][0], lit_ref["works"][0]
+            for fld in (
+                "work_id", "citekey", "entry_type", "authors", "first_author_surname",
+                "year", "title", "venue", "volume", "issue", "pages", "doi", "url",
+                "abstract_or_notes", "evidence_level", "missing_fields",
+            ):
+                self.assertEqual(wm[fld], wr[fld], f"Mismatch on CSL-JSON field '{fld}': {wm[fld]} != {wr[fld]}")
+            self.assertEqual(wm["entry_type"], "journal_article")
+            self.assertEqual(wm["first_author_surname"], "Chen")
+            self.assertEqual(wm["year"], "2023")
+            self.assertEqual(wm["venue"], "Journal of Machine Learning Research")
+            self.assertEqual(wm["pages"], "101-125")
+            self.assertEqual(wm["doi"], "10.1234/jmlr.2023.001")
+            self.assertEqual(wm["source_files"], ["case.json#materials[1]"])
+            self.assertEqual(wr["source_files"], ["case.json#references[0]"])
+
+            # Strict metric isolation: 91.2% ONLY in literature work, 73.1% ONLY in own_work_facts
+            own_vals_mat = {round(float(m["numeric_value"]), 1) for m in own_mat["verified_metrics"]}
+            own_vals_ref = {round(float(m["numeric_value"]), 1) for m in own_ref["verified_metrics"]}
+            lit_vals_mat = {round(float(m["numeric_value"]), 1) for m in wm["reported_numbers"]}
+            lit_vals_ref = {round(float(m["numeric_value"]), 1) for m in wr["reported_numbers"]}
+
+            self.assertIn(73.1, own_vals_mat)
+            self.assertNotIn(91.2, own_vals_mat, f"Literature metric 91.2% leaked into own_work_facts: {own_mat['verified_metrics']}")
+            self.assertIn(73.1, own_vals_ref)
+            self.assertNotIn(91.2, own_vals_ref)
+
+            self.assertIn(91.2, lit_vals_mat)
+            self.assertNotIn(73.1, lit_vals_mat)
+            self.assertIn(91.2, lit_vals_ref)
+            self.assertNotIn(73.1, lit_vals_ref)
+
+            # Precedence checks:
+            # (a) Explicit own-work role overrides bibliographic 'type'
+            # (b) Unknown non-empty 'type' does NOT skip bib_keys heuristic
+            in_ov, work_ov, out_ov = root / "in_ov", root / "work_ov", root / "out_ov"
+            in_ov.mkdir(parents=True)
+            custom_bib = dict(csl_record, id="chen2023custom", type="custom-external-study")
+            (in_ov / "case.json").write_text(json.dumps({
+                "case_id": "case_csl_override_008",
+                "materials": [
+                    {
+                        "role": "own_work",
+                        "type": "article-journal",
+                        "title": "BurstGuard-Net",
+                        "content": own_text,
+                    },
+                    custom_bib,
+                ],
+            }, ensure_ascii=False, indent=2), encoding="utf-8")
+            run_cli(["prepare", "--input-dir", str(in_ov), "--work-dir", str(work_ov), "--output-dir", str(out_ov)])
+            lit_ov = json.loads((work_ov / "literature_catalog.json").read_text(encoding="utf-8"))
+            own_ov = json.loads((work_ov / "own_work_facts.json").read_text(encoding="utf-8"))
+            self.assertEqual(lit_ov["total_works"], 1)
+            self.assertEqual(lit_ov["works"][0]["work_id"], "chen2023custom")
+            own_vals_ov = {round(float(m["numeric_value"]), 1) for m in own_ov["verified_metrics"]}
+            self.assertIn(73.1, own_vals_ov)
+            self.assertNotIn(91.2, own_vals_ov)
+
+    def test_09_nonblocking_export_and_v31_output_contract(self) -> None:
+        sys.path.insert(0, str(SUBMISSION_DIR / "scripts"))
+        from common import find_contract_placeholder_leaks  # type: ignore
+
+        own_prose = (
+            "# AeroFilter-Net: Low-Latency Sparse Fusion\n\n"
+            "## 1. Problem Context\n"
+            "Autonomous UAV obstacle avoidance under dusty wind requires sub-15 ms sensor filtering.\n\n"
+            "## 2. Proposed Method\n"
+            "- **Dust-Aware Sparse Gate (DASG, Section 2.1, Eq. (1))**: Removes dust backscatter before fusion.\n\n"
+            "## 3. Experiments\n"
+            "On DustBench-3D (Table 1), AeroFilter-Net achieves 94.2% precision at 11.4 ms latency.\n"
+        )
+        bib_entry = (
+            "@inproceedings{park2023dust,\n"
+            "  author = {Park, Minjun and Lopez, Elena},\n"
+            "  title = {Early Radar-LiDAR Fusion Under Airborne Dust},\n"
+            "  booktitle = {Proc. IEEE IROS},\n"
+            "  year = {2023},\n"
+            "  abstract = {Combines raw radar returns with LiDAR points and achieves 85.0% precision in clear air, however injects severe dust backscatter clutter during gusts.}\n"
+            "}\n"
+        )
+
+        def _make_clean_bp(work_dir: Path, case_id: str, wid: str, intro_pad: str = "") -> Dict[str, Any]:
+            bp = json.loads((work_dir / "argument_blueprint.json").read_text(encoding="utf-8"))
+            bp["case_id"] = case_id
+            bp["background_framing"]["domain_context"] = "Autonomous UAV perception under airborne dust requires reliable obstacle localization under tight compute budgets."
+            bp["background_framing"]["concrete_technical_bottleneck"] = "Airborne dust triggers dense LiDAR backscatter while millimeter-wave radar has coarse azimuth resolution."
+            bp["background_framing"]["why_now_driver"] = "High-speed UAV flights demand sub-15 ms clutter suppression onboard."
+            bp["related_work_groups"][0]["route_title"] = "Early Radar-LiDAR Point Fusion"
+            bp["related_work_groups"][0]["grouping_rationale"] = "Fuses raw radar returns with LiDAR points prior to encoding."
+            bp["related_work_groups"][0]["shared_comparison_axis"] = "Clear-air accuracy vs airborne dust clutter immunity."
+            bp["related_work_groups"][0]["works"][0]["method_route"] = "Raw radar-LiDAR point combination"
+            bp["related_work_groups"][0]["works"][0]["data_and_eval_regime"] = "Clear-air and dusty UAV flights (85.0% precision)"
+            bp["related_work_groups"][0]["works"][0]["applicable_conditions"] = "Low airborne particulate concentration"
+            bp["related_work_groups"][0]["works"][0]["verified_limitation"] = "Injects severe dust backscatter clutter during gusts."
+            bp["related_work_groups"][0]["cross_work_synthesis"] = f"While early point fusion [cite:{wid}] reaches 85.0% clear-air precision, it propagates dust clutter."
+            bp["research_gaps"] = [{
+                "gap_id": "GAP1",
+                "gap_statement": "Early radar-LiDAR fusion injects airborne dust backscatter clutter during gusts.",
+                "derivation_type": "literature_limitation",
+                "derived_from_work_ids": [wid],
+                "limitation_evidence_summary": "Park and Lopez (2023) inject severe dust backscatter clutter during gusts.",
+                "addressed_by_our_mechanism": "Our Dust-Aware Sparse Gate (DASG, Section 2.1, Eq. (1)) filters dust clutter before fusion.",
+                "internal_mechanism_anchors": ["MC1", "Section 2.1", "Eq. (1)"],
+            }]
+            bp["contributions"] = [{
+                "contrib_id": "C1",
+                "claim_type": "empirical",
+                "claim_text": "We design the Dust-Aware Sparse Gate (DASG, Section 2.1, Eq. (1)), achieving 94.2% precision at 11.4 ms latency on DustBench-3D (Table 1).",
+                "addresses_gap_ids": ["GAP1"],
+                "internal_artifact_anchors": ["MC1", "Section 2.1", "Eq. (1)", "Table 1"],
+                "verified_numbers": ["94.2%", "11.4 ms"],
+                "scope_and_boundary": "Validated on DustBench-3D UAV flights.",
+            }]
+            bp["section_prose"]["introduction_paragraphs"] = [
+                {"para_id": "P1", "role": "grounded_background", "text": f"Autonomous UAV obstacle avoidance under airborne dust must suppress backscatter spikes while maintaining real-time flight latency [cite:{wid}]. {intro_pad}".strip()},
+                {"para_id": "P2", "role": "prior_routes_tension", "text": f"Although early point fusion [cite:{wid}] reaches 85.0% precision in clear air, gusts introduce severe dust backscatter clutter into fused point features."},
+                {"para_id": "P3", "role": "contributions_block", "text": "To address this bottleneck, we propose AeroFilter-Net:\n- **Dust-Aware Sparse Gate**: We introduce DASG (Section 2.1, Eq. (1)) to remove dust backscatter prior to fusion, reaching 94.2% precision at 11.4 ms latency on DustBench-3D (Table 1)."},
+            ]
+            bp["section_prose"]["related_work_intro"] = "We compare existing radar-LiDAR UAV perception pipelines along clear-air accuracy and dust-gust robustness."
+            bp["section_prose"]["related_work_subsections"] = [{
+                "group_id": "G1",
+                "subheading": "2.1 Early Radar-LiDAR Point Fusion",
+                "paragraphs": [f"Early multi-sensor fusion pipelines project radar targets onto raw LiDAR geometry [cite:{wid}]; however, whereas Park and Lopez (2023) [cite:{wid}] achieve 85.0% precision in clear air, their formulation injects severe dust backscatter clutter during gusts."],
+            }]
+            bp["section_prose"]["related_work_closing_synthesis"] = f"Unlike uncalibrated point fusion [cite:{wid}], our AeroFilter-Net suppresses airborne dust clutter prior to encoding within 11.4 ms."
+            return bp
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+
+            # -----------------------------------------------------------------
+            # 9A: Default export is non-blocking on audit errors; --strict exits 1
+            # -----------------------------------------------------------------
+            in_a, work_a, out_a = root / "in_9a", root / "work_9a", root / "out_9a"
+            in_a.mkdir(parents=True)
+            (in_a / "case.json").write_text(json.dumps({
+                "case_id": "case_9a_nonblocking",
+                "language": "en",
+                "citation_style": "ieee",
+                "own_materials": own_prose,
+                "references": bib_entry,
+            }), encoding="utf-8")
+            run_cli(["prepare", "--input-dir", str(in_a), "--work-dir", str(work_a), "--output-dir", str(out_a)])
+
+            # Scaffold blueprint has unresolved audit errors -> default export MUST exit 0 and emit deliverables + partial result.json
+            run_cli(["export", "--work-dir", str(work_a), "--output-dir", str(out_a)], expect_code=0)
+            self.assertTrue((out_a / "introduction_and_related_work.md").exists())
+            self.assertTrue((out_a / "related_work_comparison_matrix.md").exists())
+            self.assertTrue((out_a / "related_work_comparison_matrix.csv").exists())
+            self.assertTrue((out_a / "gap_and_contribution_traceability.md").exists())
+            self.assertTrue((out_a / "citation_mapping_ledger.json").exists())
+            self.assertTrue((out_a / "author_confirmation_checklist.md").exists())
+
+            res_9a = json.loads((out_a / "result.json").read_text(encoding="utf-8"))
+            self.assertEqual(res_9a["status"], "partial")
+            self.assertEqual(res_9a["audit_overall_status"], "FAIL")
+            self.assertIsInstance(res_9a["audit_summary"], dict)
+            self.assertTrue(any(u.get("type") == "unresolved_audit_errors" for u in res_9a["uncertainty"]))
+
+            # Strict export MUST exit 1 when audit has errors (and --strict --allow-partial exits 0)
+            run_cli(["export", "--work-dir", str(work_a), "--output-dir", str(out_a), "--strict"], expect_code=1)
+            run_cli(["export", "--work-dir", str(work_a), "--output-dir", str(out_a), "--strict", "--allow-partial"], expect_code=0)
+
+            # -----------------------------------------------------------------
+            # 9B: Flat description-map output_contract covering all 5 placeholder classes
+            #     + real literal tag + --contract-values -> ZERO placeholder leaks
+            # -----------------------------------------------------------------
+            in_b, work_b, out_b = root / "in_9b", root / "work_9b", root / "out_9b"
+            in_b.mkdir(parents=True)
+            flat_contract = {
+                "introduction_draft": "完整的引言文本",
+                "related_work_draft": "分组综述正文",
+                "research_gaps": "work_id + limitation + gap",
+                "contributions": "array",
+                "references": "list of verified references",
+                "verdict": "pass|partial|fail",
+                "output_files": "files",
+                "unreported": "items not reported",
+                "custom_note": "string",
+                "empty_placeholder_text": "string",
+                "custom_tag": "v2-literal",
+            }
+            (in_b / "case.json").write_text(json.dumps({
+                "case_id": "case_9b_flat_contract",
+                "language": "en",
+                "citation_style": "ieee",
+                "own_materials": own_prose,
+                "references": bib_entry,
+                "output_contract": flat_contract,
+            }, ensure_ascii=False, indent=2), encoding="utf-8")
+            run_cli(["prepare", "--input-dir", str(in_b), "--work-dir", str(work_b), "--output-dir", str(out_b)])
+
+            # Even early Turn-1 partial checkpoint must have ZERO placeholder leaks!
+            early_9b = json.loads((out_b / "result.json").read_text(encoding="utf-8"))
+            self.assertEqual(find_contract_placeholder_leaks(early_9b), [], f"Early checkpoint leaked placeholders: {find_contract_placeholder_leaks(early_9b)}")
+
+            lit_b = json.loads((work_b / "literature_catalog.json").read_text(encoding="utf-8"))
+            bp_b = _make_clean_bp(work_b, "case_9b_flat_contract", lit_b["works"][0]["work_id"])
+            (work_b / "argument_blueprint.json").write_text(json.dumps(bp_b, indent=2), encoding="utf-8")
+
+            cv_b_path = work_b / "contract_values_9b.json"
+            cv_b_path.write_text(json.dumps({"custom_note": "Verified against DustBench-3D table."}), encoding="utf-8")
+
+            run_cli(["export", "--work-dir", str(work_b), "--output-dir", str(out_b), "--strict", "--contract-values", str(cv_b_path)], expect_code=0)
+            res_9b = json.loads((out_b / "result.json").read_text(encoding="utf-8"))
+
+            leaks_9b = find_contract_placeholder_leaks(res_9b)
+            self.assertEqual(leaks_9b, [], f"Unexpected placeholder leaks in 9B: {leaks_9b}")
+            self.assertIn("AeroFilter-Net", res_9b["introduction_draft"])
+            self.assertIn("Early Radar-LiDAR Point Fusion", res_9b["related_work_draft"])
+            self.assertIsInstance(res_9b["research_gaps"], list)
+            self.assertEqual(len(res_9b["research_gaps"]), 1)
+            self.assertIsInstance(res_9b["contributions"], list)
+            self.assertEqual(len(res_9b["contributions"]), 1)
+            self.assertIsInstance(res_9b["references"], list)
+            self.assertEqual(len(res_9b["references"]), 1)
+            self.assertEqual(res_9b["verdict"], "pass")
+            self.assertIsInstance(res_9b["output_files"], list)
+            self.assertIn("introduction_and_related_work.md", res_9b["output_files"])
+            self.assertIsInstance(res_9b["unreported"], list)
+            self.assertEqual(res_9b["custom_note"], "Verified against DustBench-3D table.")
+            self.assertEqual(res_9b["empty_placeholder_text"], "")
+            self.assertEqual(res_9b["custom_tag"], "v2-literal")
+            self.assertFalse(any(v is None for v in res_9b.values()), f"Found top-level None in result.json: {res_9b}")
+
+            # -----------------------------------------------------------------
+            # 9C: JSON Schema coercion + list-shaped contract + filename mirroring
+            #     + oversized >150 KB manuscript compaction (result.json <= 58 KB)
+            # -----------------------------------------------------------------
+            in_c, work_c, out_c = root / "in_9c", root / "work_9c", root / "out_9c"
+            in_c.mkdir(parents=True)
+            schema_contract = {
+                "type": "object",
+                "properties": {
+                    "case_id": {"type": "string"},
+                    "status": {"type": "string", "enum": ["completed", "partial", "failed"]},
+                    "passed_flag": {"type": "boolean"},
+                    "retry_count": {"type": "integer"},
+                    "precision_score": {"type": "number"},
+                    "tag_list": {"type": "array", "items": {"type": "string"}},
+                    "uncoercible_num": {"type": "number"},
+                    "full_text": {"type": "string"},
+                },
+                "required": ["case_id", "status", "passed_flag", "retry_count", "precision_score", "tag_list", "full_text"],
+            }
+            (in_c / "case.json").write_text(json.dumps({
+                "case_id": "case_9c_schema_compact",
+                "language": "en",
+                "citation_style": "ieee",
+                "own_materials": own_prose,
+                "references": bib_entry,
+                "requested_outputs": ["/app/output/custom_intro.md"],
+                "output_contract": schema_contract,
+            }, indent=2), encoding="utf-8")
+            (in_c / "task.md").write_text(
+                "Export the compiled draft to /app/output/custom_intro.md and matrix to /app/output/custom_matrix.csv.",
+                encoding="utf-8",
+            )
+            run_cli(["prepare", "--input-dir", str(in_c), "--work-dir", str(work_c), "--output-dir", str(out_c)])
+            lit_c = json.loads((work_c / "literature_catalog.json").read_text(encoding="utf-8"))
+            # Pad introduction prose > 160 KB to exercise compaction guard
+            huge_pad = ("Airborne dust attenuation modeling preserves sparse pillar geometry across gusts. " * 2200)
+            bp_c = _make_clean_bp(work_c, "case_9c_schema_compact", lit_c["works"][0]["work_id"], intro_pad=huge_pad)
+            (work_c / "argument_blueprint.json").write_text(json.dumps(bp_c, indent=2), encoding="utf-8")
+
+            cv_c_path = work_c / "contract_values_9c.json"
+            cv_c_path.write_text(json.dumps({
+                "passed_flag": "true",
+                "retry_count": "4",
+                "precision_score": "94.2",
+                "tag_list": "single_tag_scalar",
+                "uncoercible_num": "not_a_number",
+            }), encoding="utf-8")
+
+            run_cli(["export", "--work-dir", str(work_c), "--output-dir", str(out_c), "--strict", "--contract-values", str(cv_c_path)], expect_code=0)
+
+            # Verify requested output mirrors exist and match primary deliverables
+            self.assertTrue((out_c / "custom_intro.md").exists())
+            self.assertTrue((out_c / "custom_matrix.csv").exists())
+            self.assertGreater((out_c / "introduction_and_related_work.md").stat().st_size, 150000)
+            self.assertEqual(
+                (out_c / "custom_intro.md").read_text(encoding="utf-8"),
+                (out_c / "introduction_and_related_work.md").read_text(encoding="utf-8"),
+            )
+            self.assertEqual(
+                (out_c / "custom_matrix.csv").read_text(encoding="utf-8"),
+                (out_c / "related_work_comparison_matrix.csv").read_text(encoding="utf-8"),
+            )
+
+            # Verify compaction <= 58 KB AND schema coercions preserved!
+            res_c_bytes = (out_c / "result.json").stat().st_size
+            self.assertLessEqual(res_c_bytes, 58000, f"result.json exceeded 58 KB cap: {res_c_bytes} bytes")
+            res_c = json.loads((out_c / "result.json").read_text(encoding="utf-8"))
+            self.assertEqual(res_c["case_id"], "case_9c_schema_compact")
+            self.assertEqual(res_c["status"], "completed")
+            self.assertEqual(res_c["audit_overall_status"], "PASS")
+            self.assertIs(res_c["passed_flag"], True)
+            self.assertEqual(res_c["retry_count"], 4)
+            self.assertIsInstance(res_c["retry_count"], int)
+            self.assertAlmostEqual(res_c["precision_score"], 94.2, places=2)
+            self.assertEqual(res_c["tag_list"], ["single_tag_scalar"])
+            self.assertEqual(res_c["uncoercible_num"], "not_a_number")
+            self.assertIn("[truncated; see ", res_c["full_text"])
+            self.assertTrue(res_c["artifacts"])
+
+            # Verify list-shaped output_contract works cleanly without crashing
+            in_d, work_d, out_d = root / "in_9d", root / "work_9d", root / "out_9d"
+            in_d.mkdir(parents=True)
+            (in_d / "case.json").write_text(json.dumps({
+                "case_id": "case_9d_list_contract",
+                "language": "en",
+                "citation_style": "ieee",
+                "own_materials": own_prose,
+                "references": bib_entry,
+                "output_contract": ["introduction_draft", "related_work_draft", "references", "research_gaps"],
+            }), encoding="utf-8")
+            run_cli(["prepare", "--input-dir", str(in_d), "--work-dir", str(work_d), "--output-dir", str(out_d)])
+            lit_d = json.loads((work_d / "literature_catalog.json").read_text(encoding="utf-8"))
+            bp_d = _make_clean_bp(work_d, "case_9d_list_contract", lit_d["works"][0]["work_id"])
+            (work_d / "argument_blueprint.json").write_text(json.dumps(bp_d, indent=2), encoding="utf-8")
+            run_cli(["export", "--work-dir", str(work_d), "--output-dir", str(out_d), "--strict"], expect_code=0)
+            res_d = json.loads((out_d / "result.json").read_text(encoding="utf-8"))
+            self.assertEqual(find_contract_placeholder_leaks(res_d), [])
+            self.assertIn("AeroFilter-Net", res_d["introduction_draft"])
+            self.assertIn("Early Radar-LiDAR Point Fusion", res_d["related_work_draft"])
+            self.assertEqual(len(res_d["references"]), 1)
+            self.assertEqual(len(res_d["research_gaps"]), 1)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

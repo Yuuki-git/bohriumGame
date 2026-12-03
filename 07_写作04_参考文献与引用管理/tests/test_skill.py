@@ -950,6 +950,423 @@ def test_harbor_submission_compliance() -> None:
     )
 
 
+def test_regression_single_author_narrative_citations() -> None:
+    print("[TEST 7] Regression: single-author narrative citations (Smith (2020), O'Brien (2021)) & non-author guards...")
+    sys.path.insert(0, str(SUBMISSION_DIR / "scripts"))
+    from analyze_manuscript_citations import extract_citations_from_text  # type: ignore
+
+    sample = (
+        "In (2020), results in Table (2020) and Figure (2020) from Section (2020) and Appendix (2020) "
+        "using Model (2020), Dataset (2020), Version (2020), Benchmark (2020), Study (2020), Report (2020), "
+        "Survey (2020), Release (2020), Year (2020), Case (2020), Equation (2020), Algorithm (2020), "
+        "Standard (2020), Since (2020), From (2020), and January (2020) were reviewed. "
+        "Meanwhile, Smith (2020), Smith et al. (2020), Vaswani (2017), and O'Brien (2021) reported key findings."
+    )
+    hits = extract_citations_from_text(sample)
+    raws = [h["raw"] for h in hits]
+    assert raws == ["Smith (2020)", "Smith et al. (2020)", "Vaswani (2017)", "O'Brien (2021)"], (
+        f"Unexpected narrative extraction results: {raws}"
+    )
+
+    with tempfile.TemporaryDirectory(prefix="cite_reg_narr_") as tmp:
+        root = Path(tmp)
+        in_dir = root / "in"
+        work_dir = root / "work"
+        out_dir = root / "out"
+        in_dir.mkdir()
+
+        (in_dir / "case.json").write_text(
+            json.dumps({"case_id": "reg-single-author-narrative", "target_style": "apa7"}, ensure_ascii=False),
+            encoding="utf-8",
+        )
+        (in_dir / "library.bib").write_text(
+            "@article{smith2020single,\n"
+            "  author = {Smith, John},\n"
+            "  title = {Single Author Kernel Approximation for Graph Learning},\n"
+            "  journal = {Journal of Machine Learning Research},\n"
+            "  year = {2020},\n"
+            "  volume = {21},\n"
+            "  pages = {1--25},\n"
+            "  doi = {10.5555/jmlr.2020.001},\n"
+            "  abstract = {Kernel approximation accelerates graph learning across large molecular datasets.}\n"
+            "}\n\n"
+            "@article{smith2020multi,\n"
+            "  author = {Smith, Alice and Lee, Kevin and Brown, Robert},\n"
+            "  title = {Equivariant Message Passing for Crystal Diffusion},\n"
+            "  journal = {Nature Computational Science},\n"
+            "  year = {2020},\n"
+            "  volume = {1},\n"
+            "  pages = {45--58},\n"
+            "  doi = {10.1038/s43588-020-00010-1},\n"
+            "  abstract = {Equivariant message passing enables accurate crystal diffusion generation.}\n"
+            "}\n\n"
+            "@article{obrien2021,\n"
+            "  author = {O'Brien, Patrick},\n"
+            "  title = {Robust Uncertainty Calibration in Neural Potentials},\n"
+            "  journal = {Physical Review Materials},\n"
+            "  year = {2021},\n"
+            "  volume = {5},\n"
+            "  pages = {043801},\n"
+            "  doi = {10.1103/physrevmaterials.5.043801},\n"
+            "  abstract = {Ensemble calibration improves uncertainty quantification in neural potentials.}\n"
+            "}\n",
+            encoding="utf-8",
+        )
+        (in_dir / "manuscript.md").write_text(
+            "# Narrative Citation Regression\n\n"
+            "## Introduction\n\n"
+            "In (2020), Table (2020) and Model (2020) summarized baseline benchmarks. "
+            "Smith (2020) showed that kernel approximation accelerates graph learning across large molecular datasets. "
+            "Furthermore, Smith et al. (2020) demonstrated that equivariant message passing enables accurate crystal diffusion generation. "
+            "Later, O'Brien (2021) found that ensemble calibration improves uncertainty quantification in neural potentials.\n\n"
+            "## References\n\n"
+            "O'Brien, P. (2021). Robust Uncertainty Calibration in Neural Potentials. Physical Review Materials, 5, 043801. https://doi.org/10.1103/physrevmaterials.5.043801\n\n"
+            "Smith, A., Lee, K., & Brown, R. (2020). Equivariant Message Passing for Crystal Diffusion. Nature Computational Science, 1, 45–58. https://doi.org/10.1038/s43588-020-00010-1\n\n"
+            "Smith, J. (2020). Single Author Kernel Approximation for Graph Learning. Journal of Machine Learning Research, 21, 1–25. https://doi.org/10.5555/jmlr.2020.001\n",
+            encoding="utf-8",
+        )
+
+        run_cli(["prepare", "--input-dir", str(in_dir), "--work-dir", str(work_dir), "--output-dir", str(out_dir)])
+        analysis = json.loads((work_dir / "manuscript_analysis.json").read_text(encoding="utf-8"))
+        assert analysis["summary"]["in_text_citation_markers"] == 3, (
+            f"Expected exactly 3 narrative citations (zero false positives on In/Table/Model), got {analysis['summary']['in_text_citation_markers']}"
+        )
+        assert analysis["summary"]["resolved_unique_canonical_cited"] == 3, (
+            f"Expected 3 distinct canonical records resolved (disambiguating Smith (2020) vs Smith et al. (2020)), got {analysis['summary']['resolved_unique_canonical_cited']}"
+        )
+        assert analysis["summary"]["dangling_citations_count"] == 0
+
+        # Sync & strict audit in APA 7th (narrative citations preserved)
+        run_cli(["sync", "--work-dir", str(work_dir), "--style", "apa7", "--notation", "author_year"])
+        synced_apa = (work_dir / "manuscript_synced.md").read_text(encoding="utf-8")
+        for expected in ("In (2020)", "Table (2020)", "Model (2020)", "Smith (2020)", "Smith et al. (2020)", "O'Brien (2021)"):
+            assert expected in synced_apa, f"Missing {expected!r} in APA synced manuscript:\n{synced_apa}"
+        run_cli(["audit", "--work-dir", str(work_dir), "--style", "apa7", "--notation", "author_year", "--strict"])
+
+        # Sync & strict audit converting to GB/T 7714 numeric
+        run_cli(["sync", "--work-dir", str(work_dir), "--style", "gbt7714_numeric", "--notation", "bracket_numeric"])
+        synced_num = (work_dir / "manuscript_synced.md").read_text(encoding="utf-8")
+        for kept in ("In (2020)", "Table (2020)", "Model (2020)", "Smith [1]", "Smith et al. [2]", "O'Brien [3]"):
+            assert kept in synced_num, f"Expected {kept!r} in numeric synced manuscript:\n{synced_num}"
+        run_cli(["audit", "--work-dir", str(work_dir), "--style", "gbt7714_numeric", "--notation", "bracket_numeric", "--strict"])
+        run_cli(["export", "--work-dir", str(work_dir), "--output-dir", str(out_dir)])
+        print("  [OK] Single-author narrative citations (Smith (2020), O'Brien (2021)) & non-author guards PASSED!")
+
+
+def test_regression_units_and_math_powers_preserved() -> None:
+    print("[TEST 8] Regression: SI units & math powers (m², cm³, s⁻¹, x^2, 10^3, R^2, $x^2$) remain 100% verbatim...")
+    with tempfile.TemporaryDirectory(prefix="cite_reg_units_") as tmp:
+        root = Path(tmp)
+        in_dir = root / "in"
+        work_dir = root / "work"
+        out_dir = root / "out"
+        in_dir.mkdir()
+
+        (in_dir / "case.json").write_text(
+            json.dumps({"case_id": "reg-units-math", "target_style": "gbt7714_numeric", "notation_mode": "bracket_numeric"}, ensure_ascii=False),
+            encoding="utf-8",
+        )
+        (in_dir / "refs.bib").write_text(
+            "@article{alpha2021,\n"
+            "  author = {Alpha, Anna},\n"
+            "  title = {Surface Area Measurement Protocols for Porous Catalysts},\n"
+            "  journal = {Journal of Catalysis},\n"
+            "  year = {2021},\n"
+            "  volume = {400},\n"
+            "  pages = {10--20},\n"
+            "  doi = {10.1016/j.jcat.2021.0001},\n"
+            "  abstract = {Surface area measurement protocols quantify porous catalyst areas accurately.}\n"
+            "}\n\n"
+            "@article{beta2022,\n"
+            "  author = {Beta, Ben},\n"
+            "  title = {Kinetic Rate Modeling in Flow Reactors},\n"
+            "  journal = {Chemical Engineering Journal},\n"
+            "  year = {2022},\n"
+            "  volume = {430},\n"
+            "  pages = {132500},\n"
+            "  doi = {10.1016/j.cej.2022.132500},\n"
+            "  abstract = {Kinetic rate modeling describes high-throughput flow reactor conversion.}\n"
+            "}\n\n"
+            "@article{gamma2023,\n"
+            "  author = {Gamma, Grace},\n"
+            "  title = {Polynomial Regression Calibration Methods},\n"
+            "  journal = {Analytical Chemistry},\n"
+            "  year = {2023},\n"
+            "  volume = {95},\n"
+            "  pages = {500--512},\n"
+            "  doi = {10.1021/acs.analchem.3c00010},\n"
+            "  abstract = {Polynomial regression calibration methods achieve high coefficient of determination.}\n"
+            "}\n",
+            encoding="utf-8",
+        )
+        # Deliberately out-of-order real citations: [3], ^[2], method¹ alongside dense units/math/ions/inline-code!
+        (in_dir / "manuscript.md").write_text(
+            "# Catalyst Surface Area and Kinetics\n\n"
+            "## Methods\n\n"
+            "The porous catalyst exhibited a surface area of 450 m² and pore volume of 1.2 cm³ under a flow rate of 5 s⁻¹ [3]. "
+            "Ionic species such as Fe³⁺ and SO₄²⁻ were quantified at concentrations of 10^3 mol⁻¹ and 2^{10} μm² using an established kinetic protocol^[2]. "
+            "Regression fitting followed x^2 scaling and $x^2 + y^2$ normalization with R^2 = 0.994 and code token `n^2` via our calibration method¹.\n\n"
+            "## References\n\n"
+            "[1] Gamma G. Polynomial Regression Calibration Methods[J]. Analytical Chemistry, 2023, 95: 500-512. DOI: 10.1021/acs.analchem.3c00010.\n\n"
+            "[2] Beta B. Kinetic Rate Modeling in Flow Reactors[J]. Chemical Engineering Journal, 2022, 430: 132500. DOI: 10.1016/j.cej.2022.132500.\n\n"
+            "[3] Alpha A. Surface Area Measurement Protocols for Porous Catalysts[J]. Journal of Catalysis, 2021, 400: 10-20. DOI: 10.1016/j.jcat.2021.0001.\n",
+            encoding="utf-8",
+        )
+
+        run_cli(["prepare", "--input-dir", str(in_dir), "--work-dir", str(work_dir), "--output-dir", str(out_dir)])
+        analysis = json.loads((work_dir / "manuscript_analysis.json").read_text(encoding="utf-8"))
+        # Must extract ONLY the 3 real citations ([3], ^[2], ¹ after method), ZERO false hits on units/math!
+        extracted_raws = [o["raw"] for o in analysis["citation_occurrences"]]
+        assert extracted_raws == ["[3]", "^[2]", "¹"], f"Units/math falsely extracted as citations: {extracted_raws}"
+        assert analysis["summary"]["dangling_citations_count"] == 0
+
+        run_cli(["sync", "--work-dir", str(work_dir)])
+        run_cli(["audit", "--work-dir", str(work_dir), "--strict"])
+        run_cli(["export", "--work-dir", str(work_dir), "--output-dir", str(out_dir)])
+
+        synced = (out_dir / "manuscript_synced.md").read_text(encoding="utf-8")
+        # Every single unit and math expression MUST be 100% verbatim!
+        for verbatim_tok in ("450 m²", "1.2 cm³", "5 s⁻¹", "Fe³⁺", "SO₄²⁻", "10^3", "mol⁻¹", "2^{10}", "μm²", "x^2", "$x^2 + y^2$", "R^2 = 0.994", "`n^2`"):
+            assert verbatim_tok in synced, f"Unit/math expression corrupted during sync: missing {verbatim_tok!r} in:\n{synced}"
+        # Real citations must be properly renumbered 1, 2, 3 in reading order!
+        assert "5 s⁻¹ [1]." in synced, f"First citation [3]->[1] not renumbered properly:\n{synced}"
+        assert "protocol[2]." in synced or "protocol [2]." in synced, f"Second citation ^[2]->[2] missing:\n{synced}"
+        assert "method[3]." in synced or "method [3]." in synced, f"Third citation method¹->[3] missing:\n{synced}"
+        print("  [OK] SI units & math powers remained 100% verbatim while real citations ([3], ^[2], method¹) renumbered cleanly!")
+
+
+def test_regression_claim_polarity_contradiction() -> None:
+    print("[TEST 9] Regression: EN ('did not improve') & ZH ('未改善') claim-support polarity contradiction detection...")
+    sys.path.insert(0, str(SUBMISSION_DIR / "scripts"))
+    from analyze_manuscript_citations import score_claim_alignment  # type: ignore
+
+    en_abs_sent = "However, high-dose vitamin D supplementation did not improve respiratory infection recovery compared with placebo."
+    en_rec = {
+        "canonical_id": "ref_en_neg",
+        "citekey": "trial2023vitd",
+        "title": "Randomized Trial of Vitamin D Supplementation in Respiratory Infection",
+        "abstract": f"We enrolled 1200 adults in a double-blind multicenter trial. {en_abs_sent}",
+        "verification_status": "verified_in_input_library",
+    }
+    en_affirm = score_claim_alignment(
+        "Prior randomized trials demonstrated that high-dose vitamin D supplementation significantly improved respiratory infection recovery [1].",
+        en_rec,
+    )
+    assert en_affirm["alignment_status"] == "mismatch", f"EN affirmative vs negative abstract must be mismatch, got: {en_affirm}"
+    assert en_abs_sent in en_affirm["evidence_basis"], f"Quoted abstract sentence missing in evidence_basis: {en_affirm['evidence_basis']}"
+    assert en_abs_sent in en_affirm["library_excerpt"], f"Quoted abstract sentence missing in library_excerpt: {en_affirm['library_excerpt']}"
+    assert en_affirm["matched_abstract_sentence"] == en_abs_sent
+
+    en_neg = score_claim_alignment(
+        "Prior randomized trials demonstrated that high-dose vitamin D supplementation did not improve respiratory infection recovery [1].",
+        en_rec,
+    )
+    assert en_neg["alignment_status"] == "supported", f"EN matching negative claim should be supported, got: {en_neg}"
+    assert en_abs_sent in en_neg["evidence_basis"]
+
+    zh_abs_sent = "结果表明，高剂量维生素D补充剂未改善呼吸道感染患者的临床康复时间，与安慰剂组相比无显著差异。"
+    zh_rec = {
+        "canonical_id": "ref_zh_neg",
+        "citekey": "wang2023vitd",
+        "title": "高剂量维生素D补充剂治疗呼吸道感染的随机对照试验",
+        "abstract": f"本研究纳入1200例成人患者开展多中心双盲随机对照试验。{zh_abs_sent}",
+        "verification_status": "verified_in_input_library",
+    }
+    zh_affirm = score_claim_alignment(
+        "已有随机对照试验表明，高剂量维生素D补充剂显著改善了呼吸道感染患者的临床康复时间 [1]。",
+        zh_rec,
+    )
+    assert zh_affirm["alignment_status"] == "mismatch", f"ZH affirmative vs negative abstract must be mismatch, got: {zh_affirm}"
+    assert zh_abs_sent in zh_affirm["evidence_basis"], f"Quoted ZH abstract sentence missing in evidence_basis: {zh_affirm['evidence_basis']}"
+    assert zh_abs_sent in zh_affirm["library_excerpt"], f"Quoted ZH abstract sentence missing in library_excerpt: {zh_affirm['library_excerpt']}"
+    assert zh_affirm["matched_abstract_sentence"] == zh_abs_sent
+
+    zh_neg = score_claim_alignment(
+        "已有随机对照试验表明，高剂量维生素D补充剂未改善呼吸道感染患者的临床康复时间 [1]。",
+        zh_rec,
+    )
+    assert zh_neg["alignment_status"] == "supported", f"ZH matching negative claim should be supported, got: {zh_neg}"
+    assert zh_abs_sent in zh_neg["evidence_basis"]
+
+    # Also test end-to-end CLI pipeline with both affirmative (mismatch) and negative (supported) claims citing the same paper
+    with tempfile.TemporaryDirectory(prefix="cite_reg_pol_") as tmp:
+        root = Path(tmp)
+        in_dir = root / "in"
+        work_dir = root / "work"
+        out_dir = root / "out"
+        in_dir.mkdir()
+        (in_dir / "case.json").write_text(
+            json.dumps({"case_id": "reg-polarity-e2e", "target_style": "gbt7714_numeric"}, ensure_ascii=False),
+            encoding="utf-8",
+        )
+        (in_dir / "refs.bib").write_text(
+            "@article{trial2023vitd,\n"
+            "  author = {Miller, Jane},\n"
+            "  title = {Randomized Trial of Vitamin D Supplementation in Respiratory Infection},\n"
+            "  journal = {The Lancet Respiratory Medicine},\n"
+            "  year = {2023},\n"
+            "  volume = {11},\n"
+            "  pages = {100--110},\n"
+            "  doi = {10.1016/s2213-2600(23)00001-1},\n"
+            f"  abstract = {{We enrolled 1200 adults in a double-blind multicenter trial. {en_abs_sent}}}\n"
+            "}\n",
+            encoding="utf-8",
+        )
+        (in_dir / "manuscript.md").write_text(
+            "# Polarity Verification\n\n"
+            "## Discussion\n\n"
+            "Earlier commentary claimed that high-dose vitamin D supplementation significantly improved respiratory infection recovery [1]. "
+            "In fact, the primary trial showed that high-dose vitamin D supplementation did not improve respiratory infection recovery [1].\n\n"
+            "## References\n\n"
+            "[1] Miller J. Randomized Trial of Vitamin D Supplementation in Respiratory Infection[J]. The Lancet Respiratory Medicine, 2023, 11: 100-110. DOI: 10.1016/s2213-2600(23)00001-1.\n",
+            encoding="utf-8",
+        )
+        run_cli(["prepare", "--input-dir", str(in_dir), "--work-dir", str(work_dir), "--output-dir", str(out_dir)])
+        run_cli(["sync", "--work-dir", str(work_dir)])
+        plan = json.loads((work_dir / "citation_plan.json").read_text(encoding="utf-8"))
+        statuses = [a["alignment_status"] for a in plan["claim_alignments"]]
+        assert statuses == ["mismatch", "supported"], f"Expected ['mismatch', 'supported'] in same-block E2E run, got: {statuses}"
+        # Non-strict audit succeeds with warning; strict audit exits 1 on claim_reference_mismatch
+        rc_nonstrict, _, _ = run_cli(["audit", "--work-dir", str(work_dir)], expect_ok=True)
+        assert rc_nonstrict == 0
+        rc_strict, _, _ = run_cli(["audit", "--work-dir", str(work_dir), "--strict"], expect_ok=False)
+        assert rc_strict == 1
+        print("  [OK] EN & ZH polarity contradiction detection (unit + E2E sync/audit) PASSED!")
+
+
+def test_regression_contrastive_clause_polarity_scoping() -> None:
+    print("[TEST 10] Regression: clause-scoped polarity verification on multi-metric contrastive abstracts (EN & ZH + E2E)...")
+    sys.path.insert(0, str(SUBMISSION_DIR / "scripts"))
+    from analyze_manuscript_citations import score_claim_alignment  # type: ignore
+
+    abs_sent = "Adaptive sampling improved classification accuracy but did not reduce training time."
+    rec = {
+        "canonical_id": "ref_contrast",
+        "citekey": "lin2024adaptive",
+        "title": "Adaptive Sampling for Scalable Neural Classification",
+        "abstract": f"We evaluate active batch selection on deep classifiers. {abs_sent}",
+        "verification_status": "verified_in_input_library",
+    }
+
+    # --- Unit checks: all 4 polarity quadrants (EN & ZH) + multi-clause + ambiguous scope ---
+    unit_cases = [
+        # 1. Accuracy + -> supported
+        ("Prior work showed that adaptive sampling improved classification accuracy [1].", "supported"),
+        ("已有研究表明，自适应采样提高了分类准确率 [1]。", "supported"),
+        # 2. Accuracy - -> mismatch
+        ("Prior work showed that adaptive sampling did not improve classification accuracy [1].", "mismatch"),
+        ("已有研究表明，自适应采样未能提高分类准确率 [1]。", "mismatch"),
+        ("已有研究表明，自适应采样的准确率没有提高 [1]。", "mismatch"),
+        # 3. Training time reduced (+) -> mismatch
+        ("Prior work showed that adaptive sampling reduced training time [1].", "mismatch"),
+        ("已有研究表明，自适应采样显著缩短了训练时间 [1]。", "mismatch"),
+        ("已有研究表明，自适应采样降低了训练时间 [1]。", "mismatch"),
+        # 4. Training time NOT reduced (-) -> supported
+        ("Prior work showed that adaptive sampling did not reduce training time [1].", "supported"),
+        ("已有研究表明，自适应采样并未缩短训练时间 [1]。", "supported"),
+        ("已有研究表明，自适应采样没有减少训练时间 [1]。", "supported"),
+        # 5. Multi-clause matching & contradicting claims
+        ("Adaptive sampling improved classification accuracy, but did not reduce training time [1].", "supported"),
+        ("Adaptive sampling improved classification accuracy and reduced training time [1].", "mismatch"),
+    ]
+    for claim_txt, expected_status in unit_cases:
+        res = score_claim_alignment(claim_txt, rec)
+        assert res["alignment_status"] == expected_status, (
+            f"Clause polarity failed for {claim_txt!r}: expected {expected_status!r}, got {res}"
+        )
+        assert abs_sent in res["evidence_basis"], f"Missing quoted abstract sentence in evidence_basis: {res['evidence_basis']}"
+
+    # Ambiguous-scope cases: missing target metric OR overlapping both opposing clauses -> NEVER supported or mismatch!
+    ambiguous_claims = [
+        "Prior work showed that adaptive sampling improved overall performance [1].",
+        "Prior work studied how adaptive sampling affected classification accuracy and training time [1].",
+        "已有研究评估了自适应采样方法的整体表现 [1]。",
+    ]
+    for amb_claim in ambiguous_claims:
+        res = score_claim_alignment(amb_claim, rec)
+        assert res["alignment_status"] in ("partial_support", "insufficient_library_evidence"), (
+            f"Ambiguous-scope claim must not emit supported/mismatch: {amb_claim!r} -> {res}"
+        )
+        assert "manual" in res["evidence_basis"].lower() or "ambiguous" in res["evidence_basis"].lower(), (
+            f"Ambiguous-scope claim missing explicit manual-verification explanation: {res['evidence_basis']}"
+        )
+
+    # Also verify Chinese contrastive abstract
+    zh_rec = {
+        "canonical_id": "ref_contrast_zh",
+        "citekey": "chen2024adaptive",
+        "title": "面向深度分类任务的自适应采样方法研究",
+        "abstract": "自适应采样提高了分类准确率，但并未缩短训练时间。",
+        "verification_status": "verified_in_input_library",
+    }
+    assert score_claim_alignment("自适应采样提高了分类准确率 [1]。", zh_rec)["alignment_status"] == "supported"
+    assert score_claim_alignment("自适应采样未能提高分类准确率 [1]。", zh_rec)["alignment_status"] == "mismatch"
+    assert score_claim_alignment("自适应采样缩短了训练时间 [1]。", zh_rec)["alignment_status"] == "mismatch"
+    assert score_claim_alignment("自适应采样并未缩短训练时间 [1]。", zh_rec)["alignment_status"] == "supported"
+
+    # --- E2E CLI checks (prepare -> sync -> audit --strict) across all 4 quadrants (EN + ZH) & ambiguous scope ---
+    e2e_scenarios = [
+        ("en_acc_pos", "Prior work showed that adaptive sampling improved classification accuracy [1].", "supported", 0),
+        ("zh_acc_pos", "已有研究表明，自适应采样提高了分类准确率 [1]。", "supported", 0),
+        ("en_acc_neg", "Prior work showed that adaptive sampling did not improve classification accuracy [1].", "mismatch", 1),
+        ("zh_acc_neg_1", "已有研究表明，自适应采样的准确率没有提高 [1]。", "mismatch", 1),
+        ("zh_acc_neg_2", "已有研究表明，自适应采样未能提高分类准确率 [1]。", "mismatch", 1),
+        ("en_time_pos", "Prior work showed that adaptive sampling reduced training time [1].", "mismatch", 1),
+        ("zh_time_pos", "已有研究表明，自适应采样显著缩短了训练时间 [1]。", "mismatch", 1),
+        ("en_time_neg", "Prior work showed that adaptive sampling did not reduce training time [1].", "supported", 0),
+        ("zh_time_neg", "已有研究表明，自适应采样并未缩短训练时间 [1]。", "supported", 0),
+        ("en_ambiguous", "Prior work studied how adaptive sampling affected classification accuracy and training time [1].", "partial_support", 0),
+    ]
+    bib_str = (
+        "@article{lin2024adaptive,\n"
+        "  author = {Lin, Wei and Park, Jihoon},\n"
+        "  title = {Adaptive Sampling for Scalable Neural Classification},\n"
+        "  journal = {IEEE Transactions on Neural Networks},\n"
+        "  year = {2024},\n"
+        "  volume = {35},\n"
+        "  pages = {120--134},\n"
+        "  doi = {10.1109/tnn.2024.000120},\n"
+        f"  abstract = {{We evaluate active batch selection on deep classifiers. {abs_sent}}}\n"
+        "}\n"
+    )
+    ref_line = (
+        "[1] LIN W, PARK J. Adaptive Sampling for Scalable Neural Classification[J]. "
+        "IEEE Transactions on Neural Networks, 2024, 35: 120-134. DOI: 10.1109/tnn.2024.000120.\n"
+    )
+
+    with tempfile.TemporaryDirectory(prefix="cite_reg_clause_e2e_") as tmp:
+        root = Path(tmp)
+        for tag, claim_sent, exp_status, exp_rc in e2e_scenarios:
+            in_dir = root / f"{tag}_in"
+            work_dir = root / f"{tag}_work"
+            out_dir = root / f"{tag}_out"
+            in_dir.mkdir()
+            (in_dir / "case.json").write_text(
+                json.dumps({"case_id": f"reg-clause-{tag}", "target_style": "gbt7714_numeric"}, ensure_ascii=False),
+                encoding="utf-8",
+            )
+            (in_dir / "refs.bib").write_text(bib_str, encoding="utf-8")
+            (in_dir / "manuscript.md").write_text(
+                f"# Contrastive Polarity E2E ({tag})\n\n"
+                f"## Introduction\n\n"
+                f"{claim_sent}\n\n"
+                f"## References\n\n"
+                f"{ref_line}",
+                encoding="utf-8",
+            )
+            run_cli(["prepare", "--input-dir", str(in_dir), "--work-dir", str(work_dir), "--output-dir", str(out_dir)])
+            run_cli(["sync", "--work-dir", str(work_dir)])
+            rc, _, _ = run_cli(["audit", "--work-dir", str(work_dir), "--strict"], expect_ok=(exp_rc == 0))
+            assert rc == exp_rc, f"E2E scenario {tag!r}: expected strict audit rc={exp_rc}, got {rc}"
+            plan = json.loads((work_dir / "citation_plan.json").read_text(encoding="utf-8"))
+            assert len(plan["claim_alignments"]) == 1, f"E2E scenario {tag!r}: expected 1 alignment, got {plan['claim_alignments']}"
+            got_status = plan["claim_alignments"][0]["alignment_status"]
+            assert got_status == exp_status, (
+                f"E2E scenario {tag!r}: expected alignment_status={exp_status!r}, got {got_status!r} ({plan['claim_alignments'][0]})"
+            )
+    print(f"  [OK] Clause-scoped contrastive polarity verification ({len(unit_cases)} unit + {len(ambiguous_claims)} ambiguous + {len(e2e_scenarios)} E2E strict-audit cases) PASSED!")
+
+
 def main() -> int:
     test_full_lifecycle_and_fault_injection()
     test_latex_and_docx_and_convert_bib()
@@ -957,6 +1374,10 @@ def main() -> int:
     test_pubmed_nbib_anomalies_and_bib_only_mode()
     test_plan_edit_cli_helper()
     test_harbor_submission_compliance()
+    test_regression_single_author_narrative_citations()
+    test_regression_units_and_math_powers_preserved()
+    test_regression_claim_polarity_contradiction()
+    test_regression_contrastive_clause_polarity_scoping()
     print("\nALL TESTS PASSED 100%!")
     return 0
 

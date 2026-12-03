@@ -72,6 +72,7 @@
           "negation_scope": { "type": "object" },
           "hype_flags": { "type": "array", "items": { "type": "string" } },
           "chinglish_flags": { "type": "array", "items": { "type": "object" } },
+          "grammar_flags": { "type": "array", "items": { "type": "object" } },
           "acronyms_defined": { "type": "array", "items": { "type": "object" } },
           "acronyms_used": { "type": "array", "items": { "type": "string" } }
         }

@@ -597,11 +597,10 @@ def format_numeric_marker(nums: Sequence[int], style: str, notation: str) -> str
     return f"[{inner}]"
 
 
-def _author_year_label(rec: Dict[str, Any], style: str, year_suffix: str, prefer_zh: bool) -> str:
+def _author_display_part(rec: Dict[str, Any], style: str, prefer_zh: bool, narrative: bool = False) -> str:
     v = _select_record_lang_view(rec, style, prefer_zh)
-    is_zh = is_chinese_record(v) and style == "gbt7714_author_year"
+    is_zh = is_chinese_record(v) and style.startswith("gbt7714")
     authors = v.get("authors") or []
-    yr = f"{v['year']}{year_suffix}" if v.get("year") else "n.d."
 
     def disp(a: Dict[str, Any]) -> str:
         if a.get("is_org") or a.get("is_cjk") or has_cjk(a.get("full") or ""):
@@ -609,15 +608,27 @@ def _author_year_label(rec: Dict[str, Any], style: str, year_suffix: str, prefer
         return a.get("family") or a.get("full") or "Anon"
 
     if not authors:
-        a_part = "佚名" if is_zh else "Anonymous"
-    elif len(authors) == 1:
-        a_part = disp(authors[0])
-    elif len(authors) == 2:
-        joiner = "和" if is_zh else " & "
-        a_part = f"{disp(authors[0])}{joiner}{disp(authors[1])}"
-    else:
-        a_part = f"{disp(authors[0])}等" if is_zh else f"{disp(authors[0])} et al."
+        return "佚名" if is_zh else "Anonymous"
+    if len(authors) == 1:
+        return disp(authors[0])
+    if len(authors) == 2:
+        joiner = "和" if is_zh else (" and " if narrative else " & ")
+        return f"{disp(authors[0])}{joiner}{disp(authors[1])}"
+    return f"{disp(authors[0])}等" if is_zh else f"{disp(authors[0])} et al."
+
+
+def _author_year_label(rec: Dict[str, Any], style: str, year_suffix: str, prefer_zh: bool) -> str:
+    v = _select_record_lang_view(rec, style, prefer_zh)
+    yr = f"{v['year']}{year_suffix}" if v.get("year") else "n.d."
+    a_part = _author_display_part(rec, style, prefer_zh=prefer_zh, narrative=False)
     return f"{a_part}, {yr}"
+
+
+def _author_year_narrative(rec: Dict[str, Any], style: str, year_suffix: str, prefer_zh: bool) -> str:
+    v = _select_record_lang_view(rec, style, prefer_zh)
+    yr = f"{v['year']}{year_suffix}" if v.get("year") else "n.d."
+    a_part = _author_display_part(rec, style, prefer_zh=prefer_zh, narrative=True)
+    return f"{a_part} ({yr})"
 
 
 # ---------------------------------------------------------------------------
@@ -1051,6 +1062,9 @@ def sync_and_format(
                     if cid:
                         if cid in global_delete_cids:
                             continue
+                        cid_old_keys_seen.setdefault(cid, [])
+                        if ay["raw_clause"] not in cid_old_keys_seen[cid]:
+                            cid_old_keys_seen[cid].append(ay["raw_clause"])
                         if cid not in resolved:
                             resolved.append(cid)
                     else:
@@ -1065,10 +1079,11 @@ def sync_and_format(
                     else:
                         unresolved.append(f"footnote:{fn_id}")
 
+            narr_suffix = "|narrative" if (c["notation"] == "author_year" and c.get("form") == "narrative") else ""
             if resolved and not unresolved:
-                replacement = f"<<CITE:{','.join(resolved)}>>"
+                replacement = f"<<CITE:{','.join(resolved)}{narr_suffix}>>"
             elif resolved and unresolved:
-                replacement = f"<<CITE:{','.join(resolved)}>> <<UNRESOLVED:{','.join(unresolved)}>>"
+                replacement = f"<<CITE:{','.join(resolved)}{narr_suffix}>> <<UNRESOLVED:{','.join(unresolved)}>>"
                 unresolved_leftovers.append({"block_id": block["block_id"], "raw": c["raw"], "unresolved": unresolved})
             elif not resolved and not unresolved:
                 # All targets in this citation were explicitly deleted
@@ -1109,7 +1124,8 @@ def sync_and_format(
     for b in scan_order_blocks:
         pt = b.get("placeholder_text", "")
         for m in cite_tok_re.finditer(pt):
-            cids = [c.strip() for c in m.group(1).split(",") if c.strip() in canon_by_id]
+            cid_spec = m.group(1).split("|", 1)[0]
+            cids = [c.strip() for c in cid_spec.split(",") if c.strip() in canon_by_id]
             for cid in cids:
                 cite_counts[cid] = cite_counts.get(cid, 0) + 1
                 if cid not in ordered_cids_first_seen:
@@ -1149,7 +1165,10 @@ def sync_and_format(
         pt = b.get("placeholder_text", b["text"])
 
         def _render_tok(match: re.Match[str]) -> str:
-            cids = [c.strip() for c in match.group(1).split(",") if c.strip() in canon_by_id]
+            parts = match.group(1).split("|")
+            cid_spec = parts[0]
+            is_narr = "narrative" in parts[1:]
+            cids = [c.strip() for c in cid_spec.split(",") if c.strip() in canon_by_id]
             # Deduplicate preserving order
             dedup_cids: List[str] = []
             for c in cids:
@@ -1159,8 +1178,14 @@ def sync_and_format(
                 return ""
             if notation_mode == "latex_cite":
                 keys = [canon_by_id[c]["citekey"] for c in dedup_cids]
+                if is_narr and len(dedup_cids) == 1:
+                    author_part = _author_display_part(canon_by_id[dedup_cids[0]], target_style, prefer_zh=is_zh_doc, narrative=True)
+                    return f"{author_part} \\cite{{{keys[0]}}}"
                 return r"\cite{" + ",".join(keys) + "}"
             if is_author_year:
+                if is_narr and len(dedup_cids) == 1:
+                    c0 = dedup_cids[0]
+                    return _author_year_narrative(canon_by_id[c0], target_style, cid_to_year_suffix[c0], prefer_zh=is_zh_doc)
                 labels = [
                     _author_year_label(canon_by_id[c], target_style, cid_to_year_suffix[c], prefer_zh=is_zh_doc)
                     for c in dedup_cids
@@ -1169,7 +1194,12 @@ def sync_and_format(
                     labels.sort(key=lambda s: s.lower())
                 return "(" + "; ".join(labels) + ")"
             nums = [cid_to_number[c] for c in dedup_cids]
-            return format_numeric_marker(nums, style=target_style, notation=notation_mode)
+            marker = format_numeric_marker(nums, style=target_style, notation=notation_mode)
+            if is_narr and len(dedup_cids) == 1:
+                author_part = _author_display_part(canon_by_id[dedup_cids[0]], target_style, prefer_zh=is_zh_doc, narrative=True)
+                sep = "" if (notation_mode in ("superscript_numeric", "footnote") or has_cjk(author_part)) else " "
+                return f"{author_part}{sep}{marker}"
+            return marker
 
         rendered = cite_tok_re.sub(_render_tok, pt)
         # Clean spacing again (protecting code lines)
@@ -1317,9 +1347,10 @@ def sync_and_format(
 
     # Sync claim_alignments ledger to cover every final in-text citation point cleanly!
     existing_alignments = plan.get("claim_alignments") or []
-    existing_by_key: Dict[Tuple[str, str], Dict[str, Any]] = {}
+    existing_by_key_list: Dict[Tuple[str, str], List[Dict[str, Any]]] = {}
     for al in existing_alignments:
-        existing_by_key[(al.get("block_id", ""), al.get("canonical_id", ""))] = al
+        existing_by_key_list.setdefault((al.get("block_id", ""), al.get("canonical_id", "")), []).append(al)
+    consumed_by_key: Dict[Tuple[str, str], int] = {}
 
     synced_alignments: List[Dict[str, Any]] = []
     cp_idx = 1
@@ -1333,13 +1364,18 @@ def sync_and_format(
         for s_idx, ps in enumerate(p_sents):
             found_cids: List[str] = []
             for m in cite_tok_re.finditer(ps["text"]):
-                for c in m.group(1).split(","):
+                cid_spec = m.group(1).split("|", 1)[0]
+                for c in cid_spec.split(","):
                     c = c.strip()
                     if c in canon_by_id and c not in found_cids:
                         found_cids.append(c)
             rendered_sent = s_sents[s_idx]["text"] if s_idx < len(s_sents) else ps["text"]
             for cid in found_cids:
-                prev_al = existing_by_key.get((b["block_id"], cid))
+                k_pair = (b["block_id"], cid)
+                prev_list = existing_by_key_list.get(k_pair) or []
+                pos_idx = consumed_by_key.get(k_pair, 0)
+                prev_al = prev_list[pos_idx] if pos_idx < len(prev_list) else None
+                consumed_by_key[k_pair] = pos_idx + 1
                 rec = canon_by_id[cid]
                 if prev_al and prev_al.get("alignment_status") in ("supported", "partial_support", "mismatch", "insufficient_library_evidence"):
                     entry = dict(prev_al)

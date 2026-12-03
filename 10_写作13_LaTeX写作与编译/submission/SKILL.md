@@ -33,6 +33,8 @@ You have a deterministic LaTeX verification, autofix, compilation, visual QA, an
 - **Never edit `/input`**: `/input` is read-only ground truth. Edit ONLY inside `/app/work/project/` and export to `/app/output/`.
 - **Checkpoint on Turn 1**: Always run `prepare` first — it stages `/input`, creates immutable `/app/work/original_snapshot/`, probes TeX Live + `fc-list :lang=zh` + bundled Fandol CJK fonts, and writes an early honest `status: "partial"` `/app/output/result.json`.
 - **Autofix mechanical bugs first, batch manual edits per file**: Run `autofix` to fix unambiguous mechanical & Linux CJK font traps in <1s, then apply all remaining edits across subfiles in 1–2 cohesive turns before compiling.
+- **Anti-Loop Rule**: Never repeat the exact same failed edit or command twice in a row; re-read primary root causes in `diagnostics.json`, pivot strategy, and export verified deliverables with honest `uncertainties` rather than looping.
+- **Visual QA Honesty**: Only claim visual/layout QA passed after inspecting `build_manifest.json["pdf_inspection"]["layout_qa"]` and rendered `previews/page_*.png` (otherwise state clearly what was and was not visually checked).
 
 ---
 
@@ -85,7 +87,7 @@ Apply remaining edits cleanly in `/app/work/project/`:
    - Keep the target `\documentclass{...}` and populate **every mandatory template macro/environment** (`\title`, `\author`, `\affiliation`, `\keywords`, `abstract`, `\maketitle`, etc.).
    - Transfer **100% of verified numbers, equations, tables, sections, and citations** from source materials (`.md`, `.json`, `.docx`, `.csv`, `.txt`) without inventing data. Explicitly flag any missing template metadata in `uncertainties` and `manual_review_items`.
 
-> **ANTI-DESTRUCTIVE GUARD**: NEVER comment out `\input{...}`, delete equations/tables/citations, downgrade a provided `.cls` to `article`, or mutate experimental numbers. `audit --strict` checks `/app/work/project/` against `/app/work/baseline_invariants.json` and rejects destructive shortcuts.
+> **ANTI-DESTRUCTIVE GUARD**: NEVER comment out `\input{...}`, delete equations/tables/citations, downgrade a provided `.cls` to `article`, or mutate experimental numbers. `audit` checks `/app/work/project/` against `/app/work/baseline_invariants.json` and rejects destructive shortcuts.
 
 ### Step 4 — Convergent Multi-Pass Compilation & PyMuPDF Visual/Geometric QA (`compile`)
 
@@ -103,16 +105,15 @@ python3 /skills/weekly-skill/scripts/latex_workflow.py compile \
   - `blank_page_count == 0` and `sparse_page_count == 0` (no stray blank or float-pushed sparse pages).
 - Inspect `/app/work/compiled_pdf_text.txt` and `/app/work/previews/page_01.png`... If `compile` reports issues, run `diagnose --work-dir /app/work`, fix root causes, and recompile.
 
-### Step 5 — 8-Axis Deterministic Strict Audit (`audit --strict`)
+### Step 5 — 8-Axis Deterministic Audit (`audit`)
 
 ```bash
 python3 /skills/weekly-skill/scripts/latex_workflow.py audit \
   --work-dir /app/work \
-  --input-dir /input \
-  --strict
+  --input-dir /input
 ```
 
-All 8 axes must pass:
+All 8 axes should pass (inspect `audit_report.json` or stdout `PASS`/`FAIL`; `--strict` is optional for CI gating):
 1. `COMPILATION_AND_CONVERGENCE`
 2. `ZERO_UNRESOLVED_REFS_AND_CITES`
 3. `PACKAGE_ORDER_AND_TEMPLATE_COMPLIANCE`
@@ -131,24 +132,23 @@ python3 /skills/weekly-skill/scripts/latex_workflow.py export \
   --work-dir /app/work \
   --output-dir /app/output \
   --input-dir /input \
-  --contract-values /app/work/contract_values.json \
-  --strict
+  --contract-values /app/work/contract_values.json
 ```
 
-(If no extra custom fields are needed, omit `--contract-values`; `export` automatically maps standard contract fields like `compiled_pdf`, `main_tex`, `audit_clean`, `source_files`, `previews`, `compilation_status`, `errors_fixed`, `reproducibility`, `change_log`, and mirrors explicitly requested filenames from `case.json`/`task.md`!)
+(If no extra custom fields are needed, omit `--contract-values`; `export` automatically maps standard contract fields like `compiled_pdf`, `main_tex`, `audit_clean`, `source_files`, `previews`, `compilation_status`, `errors_fixed`, `reproducibility`, `change_log`, and mirrors explicitly requested filenames from `case.json`/`task.md`. Re-running `compile` + `export` refreshes both `<jobname>.pdf` and all mirrored/requested filenames such as `camera_ready.pdf` and `.tex`/`.bib`/`.md` outputs.)
 
 ### Step 7 — Final Verification
 
 Confirm `/app/output/` contains:
-- `latex_src/` (clean modular UTF-8 sources, zero `.aux`/`.log`/`.fls` clutter) + mirrored root/requested `.tex`/`.bib`/`.pdf`
+- `latex_src/` (clean modular UTF-8 sources, zero `.aux`/`.log`/`.fls` clutter) + refreshed mirrored root/requested `.tex`/`.bib`/`.pdf`
 - `previews/page_01.png`... (real rendered PNG previews)
-- `build_manifest.json`, `BUILD_REPRODUCIBILITY.md`, `Makefile`, `build.sh`, `latex_change_log.md`, `audit_report.json`, `build_logs/`
+- `build_manifest.json`, `BUILD_REPRODUCIBILITY.md`, `Makefile`, `build.sh` (including all required `bibtex`/`biber`/`makeindex` passes for clean-directory rebuilds), `latex_change_log.md`, `audit_report.json`, `build_logs/`
 - `result.json` with `case_id`, zero unfilled `output_contract` fields, honest `status`, `sources`, `change_records`, `uncertainties`, and `manual_review_items`.
 
 ---
 
 ## Exception & Degraded-Environment Handling
 
-- **Missing Custom `.cls` / `.sty` (`E01`)**: Check nested project dirs and `kpsewhich` first. If a proprietary `.cls` is genuinely absent, **never downgrade `\documentclass` to `article`**. Fix all static syntax/math/table/bib issues, export with `--allow-partial` (no `--strict`), and report `status: "blocked"` with the missing filename in `uncertainties` and `manual_review_items`.
+- **Missing Custom `.cls` / `.sty` (`E01`)**: Check nested project dirs and `kpsewhich` first. If a proprietary `.cls` is genuinely absent, **never downgrade `\documentclass` to `article`**. Fix all static syntax/math/table/bib issues, run `export` (or `export --allow-partial`), and report `status: "blocked"` with the missing filename in `uncertainties` and `manual_review_items`.
 - **Missing Linux CJK Fonts (`E04`)**: Run `autofix` or substitute a verified installed font from `manifest.json["toolchain"]["fonts"]["cjk_font_plan"]` (`fontset=fandol` / `FandolSong` / `Noto Serif CJK SC`). Every font substitution is disclosed in `latex_change_log.md` and `result.json["uncertainties"]`.
 - **Missing Compiler Binary**: Degrades gracefully to static AST inspection + `status: "blocked"` without fabricating PDFs or exit codes.

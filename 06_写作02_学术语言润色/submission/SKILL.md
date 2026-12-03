@@ -64,8 +64,8 @@ PYTHONDONTWRITEBYTECODE=1 python3 -B "$SKILL_DIR/scripts/polish_workflow.py" app
 - **Semantic Conservation**: Never upgrade hedging (`may suggest` -> `proves`), strip hedges, weaken confirmed claims, flip correlation (`associated with`) <-> causation (`causes`), or drop negation/null-significance/scope (`only`, `unless`, `did not significantly`).
 - **Auditable Ledger**: Use valid tags from `references/edit_taxonomy.md` and name the exact defect fixed (generic `"improved flow"` / `"润色表达"` fails audit). Set `needs_author_confirmation: true` with `confirmation_note` on ambiguity, glossary conflicts, hype softening (`Tier 5 -> 4`), suspected source typos, or `structural_chinglish_rewrite`.
 
-### Step 3 — Deterministic 8-Axis Audit & Surgical Repair (`audit`)
-Run the deterministic 8-axis auditor (`STRUCTURE`, `INVARIANT`, `HEDGING`, `CAUSALITY`, `POLARITY_SCOPE`, `TERMINOLOGY`, `REGISTER_HYPE`, `MINIMAL_EDIT_LEDGER`):
+### Step 3 — Deterministic 9-Axis Audit & Surgical Repair (`audit`)
+Run the deterministic 9-axis auditor (`STRUCTURE`, `GRAMMAR_CORRECTNESS`, `INVARIANT`, `HEDGING`, `CAUSALITY`, `POLARITY_SCOPE`, `TERMINOLOGY`, `REGISTER_HYPE`, `MINIMAL_EDIT_LEDGER`):
 
 ```bash
 PYTHONDONTWRITEBYTECODE=1 python3 -B "$SKILL_DIR/scripts/polish_workflow.py" audit \

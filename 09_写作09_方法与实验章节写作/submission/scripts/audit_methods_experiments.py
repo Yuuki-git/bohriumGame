@@ -8,17 +8,30 @@ import sys
 sys.dont_write_bytecode = True
 
 import argparse
+import configparser
+import json
+import math
 from pathlib import Path
 import re
+import tomllib
 from typing import Any
 
 from common import (
+    CANONICAL_PARAM_SPECS,
     REFERENCES_DIR,
     atomic_write_json,
     atomic_write_text,
+    canonicalize_param_key,
     load_json,
+    parse_scientific_value,
+    read_text_resilient,
     values_scientifically_equal,
 )
+
+try:
+    import yaml  # type: ignore
+except ImportError:  # pragma: no cover
+    yaml = None
 
 AXIS_NAMES = (
     "SIX_PILLAR_COMPLETENESS",
@@ -113,16 +126,581 @@ def _has_sentinel(val: Any) -> bool:
     return any(tok in s for tok in _SCAFFOLD_SENTINELS)
 
 
+_LINE_SPEC_RE = re.compile(
+    r"^[Ll]?(-?\d+)(?:\s*[-–—]\s*[Ll]?(-?\d+))?(?::\d+)?$"
+)
+_HASH_LINE_SPEC_RE = re.compile(
+    r"^[Ll](-?\d+)(?:\s*[-–—]\s*[Ll]?(-?\d+))?$"
+)
+_YAML_PARENT_KEY_RE = re.compile(
+    r"^(\s*)[\"']?([A-Za-z0-9_\-\u4e00-\u9fff]+)[\"']?\s*:\s*(?:[\{\[]\s*)?(?:#.*)?$"
+)
+_SIMPLE_KV_LINE_RE = re.compile(
+    r"^\s*(?:-\s*)?[\"']?([A-Za-z0-9_\-\u4e00-\u9fff]+)[\"']?\s*[:=]\s*(.+)$"
+)
+_INLINE_BINDING_RE = re.compile(
+    r"(?:--([A-Za-z0-9_\-]+)[ \t]+([^\s,;]+)|\b([A-Za-z_][A-Za-z0-9_\-]*)[ \t]*[:=][ \t]*(\[[^\]]*\]|\{[^\}]*\}|\"[^\"]*\"|'[^']*'|[^\s,;)\]]+))"
+)
+_SCI_TOK_RE = re.compile(
+    r"[+-]?\d+(?:\.\d+)?\s*(?:[×xX\*]|\\times|\\cdot)\s*10\s*\^\s*\{?\s*[+-]?\d+\s*\}?"
+)
+_POW10_TOK_RE = re.compile(r"(?<![0-9.])10\s*\^\s*\{?\s*[+-]?\d+\s*\}?")
+_RATIO_TOK_RE = re.compile(
+    r"(?<![A-Za-z0-9_.])(\d+(?:\.\d+)?\s*%?\s*(?:/|:)\s*\d+(?:\.\d+)?\s*%?(?:\s*(?:/|:)\s*\d+(?:\.\d+)?\s*%?)?)(?![A-Za-z0-9_.])"
+)
+_NUM_UNIT_TOK_RE = re.compile(
+    r"(?<![A-Za-z0-9_.])([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)"
+    r"(?:\s*(%|°[cC]|℃|mol/L|mmol/L|mM|μM|µM|uM|mg/mL|g/L|rpm|r/min|ms|minutes|mins|min|seconds|secs|sec|hours|hrs|hr|h|s|d|K|GB|MB|小时|分钟|秒))?"
+    r"(?![A-Za-z0-9_.])"
+)
+_BINARY_CONTAINER_SUFFIXES = frozenset({".pdf", ".docx", ".png", ".jpg", ".jpeg"})
+_STRUCTURED_CONFIG_SUFFIXES = frozenset({".yaml", ".yml", ".json", ".toml", ".ini", ".cfg", ".conf"})
+_GENERIC_KEY_STOPWORDS = frozenset({
+    "num", "max", "min", "val", "value", "set", "use", "the", "and", "for",
+    "param", "parameter", "config", "data", "dataset", "model", "training",
+    "train", "eval", "test", "global", "default", "section", "settings", "item",
+    "size", "rate", "count", "ratio", "dim", "type", "mode", "level",
+    "factor", "scale", "index", "limit", "number", "total", "prob",
+})
+_CANON_UNIT_DIMS: dict[str, str] = {
+    "temperature": "temp_c",
+    "duration": "time",
+    "concentration": "molar",
+    "rotation_speed": "rpm",
+}
+
+
+def _parse_source_locator(locator: str) -> dict[str, Any]:
+    """Parse a single source locator into file, line_start, optional line_end, and fragment."""
+    raw = str(locator or "").strip().strip("`").strip()
+    if not raw:
+        return {"raw": raw, "file": "", "line_start": None, "line_end": None, "fragment": ""}
+
+    if "#" in raw:
+        left, hash_part = raw.split("#", 1)
+    else:
+        left, hash_part = raw, ""
+    hash_part = hash_part.strip()
+
+    file_part = left.strip()
+    line_start: int | None = None
+    line_end: int | None = None
+    colon_suffix = ""
+
+    if ":" in file_part:
+        f_cand, c_rest = file_part.split(":", 1)
+        c_rest_clean = c_rest.strip()
+        m_line = _LINE_SPEC_RE.match(c_rest_clean)
+        if m_line:
+            file_part = f_cand.strip()
+            line_start = int(m_line.group(1))
+            if m_line.group(2) is not None:
+                line_end = int(m_line.group(2))
+        else:
+            file_part = f_cand.strip()
+            colon_suffix = c_rest_clean
+
+    fragment = ""
+    if hash_part:
+        m_hline = _HASH_LINE_SPEC_RE.match(hash_part)
+        if m_hline and line_start is None:
+            line_start = int(m_hline.group(1))
+            if m_hline.group(2) is not None:
+                line_end = int(m_hline.group(2))
+        else:
+            fragment = hash_part
+    if not fragment and colon_suffix:
+        fragment = colon_suffix
+
+    file_part = file_part.replace("\\", "/")
+    if file_part.startswith("./"):
+        file_part = file_part[2:]
+
+    return {
+        "raw": raw,
+        "file": file_part,
+        "line_start": line_start,
+        "line_end": line_end,
+        "fragment": fragment,
+    }
+
+
+def _looks_like_locator_token(token: str, valid_files: set[str] | None = None) -> bool:
+    p = _parse_source_locator(token)
+    if not p["file"]:
+        return False
+    if valid_files and p["file"] in valid_files:
+        return True
+    return bool(
+        p["line_start"] is not None
+        or p["fragment"]
+        or "/" in p["file"]
+        or re.search(r"\.[A-Za-z0-9]{1,8}$", p["file"])
+    )
+
+
+def _parse_source_locators(locator: str, valid_files: set[str] | None = None) -> list[dict[str, Any]]:
+    """Parse single or multi-locator strings (e.g., 'config.yaml:3; run.log:12' or 'config.yaml:3, train.py:18')."""
+    raw = str(locator or "").strip()
+    if not raw:
+        return []
+    parsed: list[dict[str, Any]] = []
+    for semi_chunk in raw.split(";"):
+        chunk = semi_chunk.strip()
+        if not chunk:
+            continue
+        if "," in chunk:
+            parts = [p.strip() for p in chunk.split(",") if p.strip()]
+            if len(parts) > 1 and _looks_like_locator_token(parts[0], valid_files):
+                first_p = _parse_source_locator(parts[0])
+                expanded: list[dict[str, Any]] = [first_p]
+                all_valid_split = True
+                prev_file = first_p["file"]
+                for sub in parts[1:]:
+                    if _LINE_SPEC_RE.match(sub) and prev_file:
+                        expanded.append(_parse_source_locator(f"{prev_file}:{sub}"))
+                    elif _looks_like_locator_token(sub, valid_files):
+                        sp = _parse_source_locator(sub)
+                        expanded.append(sp)
+                        prev_file = sp["file"]
+                    else:
+                        all_valid_split = False
+                        break
+                if all_valid_split:
+                    parsed.extend(expanded)
+                    continue
+        parsed.append(_parse_source_locator(chunk))
+    return parsed
+
+
 def _extract_file_from_locator(locator: str) -> str:
-    clean = locator.strip()
-    if "#" in clean:
-        clean = clean.split("#", 1)[0]
-    if ":" in clean:
-        clean = clean.split(":", 1)[0]
-    return clean.strip()
+    return _parse_source_locator(locator)["file"]
 
 
-def run_audit(work_dir: Path, strict: bool = False) -> dict[str, Any]:
+def _values_match(v1: Any, v2: Any, u1: str = "", u2: str = "") -> bool:
+    if values_scientifically_equal(v1, v2, u1, u2):
+        return True
+    if isinstance(v2, list) and len(v2) == 1:
+        if values_scientifically_equal(v1, v2[0], u1, u2):
+            return True
+    if isinstance(v1, list) and len(v1) == 1:
+        if values_scientifically_equal(v1[0], v2, u1, u2):
+            return True
+    return False
+
+
+def _param_aliases(ckey: str, row_name: str = "") -> set[str]:
+    c_raw = ckey.strip().lower()
+    if not c_raw or c_raw == "unknown":
+        return set()
+    c_norm = canonicalize_param_key(c_raw).lower()
+    aliases: set[str] = {c_raw, c_norm, c_raw.replace("_", "-"), c_raw.replace("_", " ")}
+    spec = CANONICAL_PARAM_SPECS.get(c_norm)
+    if spec:
+        for al in spec.get("aliases", []):
+            al_low = str(al).strip().lower()
+            if al_low:
+                aliases.add(al_low)
+                aliases.add(al_low.replace("_", "-"))
+                aliases.add(al_low.replace("_", " "))
+        for nm_key in ("name_en", "name_zh"):
+            nm = str(spec.get(nm_key) or "").strip().lower()
+            if nm:
+                aliases.add(nm)
+    if row_name and len(row_name.strip()) >= 2:
+        aliases.add(row_name.strip().lower())
+    return {a for a in aliases if a}
+
+
+def _key_matches_param(candidate_key: str, ckey: str, row_name: str = "") -> bool:
+    c_raw = ckey.strip().lower()
+    if not c_raw or c_raw == "unknown":
+        return True
+    cand_clean = candidate_key.strip().lower()
+    if not cand_clean:
+        return False
+    c_norm = canonicalize_param_key(c_raw).lower()
+    cand_norm = canonicalize_param_key(cand_clean).lower()
+    if cand_norm == c_norm or cand_clean == c_raw:
+        return True
+    if c_norm in CANONICAL_PARAM_SPECS and cand_norm in CANONICAL_PARAM_SPECS and c_norm != cand_norm:
+        return False
+    cand_leaf = cand_clean.split(".")[-1].split("/")[-1].lstrip("-")
+    if cand_leaf in _GENERIC_KEY_STOPWORDS and cand_leaf != c_raw:
+        return False
+    aliases_from_key = _param_aliases(ckey, "")
+    if cand_clean in aliases_from_key or cand_leaf in aliases_from_key:
+        return True
+    if row_name and cand_norm not in CANONICAL_PARAM_SPECS:
+        aliases_with_name = _param_aliases(ckey, row_name)
+        if cand_clean in aliases_with_name or cand_leaf in aliases_with_name:
+            return True
+    c_tokens = {
+        t for t in re.split(r"[^a-z0-9\u4e00-\u9fff]+", c_raw)
+        if len(t) >= 3 and t not in _GENERIC_KEY_STOPWORDS
+    }
+    cand_tokens = {
+        t for t in re.split(r"[^a-z0-9\u4e00-\u9fff]+", cand_leaf)
+        if len(t) >= 3 and t not in _GENERIC_KEY_STOPWORDS
+    }
+    return bool(c_tokens and cand_tokens and (c_tokens & cand_tokens))
+
+
+def _fact_matches_param_key(fact: dict[str, Any], ckey: str, row_name: str = "") -> bool:
+    c_raw = ckey.strip().lower()
+    if not c_raw or c_raw == "unknown":
+        return True
+    f_canon = str(fact.get("canonical_key") or "").strip()
+    f_raw = str(fact.get("raw_key") or "").strip()
+    return _key_matches_param(f_canon, ckey, row_name) or (
+        bool(f_raw) and _key_matches_param(f_raw, ckey, row_name)
+    )
+
+
+def _fact_line_bounds(fact: dict[str, Any]) -> tuple[int | None, int | None]:
+    parsed = _parse_source_locator(str(fact.get("locator") or ""))
+    ls = parsed["line_start"]
+    le = parsed["line_end"]
+    if ls is None and isinstance(fact.get("line_number"), int) and not isinstance(fact.get("line_number"), bool):
+        ls = int(fact["line_number"])
+    if ls is not None and le is None:
+        le = ls
+    return ls, le
+
+
+def _fact_matches_fragment(fact: dict[str, Any], fragment: str, raw_locator: str = "") -> bool:
+    frag_low = fragment.strip().lower()
+    if not frag_low:
+        return True
+    f_loc = str(fact.get("locator") or "").strip().lower()
+    if raw_locator and f_loc == raw_locator.strip().lower():
+        return True
+    f_parsed = _parse_source_locator(f_loc)
+    candidates = (
+        f_parsed["fragment"].lower(),
+        str(fact.get("key_path") or "").strip().lower(),
+        str(fact.get("raw_key") or "").strip().lower(),
+    )
+    for cand in candidates:
+        if not cand:
+            continue
+        if cand == frag_low:
+            return True
+        if "." not in frag_low and cand.split(".")[-1] == frag_low:
+            return True
+        if "." in frag_low and cand.endswith("." + frag_low):
+            return True
+    return False
+
+
+def _text_contains_scientific_value(text: str, val: Any, unit: str = "") -> bool:
+    """Check whether raw text contains val literally or in a scientifically equivalent form."""
+    if not text or val is None:
+        return False
+    val_str = str(val).strip()
+    if not val_str:
+        return False
+
+    parsed_val = parse_scientific_value(val, unit)
+    kind = parsed_val["kind"]
+
+    if kind == "ratio":
+        for m in _RATIO_TOK_RE.finditer(text):
+            if _values_match(val, m.group(1), unit, ""):
+                return True
+        # Support multi-value ratio blocks like [80, 10, 10] or train: 0.8 / val: 0.1 / test: 0.1
+        nums: list[float] = []
+        for m in _NUM_UNIT_TOK_RE.finditer(text):
+            try:
+                nums.append(float(m.group(1)))
+            except ValueError:
+                continue
+        k = len(parsed_val["parts"])
+        target_norm = parsed_val["normalized"]
+        if len(nums) >= k:
+            for start in range(len(nums) - k + 1):
+                sl = nums[start : start + k]
+                tot = sum(sl)
+                if tot > 0 and all(
+                    math.isclose(a / tot, b, rel_tol=1e-3, abs_tol=1e-3)
+                    for a, b in zip(sl, target_norm)
+                ):
+                    return True
+        return False
+
+    if kind == "list_num":
+        found_nums: list[float] = []
+        for m in _NUM_UNIT_TOK_RE.finditer(text):
+            try:
+                found_nums.append(float(m.group(1)))
+            except ValueError:
+                continue
+        return all(
+            any(math.isclose(fv, tv, rel_tol=1e-5, abs_tol=1e-9) for fv in found_nums)
+            for tv in parsed_val["values"]
+        )
+
+    if kind in ("number", "percentage"):
+        for m in _SCI_TOK_RE.finditer(text):
+            if _values_match(val, m.group(0), unit, ""):
+                return True
+        for m in _POW10_TOK_RE.finditer(text):
+            if _values_match(val, m.group(0), unit, ""):
+                return True
+        for m in _NUM_UNIT_TOK_RE.finditer(text):
+            tok = m.group(1) if not m.group(2) else f"{m.group(1)} {m.group(2)}"
+            if _values_match(val, tok, unit, ""):
+                return True
+        return False
+
+    if kind == "bool":
+        target_bool = "true" if parsed_val["value"] else "false"
+        return bool(re.search(rf"\b{target_bool}\b", text, re.IGNORECASE))
+
+    # String or list_str fallback
+    if len(val_str) >= 3 and val_str.lower() in text.lower():
+        return True
+    for tok in re.findall(r"[A-Za-z0-9_.\-/]+|[\u4e00-\u9fff]+", text):
+        if _values_match(val, tok, unit, ""):
+            return True
+    return False
+
+
+def _text_mentions_param_cue(text: str, ckey: str, row_name: str = "") -> bool:
+    c_raw = ckey.strip().lower()
+    if not c_raw or c_raw == "unknown":
+        return True
+    low = text.lower()
+    for al in _param_aliases(ckey, row_name):
+        if not al:
+            continue
+        if re.search(r"[\u4e00-\u9fff]", al):
+            if al in low:
+                return True
+        elif len(al) <= 3:
+            if re.search(rf"(?<![a-z0-9_]){re.escape(al)}(?![a-z0-9_])", low):
+                return True
+        else:
+            if al in low:
+                return True
+    # Physical-unit dimension cue (e.g., "180 °C" implies temperature even without word "temperature")
+    c_norm = canonicalize_param_key(c_raw).lower()
+    expected_dim = _CANON_UNIT_DIMS.get(c_norm)
+    if expected_dim:
+        for m in _NUM_UNIT_TOK_RE.finditer(text):
+            if m.group(2):
+                tok_parsed = parse_scientific_value(f"{m.group(1)} {m.group(2)}")
+                if tok_parsed.get("unit_dim") == expected_dim:
+                    return True
+    return False
+
+
+def _strip_unquoted_hash_comment(rhs: str) -> str:
+    in_quote: str | None = None
+    for idx, ch in enumerate(rhs):
+        if ch in ("'", '"') and (idx == 0 or rhs[idx - 1] != "\\"):
+            if in_quote is None:
+                in_quote = ch
+            elif in_quote == ch:
+                in_quote = None
+        elif ch == "#" and in_quote is None and (idx == 0 or rhs[idx - 1].isspace()):
+            return rhs[:idx].strip()
+    return rhs.strip()
+
+
+def _check_raw_lines_match(
+    file_lines: list[str],
+    ls: int,
+    le: int,
+    ckey: str,
+    val: Any,
+    row_unit: str,
+    row_name: str,
+    line_facts: list[dict[str, Any]],
+) -> bool:
+    """Verify raw text of lines [ls..le] corresponds to parameter (ckey, val)."""
+    cited_lines = file_lines[ls - 1 : le]
+    if not cited_lines:
+        return False
+
+    # If extracted facts on these lines already bound this exact parameter to a DIFFERENT value, reject
+    same_key_facts = [f for f in line_facts if _fact_matches_param_key(f, ckey, row_name)]
+    if same_key_facts and not any(
+        _values_match(val, f["value"], row_unit, str(f.get("unit", ""))) for f in same_key_facts
+    ):
+        return False
+
+    # Handle single-line YAML/JSON parent block key (e.g., "split:") with indented child lines
+    if ls == le:
+        first_line = cited_lines[0]
+        m_parent = _YAML_PARENT_KEY_RE.match(first_line)
+        if m_parent:
+            indent = len(m_parent.group(1))
+            hdr_key = m_parent.group(2)
+            # Cited parent key ITSELF must relate to the parameter (reject generic containers like "dataset:")
+            if not _key_matches_param(hdr_key, ckey, row_name):
+                return False
+            children: list[str] = []
+            for next_ln in file_lines[ls:]:
+                stripped = next_ln.strip()
+                if not stripped or stripped.startswith("#"):
+                    continue
+                next_indent = len(next_ln) - len(next_ln.lstrip(" \t"))
+                if next_indent > indent:
+                    children.append(next_ln)
+                    if len(children) >= 12:
+                        break
+                elif stripped in ("}", "},", "]", "],"):
+                    break
+                else:
+                    break
+            block_text = "\n".join([first_line, *children])
+            return _text_contains_scientific_value(block_text, val, row_unit)
+
+        # Single simple "key: value" or "key = value" line
+        m_kv = _SIMPLE_KV_LINE_RE.match(first_line)
+        if m_kv:
+            line_key = m_kv.group(1)
+            line_rhs = _strip_unquoted_hash_comment(m_kv.group(2))
+            has_second_kv = bool(re.search(r"[,;]\s*[A-Za-z_][A-Za-z0-9_\-]*\s*[:=]", line_rhs))
+            if not has_second_kv:
+                if not _key_matches_param(line_key, ckey, row_name):
+                    return False
+                return _text_contains_scientific_value(line_rhs, val, row_unit)
+
+    # Multi-line range or multi-KV / code / prose line
+    cited_text = "\n".join(cited_lines)
+    matched_bindings: list[str] = []
+    for m_b in _INLINE_BINDING_RE.finditer(cited_text):
+        k_tok = m_b.group(1) or m_b.group(3) or ""
+        v_tok = (m_b.group(2) or m_b.group(4) or "").strip().strip("'\"")
+        if k_tok and _key_matches_param(k_tok, ckey, row_name):
+            matched_bindings.append(v_tok)
+    if matched_bindings:
+        return any(
+            _values_match(val, v_tok, row_unit, "") or _text_contains_scientific_value(v_tok, val, row_unit)
+            for v_tok in matched_bindings
+        )
+
+    if not _text_mentions_param_cue(cited_text, ckey, row_name):
+        return False
+    return _text_contains_scientific_value(cited_text, val, row_unit)
+
+
+def _value_matches_structured_node(val: Any, node: Any, unit: str = "") -> bool:
+    if _values_match(val, node, unit, ""):
+        return True
+    parsed_val = parse_scientific_value(val, unit)
+    if parsed_val["kind"] == "ratio":
+        target_norm = parsed_val["normalized"]
+        nums: list[float] = []
+        if isinstance(node, dict):
+            # Prefer canonical train/val/test order when present
+            ordered_vals: list[Any] = []
+            for pref in ("train", "training", "val", "validation", "dev", "test", "testing"):
+                for k, v in node.items():
+                    if str(k).lower() == pref:
+                        ordered_vals.append(v)
+            raw_vals = ordered_vals if len(ordered_vals) == len(target_norm) else list(node.values())
+            for v in raw_vals:
+                if isinstance(v, (int, float)) and not isinstance(v, bool):
+                    nums.append(float(v))
+        elif isinstance(node, list):
+            for v in node:
+                if isinstance(v, (int, float)) and not isinstance(v, bool):
+                    nums.append(float(v))
+        if len(nums) == len(target_norm):
+            tot = sum(nums)
+            if tot > 0 and all(
+                math.isclose(a / tot, b, rel_tol=1e-3, abs_tol=1e-3)
+                for a, b in zip(nums, target_norm)
+            ):
+                return True
+    return False
+
+
+def _load_structured_config(file_path: Path) -> Any:
+    text, _, _ = read_text_resilient(file_path)
+    if text is None:
+        return None
+    suffix = file_path.suffix.lower()
+    try:
+        if suffix in (".yaml", ".yml") and yaml is not None:
+            return yaml.safe_load(text)
+        if suffix == ".json":
+            return json.loads(text)
+        if suffix == ".toml":
+            return tomllib.loads(text)
+        if suffix in (".ini", ".cfg", ".conf"):
+            cp = configparser.ConfigParser()
+            cp.read_string(text)
+            return {sec: dict(cp.items(sec)) for sec in cp.sections()}
+    except Exception:
+        return None
+    return None
+
+
+def _lookup_structured_fragment(parsed_obj: Any, fragment: str) -> tuple[bool, Any]:
+    if not isinstance(parsed_obj, dict) or not fragment:
+        return False, None
+    parts = [p for p in (fragment.split(".") if "." in fragment else fragment.split("/")) if p]
+    if not parts:
+        return False, None
+    cur: Any = parsed_obj
+    for seg in parts:
+        if not isinstance(cur, dict):
+            return False, None
+        if seg in cur:
+            cur = cur[seg]
+        else:
+            seg_low = seg.lower()
+            matched_k = next((k for k in cur if str(k).lower() == seg_low), None)
+            if matched_k is None:
+                return False, None
+            cur = cur[matched_k]
+    return True, cur
+
+
+def _check_text_anchor_fragment(
+    file_lines: list[str],
+    fragment: str,
+    val: Any,
+    row_unit: str,
+    ckey: str = "",
+    row_name: str = "",
+    ls: int | None = None,
+    le: int | None = None,
+) -> bool:
+    """Verify non-config anchor/id fragments (e.g., #sec:methods, #m_p2) in text/TeX/XML/MD files."""
+    if not file_lines or not fragment:
+        return False
+    frag_leaf = fragment.strip().split(".")[-1].split("/")[-1]
+    if ckey and canonicalize_param_key(frag_leaf).lower() in CANONICAL_PARAM_SPECS:
+        if not _key_matches_param(fragment, ckey, row_name):
+            return False
+    frag_esc = re.escape(fragment)
+    anchor_re = re.compile(
+        rf"(?:\\label\{{[^}}]*{frag_esc}[^}}]*\}}|\bid\s*=\s*[\"']{frag_esc}[\"']|^\s*#+\s+.*{frag_esc})",
+        re.IGNORECASE,
+    )
+    heading_boundary_re = re.compile(r"^\s*(?:#{1,6}\s+|\\(?:sub)*section\b|<sec\b)")
+    for idx, ln in enumerate(file_lines, start=1):
+        if anchor_re.search(ln):
+            if ls is not None:
+                eff_le = le if le is not None else ls
+                if not (ls <= idx <= eff_le):
+                    continue
+            window_end = idx
+            for probe in range(idx + 1, min(len(file_lines), idx + 30) + 1):
+                if heading_boundary_re.search(file_lines[probe - 1]):
+                    break
+                window_end = probe
+            if _check_raw_lines_match(file_lines, idx, window_end, ckey, val, row_unit, row_name, []):
+                return True
+    return False
+
+
+def run_audit(work_dir: Path, strict: bool = False, input_dir: Path | None = None) -> dict[str, Any]:
     """Execute 8-axis deterministic verification with Hard (CRITICAL/ERROR) vs Soft (WARNING) separation."""
     work_dir = work_dir.resolve()
     manifest = load_json(work_dir / "manifest.json")
@@ -145,12 +723,94 @@ def run_audit(work_dir: Path, strict: bool = False) -> dict[str, Any]:
             "remediation": remediation,
         })
 
-    valid_files = {f["relative_path"] for f in manifest.get("files", [])}
+    manifest_files = manifest.get("files", [])
+    file_entries_by_rel: dict[str, dict[str, Any]] = {f["relative_path"]: f for f in manifest_files}
+    valid_files = set(file_entries_by_rel.keys())
+
+    # Resolve relative_path -> actual source Path lazily for line-bounds and text provenance checks
+    candidate_roots: list[Path] = []
+    if input_dir is not None:
+        candidate_roots.append(input_dir.resolve())
+    if manifest.get("input_dir"):
+        candidate_roots.append(Path(str(manifest["input_dir"])))
+    candidate_roots.append(work_dir.parent / "input")
+    candidate_roots.append(Path("/input"))
+
+    file_paths_by_rel: dict[str, Path] = {}
+    for rel_path, entry in file_entries_by_rel.items():
+        resolved_path: Path | None = None
+        for pkey in ("source_path", "absolute_path", "path"):
+            raw_p = entry.get(pkey)
+            if raw_p:
+                cand = Path(str(raw_p))
+                if cand.is_file():
+                    resolved_path = cand
+                    break
+        if resolved_path is None:
+            for root_dir in candidate_roots:
+                cand = root_dir / rel_path
+                if cand.is_file():
+                    resolved_path = cand
+                    break
+        if resolved_path is not None:
+            file_paths_by_rel[rel_path] = resolved_path
+
+    file_lines_cache: dict[str, list[str] | None] = {}
+    structured_cfg_cache: dict[str, Any] = {}
+
+    def _is_text_source_file(rel_path: str) -> bool:
+        entry = file_entries_by_rel.get(rel_path, {})
+        if not entry.get("readable", True):
+            return False
+        if entry.get("encoding") == "binary_container":
+            return False
+        if Path(rel_path).suffix.lower() in _BINARY_CONTAINER_SUFFIXES:
+            return False
+        return True
+
+    def _get_file_lines(rel_path: str) -> list[str] | None:
+        if rel_path in file_lines_cache:
+            return file_lines_cache[rel_path]
+        if not _is_text_source_file(rel_path):
+            file_lines_cache[rel_path] = None
+            return None
+        fpath = file_paths_by_rel.get(rel_path)
+        if fpath is None:
+            file_lines_cache[rel_path] = None
+            return None
+        decoded, _, _ = read_text_resilient(fpath)
+        lines = decoded.splitlines() if decoded is not None else None
+        file_lines_cache[rel_path] = lines
+        return lines
+
+    def _get_file_line_count(rel_path: str) -> int | None:
+        lines = _get_file_lines(rel_path)
+        if lines is not None:
+            return len(lines)
+        lc = file_entries_by_rel.get(rel_path, {}).get("line_count")
+        if isinstance(lc, int) and not isinstance(lc, bool):
+            return lc
+        return None
+
+    def _get_structured_config(rel_path: str) -> Any:
+        if rel_path in structured_cfg_cache:
+            return structured_cfg_cache[rel_path]
+        fpath = file_paths_by_rel.get(rel_path)
+        if fpath is None or fpath.suffix.lower() not in _STRUCTURED_CONFIG_SUFFIXES:
+            structured_cfg_cache[rel_path] = None
+            return None
+        parsed_obj = _load_structured_config(fpath)
+        structured_cfg_cache[rel_path] = parsed_obj
+        return parsed_obj
+
     facts = extracted.get("facts", [])
-    valid_fact_ids = {f["fact_id"] for f in facts}
+    facts_by_id: dict[str, dict[str, Any]] = {f["fact_id"]: f for f in facts if f.get("fact_id")}
+    valid_fact_ids = set(facts_by_id.keys())
     facts_by_canon: dict[str, list[dict[str, Any]]] = {}
+    facts_by_file: dict[str, list[dict[str, Any]]] = {}
     for f in facts:
         facts_by_canon.setdefault(f["canonical_key"], []).append(f)
+        facts_by_file.setdefault(f["source_file"], []).append(f)
 
     # Extract all legitimate seed integers from facts
     extracted_seed_ints: set[int] = set()
@@ -230,9 +890,276 @@ def run_audit(work_dir: Path, strict: bool = False) -> dict[str, Any]:
     # -----------------------------------------------------------------------
     # Axis 2: ZERO_FABRICATED_PARAMETERS_AND_PROVENANCE
     # -----------------------------------------------------------------------
+    def _suggest_locators(
+        target_facts: list[dict[str, Any]],
+        ckey: str,
+        val: Any,
+        row_unit: str,
+        row_name: str,
+    ) -> list[str]:
+        exact_matches = [
+            str(f.get("locator") or f.get("source_file") or "")
+            for f in target_facts
+            if _values_match(val, f["value"], row_unit, str(f.get("unit", "")))
+            and _fact_matches_param_key(f, ckey, row_name)
+        ]
+        if exact_matches:
+            return list(dict.fromkeys(exact_matches))[:3]
+        if not ckey or ckey.lower() == "unknown":
+            val_matches = [
+                str(f.get("locator") or f.get("source_file") or "")
+                for f in target_facts
+                if _values_match(val, f["value"], row_unit, str(f.get("unit", "")))
+            ]
+            return list(dict.fromkeys(val_matches))[:3]
+        return []
+
+    def _value_exists_in_file(
+        src_file: str,
+        file_facts: list[dict[str, Any]],
+        file_lines: list[str] | None,
+        ckey: str,
+        val: Any,
+        row_unit: str,
+        row_name: str,
+        require_key_match: bool = False,
+    ) -> bool:
+        if any(
+            _values_match(val, f["value"], row_unit, str(f.get("unit", "")))
+            and _fact_matches_param_key(f, ckey, row_name)
+            for f in file_facts
+        ):
+            return True
+        if not require_key_match and any(
+            _values_match(val, f["value"], row_unit, str(f.get("unit", "")))
+            for f in file_facts
+        ):
+            return True
+        if file_lines:
+            for line_idx in range(1, len(file_lines) + 1):
+                if _check_raw_lines_match(file_lines, line_idx, line_idx, ckey, val, row_unit, row_name, []):
+                    return True
+        val_str = str(val).strip()
+        if val_str:
+            for f in file_facts:
+                if val_str in str(f.get("snippet") or "") and (
+                    not require_key_match or _fact_matches_param_key(f, ckey, row_name)
+                ):
+                    return True
+        return False
+
+    def _verify_single_param_locator(
+        ploc: dict[str, Any],
+        ckey: str,
+        val: Any,
+        row_unit: str,
+        row_name: str,
+    ) -> tuple[bool, str, str, str, str]:
+        """Verify one in-bounds parsed locator against src_file facts/lines/fragments.
+
+        Returns (matched, severity, code, message, remediation).
+        """
+        src_file = ploc["file"]
+        ls = ploc["line_start"]
+        le = ploc["line_end"] if ploc["line_end"] is not None else ls
+        frag = ploc["fragment"]
+        raw_loc = ploc["raw"]
+
+        file_facts = facts_by_file.get(src_file, [])
+        file_lines = _get_file_lines(src_file)
+        file_suggestions = _suggest_locators(file_facts, ckey, val, row_unit, row_name)
+        other_suggestions = _suggest_locators(
+            [f for f in facts if f["source_file"] != src_file], ckey, val, row_unit, row_name
+        )
+        sug_file_hint = f" Suggested valid locator(s) in '{src_file}': {', '.join(file_suggestions)}." if file_suggestions else ""
+        sug_other_hint = f" Matching fact(s) exist in other artifact(s): {', '.join(other_suggestions)}." if other_suggestions else ""
+
+        def _line_facts_in_range(start_l: int, end_l: int) -> list[dict[str, Any]]:
+            matched_lf: list[dict[str, Any]] = []
+            for f in file_facts:
+                fls, fle = _fact_line_bounds(f)
+                if fls is not None and fle is not None:
+                    if fls <= end_l and fle >= start_l:
+                        matched_lf.append(f)
+                elif str(f.get("locator") or "").strip().lower() == raw_loc.lower():
+                    matched_lf.append(f)
+            return matched_lf
+
+        def _format_cited_excerpt(start_l: int, end_l: int) -> str:
+            if not file_lines:
+                return ""
+            excerpt = " | ".join(ln.strip() for ln in file_lines[start_l - 1 : min(end_l, start_l + 2)])
+            if len(excerpt) > 120:
+                excerpt = excerpt[:117] + "..."
+            return f" (line text: '{excerpt}')" if excerpt else " (blank line)"
+
+        # Case 1: Line number/range specified (with or without fragment)
+        if ls is not None and le is not None:
+            line_facts = _line_facts_in_range(ls, le)
+            # Path 1: Extracted fact at [ls..le] matching value + key (+ fragment if specified)
+            for f in line_facts:
+                if (
+                    _values_match(val, f["value"], row_unit, str(f.get("unit", "")))
+                    and _fact_matches_param_key(f, ckey, row_name)
+                    and (not frag or _fact_matches_fragment(f, frag, raw_loc))
+                ):
+                    return True, "", "", "", ""
+
+            line_ok = any(
+                _values_match(val, f["value"], row_unit, str(f.get("unit", "")))
+                and _fact_matches_param_key(f, ckey, row_name)
+                for f in line_facts
+            ) or (
+                file_lines is not None
+                and _check_raw_lines_match(file_lines, ls, le, ckey, val, row_unit, row_name, line_facts)
+            )
+
+            if not frag:
+                if line_ok:
+                    return True, "", "", "", ""
+            else:
+                frag_ok = any(
+                    _fact_matches_fragment(f, frag, raw_loc)
+                    and _values_match(val, f["value"], row_unit, str(f.get("unit", "")))
+                    and _fact_matches_param_key(f, ckey, row_name)
+                    for f in line_facts
+                )
+                if not frag_ok:
+                    parsed_cfg = _get_structured_config(src_file)
+                    if parsed_cfg is not None:
+                        found_k, node_v = _lookup_structured_fragment(parsed_cfg, frag)
+                        if (
+                            found_k
+                            and _key_matches_param(frag, ckey, row_name)
+                            and _value_matches_structured_node(val, node_v, row_unit)
+                        ):
+                            frag_ok = True
+                    elif file_lines is not None and _check_text_anchor_fragment(
+                        file_lines, frag, val, row_unit, ckey, row_name, ls, le
+                    ):
+                        frag_ok = True
+                if line_ok and frag_ok:
+                    return True, "", "", "", ""
+                if line_ok and not frag_ok:
+                    return (
+                        False,
+                        "ERROR",
+                        "SOURCE_LOCATOR_KEY_MISMATCH",
+                        f"Source locator '{raw_loc}' fragment '#{frag}' does not match parameter '{ckey}'='{val}' in '{src_file}'.{sug_file_hint}",
+                        f"Update fragment '#{frag}' to the real key path/anchor in '{src_file}'.{sug_file_hint}",
+                    )
+
+            # Line did not match: distinguish file mismatch, fabricated value, vs wrong in-bounds line
+            if _value_exists_in_file(src_file, file_facts, file_lines, ckey, val, row_unit, row_name, require_key_match=True):
+                excerpt = _format_cited_excerpt(ls, le)
+                line_disp = f"{ls}-{le}" if ploc["line_end"] is not None else f"{ls}"
+                return (
+                    False,
+                    "ERROR",
+                    "SOURCE_LOCATOR_LINE_MISMATCH",
+                    f"Source locator '{raw_loc}' cites line {line_disp} of '{src_file}'{excerpt}, which does not contain parameter '{ckey}' value '{val}'.{sug_file_hint}",
+                    f"Point source_locator to the exact line in '{src_file}' where '{ckey}'='{val}' is defined.{sug_file_hint}",
+                )
+            if other_suggestions:
+                return (
+                    False,
+                    "ERROR",
+                    "SOURCE_LOCATOR_FILE_MISMATCH",
+                    f"Parameter '{ckey}' value '{val}' is not present in cited file '{src_file}' ('{raw_loc}').{sug_other_hint}",
+                    f"Cite the actual source file and line containing '{ckey}'='{val}'.{sug_other_hint}",
+                )
+            return (
+                False,
+                "CRITICAL",
+                "FABRICATED_PARAMETER_VALUE",
+                f"Parameter '{ckey}' value '{val}' could not be verified at '{raw_loc}' or in any extracted artifact.",
+                "Use the exact value extracted in extracted_facts.json or mark '[AUTHOR_CONFIRM: ...]' if unverified.",
+            )
+
+        # Case 2: Fragment/key-path only (no line number), e.g., file#data.split, file#m_p2, pdf:page_1_L2
+        if frag:
+            for f in file_facts:
+                if (
+                    _fact_matches_fragment(f, frag, raw_loc)
+                    and _values_match(val, f["value"], row_unit, str(f.get("unit", "")))
+                    and _fact_matches_param_key(f, ckey, row_name)
+                ):
+                    return True, "", "", "", ""
+
+            parsed_cfg = _get_structured_config(src_file)
+            if parsed_cfg is not None:
+                found_k, node_v = _lookup_structured_fragment(parsed_cfg, frag)
+                if found_k:
+                    if not _key_matches_param(frag, ckey, row_name):
+                        key_hints = [
+                            f"{f.get('locator', src_file)} (value={f.get('value')})"
+                            for f in file_facts
+                            if _fact_matches_param_key(f, ckey, row_name)
+                        ][:2]
+                        kh_txt = f" Actual '{ckey}' entry in '{src_file}': {', '.join(key_hints)}." if key_hints else ""
+                        return (
+                            False,
+                            "ERROR",
+                            "SOURCE_LOCATOR_KEY_MISMATCH",
+                            f"Source locator '{raw_loc}' key/fragment '#{frag}' refers to a different parameter than '{ckey}' (value '{val}') in '{src_file}'.{kh_txt}",
+                            f"Cite the actual key path for '{ckey}' in '{src_file}' (not '#{frag}').{kh_txt}",
+                        )
+                    if _value_matches_structured_node(val, node_v, row_unit):
+                        return True, "", "", "", ""
+            elif file_lines is not None and _check_text_anchor_fragment(
+                file_lines, frag, val, row_unit, ckey, row_name
+            ):
+                return True, "", "", "", ""
+
+            if _value_exists_in_file(src_file, file_facts, file_lines, ckey, val, row_unit, row_name, require_key_match=True):
+                return (
+                    False,
+                    "ERROR",
+                    "SOURCE_LOCATOR_KEY_MISMATCH",
+                    f"Source locator '{raw_loc}' key/fragment '#{frag}' does not match parameter '{ckey}'='{val}' in '{src_file}'.{sug_file_hint}",
+                    f"Cite a valid key path or anchor in '{src_file}'.{sug_file_hint}",
+                )
+            if other_suggestions:
+                return (
+                    False,
+                    "ERROR",
+                    "SOURCE_LOCATOR_FILE_MISMATCH",
+                    f"Parameter '{ckey}' value '{val}' is not present in cited file '{src_file}' ('{raw_loc}').{sug_other_hint}",
+                    f"Cite the actual source file and locator containing '{ckey}'='{val}'.{sug_other_hint}",
+                )
+            return (
+                False,
+                "CRITICAL",
+                "FABRICATED_PARAMETER_VALUE",
+                f"Parameter '{ckey}' value '{val}' could not be verified at '{raw_loc}' or in any extracted artifact.",
+                "Use the exact value extracted in extracted_facts.json or mark '[AUTHOR_CONFIRM: ...]' if unverified.",
+            )
+
+        # Case 3: Bare filename only (no line number, no fragment)
+        if _value_exists_in_file(src_file, file_facts, file_lines, ckey, val, row_unit, row_name, require_key_match=True):
+            return True, "", "", "", ""
+        if other_suggestions:
+            return (
+                False,
+                "ERROR",
+                "SOURCE_LOCATOR_FILE_MISMATCH",
+                f"Parameter '{ckey}' value '{val}' is not present in cited file '{src_file}' ('{raw_loc}').{sug_other_hint}",
+                f"Cite the actual source file and line containing '{ckey}'='{val}'.{sug_other_hint}",
+            )
+        return (
+            False,
+            "CRITICAL",
+            "FABRICATED_PARAMETER_VALUE",
+            f"Parameter '{ckey}' value '{val}' could not be verified against any extracted fact from '{src_file}'.",
+            "Use the exact value extracted in extracted_facts.json or mark '[AUTHOR_CONFIRM: ...]' if unverified.",
+        )
+
     param_table: list[dict[str, Any]] = draft.get("parameter_table") or []
     for idx, row in enumerate(param_table):
-        loc_label = f"parameter_table[{idx}]({row.get('canonical_key', 'unknown')})"
+        ckey = str(row.get("canonical_key") or "").strip()
+        row_name = str(row.get("name") or "").strip()
+        row_unit = str(row.get("unit") or "").strip()
+        loc_label = f"parameter_table[{idx}]({ckey or 'unknown'})"
         status = row.get("status", "verified")
         val = row.get("value")
         src_loc = str(row.get("source_locator") or "").strip()
@@ -250,8 +1177,8 @@ def run_audit(work_dir: Path, strict: bool = False) -> dict[str, Any]:
                 )
             continue
 
-        src_file = _extract_file_from_locator(src_loc)
-        if not src_file or src_file not in valid_files:
+        parsed_locs = _parse_source_locators(src_loc, valid_files)
+        if not parsed_locs or any(not p["file"] or p["file"] not in valid_files for p in parsed_locs):
             add_finding(
                 "ZERO_FABRICATED_PARAMETERS_AND_PROVENANCE",
                 "CRITICAL",
@@ -262,36 +1189,72 @@ def run_audit(work_dir: Path, strict: bool = False) -> dict[str, Any]:
             )
             continue
 
-        if fid and fid not in valid_fact_ids:
-            add_finding(
-                "ZERO_FABRICATED_PARAMETERS_AND_PROVENANCE",
-                "ERROR",
-                "UNKNOWN_FACT_ID",
-                loc_label,
-                f"Referenced fact_id '{fid}' does not exist in extracted_facts.json.",
-                "Use a valid fact_id from extracted_facts.json or omit invalid fact_id.",
-            )
+        cited_files = {p["file"] for p in parsed_locs}
 
-        ckey = str(row.get("canonical_key") or "").strip()
-        candidate_facts = facts_by_canon.get(ckey, [])
-        # Also allow matching against facts extracted from the cited source file
-        file_facts = [f for f in facts if f["source_file"] == src_file]
-        matched_fact = any(
-            values_scientifically_equal(val, cf["value"], str(row.get("unit", "")), cf["unit"])
-            for cf in (candidate_facts + file_facts)
-        )
-        if not matched_fact:
-            # Fallback: check if literal string appears in any snippet from that source file
-            val_str = str(val).strip()
-            in_snippet = bool(val_str) and any(val_str in f.get("snippet", "") for f in file_facts)
-            if not in_snippet:
+        # Validate fact_id existence and exact source_file + value + parameter-key alignment
+        if fid:
+            if fid not in valid_fact_ids:
                 add_finding(
                     "ZERO_FABRICATED_PARAMETERS_AND_PROVENANCE",
-                    "CRITICAL",
-                    "FABRICATED_PARAMETER_VALUE",
+                    "ERROR",
+                    "UNKNOWN_FACT_ID",
                     loc_label,
-                    f"Parameter '{ckey}' value '{val}' could not be verified against any extracted fact from '{src_file}' or canonical key '{ckey}'.",
-                    "Use the exact value extracted in extracted_facts.json or mark '[AUTHOR_CONFIRM: ...]' if unverified.",
+                    f"Referenced fact_id '{fid}' does not exist in extracted_facts.json.",
+                    "Use a valid fact_id from extracted_facts.json or omit invalid fact_id.",
+                )
+            else:
+                ref_fact = facts_by_id[fid]
+                ref_file = str(ref_fact.get("source_file") or "")
+                ref_val = ref_fact.get("value")
+                ref_unit = str(ref_fact.get("unit") or "")
+                if (
+                    ref_file not in cited_files
+                    or not _values_match(val, ref_val, row_unit, ref_unit)
+                    or not _fact_matches_param_key(ref_fact, ckey, row_name)
+                ):
+                    add_finding(
+                        "ZERO_FABRICATED_PARAMETERS_AND_PROVENANCE",
+                        "ERROR",
+                        "FACT_ID_MISMATCH",
+                        loc_label,
+                        f"Referenced fact_id '{fid}' points to '{ref_fact.get('locator', ref_file)}' "
+                        f"({ref_fact.get('canonical_key', 'unknown')}='{ref_val}'), "
+                        f"which does not match parameter '{ckey}'='{val}' at source_locator '{src_loc}'.",
+                        f"Align fact_id, canonical_key, source_locator, and value to the same extracted fact (e.g., '{ref_fact.get('locator', ref_file)}').",
+                    )
+
+        # Validate EVERY cited locator (line-bounds + exact locator-to-fact correspondence; never short-circuit)
+        for ploc in parsed_locs:
+            if ploc["line_start"] is not None:
+                ls = ploc["line_start"]
+                le = ploc["line_end"] if ploc["line_end"] is not None else ls
+                p_file = ploc["file"]
+                total_lines = _get_file_line_count(p_file)
+                is_oob = ls < 1 or le < ls or (total_lines is not None and (ls > total_lines or le > total_lines))
+                if is_oob:
+                    line_disp = f"{ls}-{le}" if ploc["line_end"] is not None else f"{ls}"
+                    tot_note = f"file '{p_file}' has {total_lines} line(s)" if total_lines is not None else f"invalid line range in '{p_file}'"
+                    file_sugs = _suggest_locators(facts_by_file.get(p_file, []), ckey, val, row_unit, row_name)
+                    sug_txt = f" Valid locator(s): {', '.join(file_sugs)}." if file_sugs else ""
+                    add_finding(
+                        "ZERO_FABRICATED_PARAMETERS_AND_PROVENANCE",
+                        "ERROR",
+                        "SOURCE_LOCATOR_LINE_OUT_OF_RANGE",
+                        loc_label,
+                        f"Source locator '{ploc['raw']}' cites line {line_disp}, which is out of range ({tot_note}).{sug_txt}",
+                        f"Replace '{ploc['raw']}' with an in-bounds line number in '{p_file}' (1..{total_lines if total_lines is not None else 'N'}).{sug_txt}",
+                    )
+                    continue
+
+            ok, sev, code, msg, rem = _verify_single_param_locator(ploc, ckey, val, row_unit, row_name)
+            if not ok:
+                add_finding(
+                    "ZERO_FABRICATED_PARAMETERS_AND_PROVENANCE",
+                    sev,
+                    code,
+                    loc_label,
+                    msg,
+                    rem,
                 )
 
     # Check seeds in experimental_setup.random_seeds_and_repeats
@@ -341,8 +1304,9 @@ def run_audit(work_dir: Path, strict: bool = False) -> dict[str, Any]:
     comp_env = (exp_setup.get("compute_or_instrument_environment") or {}).get("items") or []
     for idx, item in enumerate(comp_env):
         if item.get("status") == "verified" and not _has_author_confirm(item.get("specification", "")):
-            sref = _extract_file_from_locator(str(item.get("source_ref") or ""))
-            if not sref or sref not in valid_files:
+            raw_sref = str(item.get("source_ref") or "").strip()
+            sref_locs = _parse_source_locators(raw_sref, valid_files)
+            if not sref_locs or any(not p["file"] or p["file"] not in valid_files for p in sref_locs):
                 add_finding(
                     "ZERO_FABRICATED_PARAMETERS_AND_PROVENANCE",
                     "CRITICAL",
@@ -351,6 +1315,23 @@ def run_audit(work_dir: Path, strict: bool = False) -> dict[str, Any]:
                     f"Verified hardware/instrument item '{item.get('specification')}' lacks a valid source file locator.",
                     "Cite a valid file:line or mark status='author_confirmation_required'.",
                 )
+            else:
+                for p in sref_locs:
+                    if p["line_start"] is not None:
+                        ls = p["line_start"]
+                        le = p["line_end"] if p["line_end"] is not None else ls
+                        total_lines = _get_file_line_count(p["file"])
+                        if ls < 1 or le < ls or (total_lines is not None and (ls > total_lines or le > total_lines)):
+                            line_disp = f"{ls}-{le}" if p["line_end"] is not None else f"{ls}"
+                            tot_note = f"file '{p['file']}' has {total_lines} line(s)" if total_lines is not None else f"invalid line range in '{p['file']}'"
+                            add_finding(
+                                "ZERO_FABRICATED_PARAMETERS_AND_PROVENANCE",
+                                "ERROR",
+                                "SOURCE_LOCATOR_LINE_OUT_OF_RANGE",
+                                f"experimental_setup.compute_or_instrument_environment.items[{idx}]",
+                                f"Hardware/instrument source_ref '{raw_sref}' cites line {line_disp}, which is out of range ({tot_note}).",
+                                f"Cite an in-bounds line number for '{p['file']}'.",
+                            )
 
     # -----------------------------------------------------------------------
     # Axis 3: PROSE_TO_TABLE_NUMERIC_ALIGNMENT

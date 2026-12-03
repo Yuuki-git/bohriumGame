@@ -257,11 +257,39 @@ def render_manuscript_markdown(draft: dict[str, Any]) -> str:
     return "\n".join(lines).rstrip() + "\n"
 
 
-def render_parameter_provenance_files(draft: dict[str, Any], output_dir: Path) -> tuple[Path, Path]:
+def render_parameter_provenance_files(
+    draft: dict[str, Any],
+    output_dir: Path,
+    audit_report: dict[str, Any] | None = None,
+) -> tuple[Path, Path]:
     """Write parameter_provenance_table.md and parameter_provenance_table.csv."""
     md_path = output_dir / "parameter_provenance_table.md"
     csv_path = output_dir / "parameter_provenance_table.csv"
     rows = draft.get("parameter_table", [])
+
+    failed_param_codes: dict[int, list[str]] = {}
+    if isinstance(audit_report, dict):
+        for finding in audit_report.get("findings", []):
+            if (
+                finding.get("severity") in ("CRITICAL", "ERROR")
+                and finding.get("axis") == "ZERO_FABRICATED_PARAMETERS_AND_PROVENANCE"
+            ):
+                m_idx = re.match(r"^parameter_table\[(\d+)\]", str(finding.get("location") or ""))
+                if m_idx:
+                    failed_param_codes.setdefault(int(m_idx.group(1)), []).append(
+                        str(finding.get("code") or "AUDIT_ERROR")
+                    )
+
+    exported_rows: list[dict[str, Any]] = []
+    for idx, r in enumerate(rows):
+        row_out = dict(r)
+        if idx in failed_param_codes and row_out.get("status") == "verified":
+            codes_str = ", ".join(dict.fromkeys(failed_param_codes[idx]))
+            row_out["status"] = "unverified_audit_failed"
+            existing_note = str(row_out.get("notes") or "").strip()
+            audit_note = f"[AUDIT_FAILED: {codes_str}]"
+            row_out["notes"] = f"{existing_note} {audit_note}".strip() if existing_note else audit_note
+        exported_rows.append(row_out)
 
     headers = [
         "param_id", "canonical_key", "name", "symbol", "value",
@@ -270,7 +298,7 @@ def render_parameter_provenance_files(draft: dict[str, Any], output_dir: Path) -
     buf = io.StringIO()
     writer = csv.writer(buf, lineterminator="\n")
     writer.writerow(headers)
-    for r in rows:
+    for r in exported_rows:
         writer.writerow([r.get(h, "") for h in headers])
     atomic_write_text(csv_path, buf.getvalue())
 
@@ -280,7 +308,7 @@ def render_parameter_provenance_files(draft: dict[str, Any], output_dir: Path) -
         "| ID | Canonical Key | Name | Symbol | Value | Unit | Scope | Fact ID | Source Locator | Conflict ID | Status | Notes |",
         "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
     ]
-    for r in rows:
+    for r in exported_rows:
         md_lines.append(
             "| " + " | ".join(_md_cell(r.get(h, "")) for h in headers) + " |"
         )
@@ -1054,7 +1082,7 @@ def run_export(
             })
 
     # Companion deliverables (always emitted non-blockingly)
-    p_md, p_csv = render_parameter_provenance_files(draft, output_dir)
+    p_md, p_csv = render_parameter_provenance_files(draft, output_dir, audit_report=audit_report)
     repro_md = render_reproducibility_checklist(draft, output_dir)
     gap_md = render_gap_inquiry_checklist(draft, cg, output_dir)
     audit_md_out = output_dir / "audit_report.md"

@@ -966,6 +966,823 @@ def detect_chinglish_cues(text: str, patterns: Sequence[Dict[str, Any]]) -> List
     return hits
 
 
+_GRAMMAR_CLAUSE_BOUNDARY = (
+    r"(?:^|[,;:\n—–]\s+|[\(\[]\s*|"
+    r"\b(?:that|because|although|though|whereas|while|whether|unless|when|whenever|where|if|once)\s+)"
+)
+_GRAMMAR_CLAUSE_BOUNDARY_NO_THAT = (
+    r"(?:^|[,;:\n—–]\s+|[\(\[]\s*|"
+    r"\b(?:because|although|though|whereas|while|whether|unless|when|whenever|where|if|once)\s+)"
+)
+_GRAMMAR_CLAUSE_BOUNDARY_NO_SUBJUNCTIVE = (
+    r"(?:^|[,;:\n—–]\s+|[\(\[]\s*|"
+    r"\b(?:because|whereas|while|when|whenever|where|once)\s+)"
+)
+
+_GRAMMAR_STRICT_PLURAL_DETS = {
+    "these", "those", "both", "several", "many", "multiple", "numerous", "various",
+    "few", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten",
+}
+_GRAMMAR_PLURAL_DETS = _GRAMMAR_STRICT_PLURAL_DETS | {"the", "our", "their", "all", "such"}
+
+_GRAMMAR_PLURAL_NOUNS = (
+    "results|experiments|findings|models|observations|measurements|approaches|methods|studies|"
+    "samples|analyses|simulations|trials|tests|evaluations|comparisons|calculations|estimates|"
+    "predictions|metrics|parameters|variables|factors|features|values|scores|rates|curves|plots|"
+    "figures|tables|spectra|images|electrodes|catalysts|materials|compounds|alloys|films|layers|"
+    "particles|nanoparticles|structures|mechanisms|pathways|systems|networks|algorithms|"
+    "architectures|frameworks|baselines|benchmarks|datasets|authors|researchers|groups|papers|"
+    "articles|reports|limitations|challenges|issues|problems|differences|improvements|gains|"
+    "effects|trends|patterns|correlations|relationships|conditions|cases|scenarios|tasks|steps|"
+    "stages|components|modules|elements|properties|characteristics|behaviors|behaviours|"
+    "responses|signals|outputs|inputs|outcomes|conclusions|hypotheses|assumptions|constraints|"
+    "criteria|phenomena|devices|sensors|cells|molecules|atoms|ions|electrons|photons|peaks|"
+    "bands|channels|nodes|edges|clusters|vectors|matrices|tensors|equations|functions|"
+    "distributions|errors|residuals|uncertainties|deviations|intervals|thresholds|weights|"
+    "gradients|losses|objectives|policies|agents|strategies|protocols|procedures|techniques|"
+    "tools|pipelines|workflows|patients|subjects|participants|cohorts|controls|replicates|"
+    "specimens|substrates|solvents|reagents|polymers|membranes|coatings|fibers|fibres|crystals|"
+    "grains|pores|defects|interfaces|surfaces|regions|domains|zones|sites|states|phases|modes|"
+    "cycles|runs|batches|lots|variants|configurations|settings|hyperparameters|data"
+)
+
+_GRAMMAR_BARE_PAST_PLURAL_NOUNS = (
+    "electrodes|samples|catalysts|spectra|particles|nanoparticles|membranes|films|alloys|"
+    "compounds|specimens|patients|participants|simulations|measurements|experiments|results|"
+    "findings|models|observations|approaches|methods|parameters|datasets|baselines|benchmarks"
+)
+
+_GRAMMAR_SINGULAR_NOUNS = (
+    "result|study|method|model|finding|experiment|approach|paper|article|report|analysis|"
+    "observation|measurement|simulation|evaluation|comparison|framework|algorithm|architecture|"
+    "system|network|technique|procedure|protocol|pipeline|workflow|mechanism|pathway|process|"
+    "catalyst|electrode|sample|specimen|material|compound|alloy|film|layer|membrane|coating|"
+    "device|sensor|equation|function|metric|parameter|variable|factor|feature|distribution|"
+    "curve|figure|table|plot|spectrum|image|section|chapter|hypothesis|assumption|conclusion|"
+    "limitation|challenge|property|effect|trend|pattern|relationship|correlation|difference|"
+    "improvement|gain|strategy|policy|module|component|baseline|benchmark|dataset|investigation|"
+    "work|solution|design|formulation|implementation|scheme|setup|configuration|structure|"
+    "surface|interface|substrate|polymer|crystal|pore|defect|peak|signal|response|behavior|"
+    "behaviour|outcome|output"
+)
+
+_GRAMMAR_OPT_ADVERBS = (
+    r"(?:(?:clearly|strongly|consistently|significantly|substantially|markedly|notably|"
+    r"directly|indirectly|effectively|reliably|largely|generally|typically|often|usually|"
+    r"frequently|also|further|still|always|never|already|now|only|merely|simply|gradually|"
+    r"rapidly|dramatically|sharply|slightly|partially|fully|completely|closely|tightly|"
+    r"positively|negatively|independently|jointly|collectively|simultaneously|automatically|"
+    r"naturally|inherently|accurately|precisely|robustly)\s+)?"
+)
+
+_GRAMMAR_BASE_TO_3SG_PURE: Dict[str, str] = {
+    "show": "shows", "demonstrate": "demonstrates", "indicate": "indicates", "achieve": "achieves",
+    "confirm": "confirms", "suggest": "suggests", "require": "requires", "reveal": "reveals",
+    "exhibit": "exhibits", "imply": "implies", "prove": "proves", "verify": "verifies",
+    "validate": "validates", "establish": "establishes", "provide": "provides", "improve": "improves",
+    "reduce": "reduces", "enhance": "enhances", "maintain": "maintains", "retain": "retains",
+    "attain": "attains", "outperform": "outperforms", "exceed": "exceeds", "remain": "remains",
+    "become": "becomes", "appear": "appears", "seem": "seems", "depend": "depends", "rely": "relies",
+    "consist": "consists", "contain": "contains", "include": "includes", "exclude": "excludes",
+    "involve": "involves", "employ": "employs", "utilize": "utilizes", "utilise": "utilises",
+    "apply": "applies", "operate": "operates", "converge": "converges", "diverge": "diverges",
+    "correlate": "correlates", "correspond": "corresponds", "contribute": "contributes",
+    "reflect": "reflects", "illustrate": "illustrates", "clarify": "clarifies", "explain": "explains",
+    "describe": "describes", "summarize": "summarizes", "summarise": "summarises",
+    "identify": "identifies", "enable": "enables", "allow": "allows", "prevent": "prevents",
+    "avoid": "avoids", "mitigate": "mitigates", "eliminate": "eliminates", "resolve": "resolves",
+    "generate": "generates", "produce": "produces", "create": "creates", "induce": "induces",
+    "govern": "governs", "determine": "determines", "modify": "modifies", "vary": "varies",
+    "differ": "differs", "compare": "compares", "evaluate": "evaluates", "assess": "assesses",
+    "predict": "predicts", "compute": "computes", "calculate": "calculates", "analyze": "analyzes",
+    "investigate": "investigates", "examine": "examines", "explore": "explores",
+    "consider": "considers", "assume": "assumes", "suffer": "suffers", "perform": "performs",
+    "behave": "behaves", "respond": "responds", "adapt": "adapts", "generalize": "generalizes",
+    "generalise": "generalises", "extend": "extends", "expand": "expands", "combine": "combines",
+    "integrate": "integrates", "incorporate": "incorporates", "preserve": "preserves",
+    "conserve": "conserves", "protect": "protects", "ensure": "ensures", "represent": "represents",
+    "denote": "denotes", "characterize": "characterizes", "characterise": "characterises",
+    "quantify": "quantifies", "distinguish": "distinguishes", "detect": "detects",
+    "recognize": "recognizes", "recognise": "recognises", "observe": "observes", "obtain": "obtains",
+    "acquire": "acquires", "collect": "collects", "retrieve": "retrieves", "select": "selects",
+    "adopt": "adopts", "introduce": "introduces", "propose": "proposes", "deliver": "delivers",
+}
+
+_GRAMMAR_CAREFUL_3SG_TO_BASE: Dict[str, str] = {
+    "uses": "use", "reports": "report", "supports": "support", "yields": "yield",
+    "needs": "need", "leads": "lead", "causes": "cause", "drives": "drive",
+    "increases": "increase", "decreases": "decrease", "changes": "change",
+    "highlights": "highlight", "triggers": "trigger", "guarantees": "guarantee",
+    "addresses": "address", "affects": "affect", "influences": "influence",
+    "exhibits": "exhibit", "remains": "remain", "correlates": "correlate",
+}
+
+_GRAMMAR_EXTRA_PURE_3SG_TO_BASE: Dict[str, str] = {
+    "lacks": "lack", "fails": "fail", "succeeds": "succeed", "alters": "alter",
+    "leverages": "leverage", "exploits": "exploit", "separates": "separate",
+    "classifies": "classify", "prefers": "prefer",
+}
+
+_GRAMMAR_3SG_TO_BASE: Dict[str, str] = {
+    **{v: k for k, v in _GRAMMAR_BASE_TO_3SG_PURE.items()},
+    **_GRAMMAR_EXTRA_PURE_3SG_TO_BASE,
+    **_GRAMMAR_CAREFUL_3SG_TO_BASE,
+}
+
+_GRAMMAR_CAREFUL_3SG_SET = set(_GRAMMAR_CAREFUL_3SG_TO_BASE.keys())
+_GRAMMAR_PURE_3SG_TO_BASE: Dict[str, str] = {
+    k: v for k, v in _GRAMMAR_3SG_TO_BASE.items() if k not in _GRAMMAR_CAREFUL_3SG_SET
+}
+
+_GRAMMAR_SINGULAR_PROPER_NOUN_PHRASES = frozenset({
+    "united states",
+    "united states of america",
+    "united nations",
+    "united arab emirates",
+    "netherlands",
+    "philippines",
+    "bahamas",
+    "maldives",
+    "seychelles",
+    "comoros",
+    "marshall islands",
+    "solomon islands",
+    "cayman islands",
+    "virgin islands",
+    "falkland islands",
+    "canary islands",
+    "faroe islands",
+    "west indies",
+    "east indies",
+    "national institutes",
+    "national institutes of health",
+    "centers for disease control",
+    "national academies",
+    "bell labs",
+    "bell laboratories",
+    "scientific reports",
+    "nature methods",
+    "nature materials",
+    "nature communications",
+    "physical review letters",
+    "chemical reviews",
+    "accounts of chemical research",
+    "proceedings of the national academy",
+})
+
+_GRAMMAR_PP_EXTRA_DISALLOWED = frozenset({
+    "being", "having", "doing", "making", "using", "showing", "giving", "taking",
+})
+
+_GRAMMAR_DISALLOWED_MODS = {
+    "of", "in", "on", "for", "with", "by", "to", "at", "from", "as", "into", "onto",
+    "over", "under", "between", "among", "across", "through", "within", "without",
+    "about", "against", "than", "like", "and", "or", "nor", "but", "that", "which",
+    "who", "whom", "whose", "what", "when", "where", "while", "if", "unless", "until",
+    "since", "before", "after", "is", "are", "was", "were", "be", "been", "being",
+    "has", "have", "had", "do", "does", "did", "can", "could", "may", "might", "must",
+    "shall", "should", "will", "would", "the", "a", "an", "this", "these", "those",
+    "my", "our", "your", "his", "her", "its", "their", "no", "not", "one", "each",
+    "every", "either", "neither", "none", "any", "some", "more", "less", "fewer",
+    "most", "least", "very", "rather", "quite", "too", "so", "how", "why", "there", "here",
+}
+
+_GRAMMAR_SAFE_SINGULAR_MODS = {
+    "new", "novel", "proposed", "current", "present", "previous", "prior", "simple",
+    "main", "key", "first", "second", "third", "final", "overall", "primary", "initial",
+    "preliminary", "experimental", "numerical", "empirical", "theoretical", "computational",
+    "statistical", "comparative", "quantitative", "qualitative", "synthetic", "optical",
+    "thermal", "electrical", "chemical", "physical", "mechanical", "structural", "functional",
+    "clinical", "biological", "genetic", "molecular", "atomic", "linear", "nonlinear", "deep",
+    "neural", "hybrid", "robust", "efficient", "fast", "large", "small", "high", "low",
+    "single", "unified", "integrated", "combined", "modified", "improved", "enhanced",
+    "updated", "revised", "extended", "general", "specific", "standard", "conventional",
+    "traditional", "existing", "alternative", "additional", "further", "subsequent", "recent",
+    "original", "baseline", "control", "reference", "target", "average", "mean", "median",
+    "maximum", "minimum", "total", "local", "global", "spatial", "temporal", "dynamic",
+    "static", "direct", "indirect", "explicit", "implicit", "exact", "approximate",
+    "catalytic", "photocatalytic", "electrocatalytic", "layered", "thin", "thick", "clean",
+}
+
+_GRAMMAR_IRREGULAR_PLURALS = {
+    "criteria", "phenomena", "analyses", "hypotheses", "matrices", "indices",
+    "vertices", "axes", "spectra", "data", "mice", "children", "people",
+    "men", "women", "fungi", "bacteria", "nuclei", "stimuli", "radii", "loci",
+}
+_GRAMMAR_SINGULAR_S_ENDINGS = {
+    "series", "species", "means", "news", "bias", "gas", "glass", "brass",
+    "plus", "thus", "this", "its", "has", "was", "does", "is", "as", "yes",
+}
+
+_GRAMMAR_DOUBLED_WORD_SET = frozenset({
+    "the", "of", "in", "is", "to", "a", "an", "and", "or", "with", "from",
+    "are", "was", "were", "has", "have", "been", "this", "these", "those",
+    "our", "their", "which",
+})
+
+_GRAMMAR_DOUBLED_WORD_RE = re.compile(
+    r"(?<![A-Za-z0-9\-])(?P<w1>[A-Za-z]+)(?=[ \t]+(?P<w2>[a-z]+)\b(?![\-.0-9]))"
+)
+
+_GRAMMAR_LATIN_IN_PHRASE_RE = re.compile(
+    r"^[ \t]+(?:situ|vivo|vitro|silico|operando|utero|vacuo|planta|ovo|toto|extremis|absentia)\b",
+    re.I,
+)
+
+_GRAMMAR_VOWEL_SOUND_SET = frozenset({
+    "experiment", "experimental", "approach", "algorithm", "algorithmic", "equation", "analysis",
+    "analytical", "accuracy", "accurate", "architecture", "application", "approximation",
+    "assumption", "assessment", "attribute", "anomaly", "artifact", "artefact", "array", "assay",
+    "alloy", "atom", "atomic", "adsorption", "absorption", "activation", "aggregation", "alignment",
+    "alternative", "ablation", "abstract", "article", "author", "average", "aggregate", "angle",
+    "anode", "anion", "aqueous", "ambient", "amorphous", "anisotropic", "asymmetric", "asymptotic",
+    "automatic", "automated", "auxiliary", "additional", "adequate", "effective", "efficient",
+    "efficiency", "effect", "electrode", "electron", "electronic", "element", "embedding",
+    "empirical", "ensemble", "enthalpy", "entropy", "environment", "environmental", "enzyme",
+    "equilibrium", "error", "estimate", "estimation", "evaluation", "evidence", "evolution",
+    "exact", "example", "excess", "exchange", "excitation", "execution", "exothermic", "explicit",
+    "exponential", "extension", "external", "extra", "extreme", "ideal", "identical",
+    "identification", "image", "imaging", "impact", "impedance", "implementation", "implication",
+    "implicit", "improvement", "impurity", "increase", "increased", "increasing", "increment",
+    "incremental", "independent", "index", "indicator", "indirect", "individual", "induced",
+    "induction", "industrial", "inelastic", "inert", "inference", "infinite", "influence",
+    "information", "infrared", "initial", "injection", "inner", "input", "insight", "instability",
+    "instance", "instrument", "insulator", "integral", "integrated", "integration", "intensity",
+    "intensive", "interaction", "interactive", "interface", "interfacial", "interference",
+    "intermediate", "internal", "interpolation", "interpretation", "interval", "intervention",
+    "intrinsic", "introduction", "invariant", "inverse", "investigation", "ion", "ionic",
+    "irregular", "irreversible", "isolated", "isomer", "isotherm", "isothermal", "isotope",
+    "isotropic", "issue", "iteration", "iterative", "objective", "observation", "observed",
+    "obstacle", "occurrence", "offset", "onset", "open", "operating", "operation", "operational",
+    "operator", "optical", "optimal", "optimization", "optimisation", "optimized", "optimised",
+    "orbit", "orbital", "order", "ordered", "ordinary", "organic", "orientation", "origin",
+    "original", "orthogonal", "oscillation", "outcome", "outer", "outlier", "output", "overall",
+    "overfitting", "overlap", "overlapping", "overpotential", "overview", "oxidation", "oxide",
+    "oxygen", "unbiased", "uncertain", "uncertainty", "uncoated", "unconventional",
+    "underestimated", "underlying", "unexplored", "unsupervised", "untrained", "untreated",
+    "updated", "upper", "upward",
+})
+
+_GRAMMAR_CONSONANT_SOUND_SET = frozenset({
+    "method", "methodology", "model", "study", "paper", "result", "table", "figure", "sample",
+    "catalyst", "film", "layer", "membrane", "material", "compound", "device", "sensor", "system",
+    "network", "framework", "pipeline", "workflow", "protocol", "procedure", "technique",
+    "mechanism", "pathway", "process", "function", "parameter", "variable", "factor", "feature",
+    "metric", "value", "score", "rate", "curve", "plot", "spectrum", "section", "chapter",
+    "conclusion", "limitation", "challenge", "problem", "difference", "gain", "trend", "pattern",
+    "correlation", "relationship", "condition", "case", "scenario", "task", "step", "stage",
+    "component", "module", "property", "characteristic", "behavior", "behaviour", "response",
+    "signal", "baseline", "benchmark", "dataset", "database", "matrix", "vector", "tensor",
+    "gradient", "kernel", "node", "edge", "cluster", "graph", "tree", "forest", "classifier",
+    "regressor", "predictor", "detector", "encoder", "decoder", "transformer", "generator",
+    "discriminator", "simulator", "solver", "probe", "substrate", "solvent", "reagent", "polymer",
+    "crystal", "grain", "pore", "defect", "surface", "region", "domain", "zone", "site", "state",
+    "phase", "mode", "cycle", "run", "batch", "variant", "configuration", "setting", "threshold",
+    "weight", "bias", "loss", "penalty", "constraint", "criterion", "phenomenon", "range", "ratio",
+    "fraction", "proportion", "percentage", "margin", "gap", "shift", "drop", "peak", "band",
+    "channel", "noise", "wave", "field", "force", "load", "stress", "strain", "pressure",
+    "temperature", "voltage", "current", "power", "density", "capacity", "conductivity",
+    "resistivity", "stability", "durability", "selectivity", "sensitivity", "specificity",
+    "precision", "recall", "throughput", "latency", "bandwidth", "memory", "cost", "budget",
+    "tradeoff", "balance", "reduction", "decrease", "decline", "growth", "rise", "boost", "change",
+    "variation", "deviation", "distribution", "comparison", "combination", "collection", "subset",
+    "series", "sequence", "set", "pair", "group", "cohort", "control", "replicate", "specimen",
+    "patient", "subject", "participant", "new", "novel", "simple", "single", "standard",
+    "conventional", "traditional", "common", "typical", "general", "specific", "particular",
+    "clear", "strong", "weak", "large", "small", "major", "minor", "key", "main", "primary",
+    "secondary", "direct", "linear", "nonlinear", "deep", "neural", "convolutional", "recurrent",
+    "robust", "reliable", "stable", "consistent", "significant", "substantial", "marked",
+    "notable", "moderate", "slight", "minimal", "maximal", "rapid", "fast", "slow", "gradual",
+    "sharp", "broad", "narrow", "wide", "long", "short", "low", "detailed", "comprehensive",
+    "systematic", "quantitative", "qualitative", "comparative", "computational", "numerical",
+    "theoretical", "statistical", "mathematical", "physical", "chemical", "thermal", "mechanical",
+    "structural", "functional", "clinical", "biological", "genetic", "molecular", "catalytic",
+    "photocatalytic", "electrocatalytic", "synthetic", "practical", "feasible", "promising",
+    "preliminary", "subsequent", "previous", "prior", "recent", "current", "present", "future",
+    "potential", "possible", "plausible", "valid", "viable", "useful", "uniform", "unique",
+    "universal", "unit",
+})
+
+_GRAMMAR_ARTICLE_RE = re.compile(
+    r"(?:(?<=^)|(?<=\()|(?<=\[))(?P<art_cap>An?)(?=[ \t]+(?P<word_cap>[a-z]+)\b)|"
+    r"(?<![A-Za-z0-9\-])(?P<art_low>an?)(?=[ \t]+(?P<word_low>[a-z]+)\b)"
+)
+
+_GRAMMAR_COMPILED_CACHE: Optional[Dict[str, re.Pattern[str]]] = None
+
+
+def _get_grammar_regexes() -> Dict[str, re.Pattern[str]]:
+    global _GRAMMAR_COMPILED_CACHE
+    if _GRAMMAR_COMPILED_CACHE is not None:
+        return _GRAMMAR_COMPILED_CACHE
+    pl_det_alt = "|".join(sorted(_GRAMMAR_PLURAL_DETS))
+    v3sg_alt = "|".join(sorted(_GRAMMAR_3SG_TO_BASE.keys()))
+    v3sg_pure_alt = "|".join(sorted(_GRAMMAR_PURE_3SG_TO_BASE.keys()))
+    base_alt = "|".join(sorted(_GRAMMAR_BASE_TO_3SG_PURE.keys()))
+    short_pp = (
+        r"(?P<pp>(?P<prep>of|in|from|for|across|among)\s+"
+        r"(?:(?:the|this|that|these|those|our|their|its|his|her|a|an|each|every|all|both|"
+        r"several|many|multiple|various|such|one|two|three|four|five)\s+)?"
+        r"(?P<pp_nouns>[A-Za-z0-9][A-Za-z0-9\-]*(?:\s+[A-Za-z0-9][A-Za-z0-9\-]*){0,1}))\s+"
+    )
+    _GRAMMAR_COMPILED_CACHE = {
+        "plural_verb": re.compile(
+            _GRAMMAR_CLAUSE_BOUNDARY
+            + r"(?P<span>(?P<det>" + pl_det_alt + r")\s+"
+            + r"(?P<mods>(?:[A-Za-z][A-Za-z\-]*\s+){0,2})"
+            + r"(?P<noun>" + _GRAMMAR_PLURAL_NOUNS + r")\s+"
+            + r"(?P<adv>" + _GRAMMAR_OPT_ADVERBS + r")"
+            + r"(?P<verb>" + v3sg_alt + r"))\b",
+            re.I,
+        ),
+        "plural_pp_verb": re.compile(
+            _GRAMMAR_CLAUSE_BOUNDARY
+            + r"(?P<span>(?P<det>" + pl_det_alt + r")\s+"
+            + r"(?P<mods>(?:[A-Za-z][A-Za-z\-]*\s+){0,2})"
+            + r"(?P<noun>" + _GRAMMAR_PLURAL_NOUNS + r")\s+"
+            + short_pp
+            + r"(?P<adv>" + _GRAMMAR_OPT_ADVERBS + r")"
+            + r"(?P<verb>" + v3sg_pure_alt + r"))\b",
+            re.I,
+        ),
+        "plural_copula": re.compile(
+            _GRAMMAR_CLAUSE_BOUNDARY
+            + r"(?P<span>(?P<det>" + pl_det_alt + r")\s+"
+            + r"(?P<mods>(?:[A-Za-z][A-Za-z\-]*\s+){0,2})"
+            + r"(?P<noun>" + _GRAMMAR_PLURAL_NOUNS + r")\s+"
+            + r"(?P<adv>" + _GRAMMAR_OPT_ADVERBS + r")"
+            + r"(?P<verb>is|was|has|does))\b",
+            re.I,
+        ),
+        "plural_pp_copula": re.compile(
+            _GRAMMAR_CLAUSE_BOUNDARY
+            + r"(?P<span>(?P<det>" + pl_det_alt + r")\s+"
+            + r"(?P<mods>(?:[A-Za-z][A-Za-z\-]*\s+){0,2})"
+            + r"(?P<noun>" + _GRAMMAR_PLURAL_NOUNS + r")\s+"
+            + short_pp
+            + r"(?P<adv>" + _GRAMMAR_OPT_ADVERBS + r")"
+            + r"(?P<verb>is|was|has|does))\b",
+            re.I,
+        ),
+        "pronoun_copula": re.compile(
+            r"\b(?P<span>(?P<subj>they|we)[ \t]+(?P<verb>is|was|has|does))\b",
+            re.I,
+        ),
+        "bare_plural_was": re.compile(
+            r"^(?P<span>(?P<noun>" + _GRAMMAR_BARE_PAST_PLURAL_NOUNS + r")[ \t]+(?P<verb>was))\b",
+            re.I,
+        ),
+        "singular_bare": re.compile(
+            _GRAMMAR_CLAUSE_BOUNDARY_NO_THAT
+            + r"(?P<span>(?P<det>this|that|each|every|the|our|their|a|an)\s+"
+            + r"(?P<mod>(?:[A-Za-z][A-Za-z\-]*\s+)?)"
+            + r"(?P<noun>" + _GRAMMAR_SINGULAR_NOUNS + r")\s+"
+            + r"(?P<adv>" + _GRAMMAR_OPT_ADVERBS + r")"
+            + r"(?P<verb>" + base_alt + r"|have|do[ \t]+not))\b",
+            re.I,
+        ),
+        "singular_are": re.compile(
+            _GRAMMAR_CLAUSE_BOUNDARY
+            + r"(?P<span>(?P<det>this|that|each|every|the|our|their|a|an)\s+"
+            + r"(?P<mod>(?:[A-Za-z][A-Za-z\-]*\s+)?)"
+            + r"(?P<noun>" + _GRAMMAR_SINGULAR_NOUNS + r")\s+"
+            + r"(?P<adv>" + _GRAMMAR_OPT_ADVERBS + r")"
+            + r"(?P<verb>are))\b",
+            re.I,
+        ),
+        "singular_were": re.compile(
+            _GRAMMAR_CLAUSE_BOUNDARY_NO_SUBJUNCTIVE
+            + r"(?P<span>(?P<det>this|that|each|every|the|our|their|a|an)\s+"
+            + r"(?P<mod>(?:[A-Za-z][A-Za-z\-]*\s+)?)"
+            + r"(?P<noun>" + _GRAMMAR_SINGULAR_NOUNS + r")\s+"
+            + r"(?P<adv>" + _GRAMMAR_OPT_ADVERBS + r")"
+            + r"(?P<verb>were))\b",
+            re.I,
+        ),
+        "existential": re.compile(
+            r"\b(?P<span>(?P<there>there)[ \t]+(?P<cop>is|was)[ \t]+"
+            r"(?P<adv>(?:(?:still|also|currently|already|now|clearly|typically|generally|usually|"
+            r"often|frequently|only|merely|roughly|approximately|about|nearly|around)\s+)?)"
+            r"(?P<quant>several|many|multiple|numerous|various|both|two|three|four|five|six|seven|eight|nine|ten))"
+            r"(?![\-–—])"
+            r"(?P<tail>(?:[ \t]+[A-Za-z][A-Za-z\-]*){1,3})\b",
+            re.I,
+        ),
+    }
+    return _GRAMMAR_COMPILED_CACHE
+
+
+def _mask_non_prose_for_grammar(text: str) -> str:
+    """Mask math spans, code spans, URLs, quoted literals, and LaTeX commands before grammar checks."""
+    out = MATH_SPAN_RE.sub(" __MATH__ ", text)
+    out = re.sub(r"```[\s\S]*?```", " __CODE__ ", out)
+    out = re.sub(r"`[^`\n]+`", " __CODE__ ", out)
+    out = re.sub(r"https?://[^\s)\]}]+", " __URL__ ", out)
+    out = re.sub(r'"[^"\n]*"', " __QUOTE__ ", out)
+    out = re.sub(r"“[^”\n]*”", " __QUOTE__ ", out)
+    out = re.sub(r"(?<!\w)'[^'\n]{1,160}'(?!\w)", " __QUOTE__ ", out)
+    out = re.sub(r"(?<!\w)‘[^’\n]{1,160}’(?!\w)", " __QUOTE__ ", out)
+    out = re.sub(r"\\verb([^a-zA-Z\s]).*?\1", " __LATEX__ ", out)
+    out = re.sub(r"\\[A-Za-z]+\*?(?:\[[^\]]*\])*(?:\{[^{}]*\})*", " __LATEX__ ", out)
+    return out
+
+
+def _match_case(sample: str, replacement: str) -> str:
+    if not sample or not replacement:
+        return replacement
+    if sample.isupper():
+        return replacement.upper()
+    if sample[0].isupper():
+        return replacement[0].upper() + replacement[1:]
+    return replacement
+
+
+def _is_plausible_plural_noun_token(tok: str) -> bool:
+    low = tok.lower()
+    if low in _GRAMMAR_IRREGULAR_PLURALS:
+        return True
+    if low in _GRAMMAR_SINGULAR_S_ENDINGS or len(low) < 4:
+        return False
+    if not low.endswith("s"):
+        return False
+    if low.endswith(("ss", "us", "is", "ics")):
+        return False
+    return True
+
+
+def _is_singular_proper_noun_subject(
+    det_raw: str,
+    raw_mod_tokens: Sequence[str],
+    noun_raw: str,
+    pp_raw: str = "",
+) -> bool:
+    """Return True if a plural-in-form NP is a singular proper noun/entity (e.g. 'The United States')."""
+    base_phrase = " ".join([*raw_mod_tokens, noun_raw]).strip().lower()
+    full_phrase = f"{base_phrase} {pp_raw.strip().lower()}".strip() if pp_raw else base_phrase
+    if base_phrase in _GRAMMAR_SINGULAR_PROPER_NOUN_PHRASES or full_phrase in _GRAMMAR_SINGULAR_PROPER_NOUN_PHRASES:
+        return True
+    if any(
+        full_phrase.startswith(p + " ") or base_phrase.endswith(" " + p)
+        for p in _GRAMMAR_SINGULAR_PROPER_NOUN_PHRASES
+    ):
+        return True
+    if det_raw.lower() == "the" and noun_raw[:1].isupper() and not noun_raw.isupper():
+        return True
+    return False
+
+
+def detect_grammar_defects(text: str) -> List[Dict[str, str]]:
+    """Detect high-precision, unambiguous English academic grammatical defects on prose.
+
+    Masks math spans, LaTeX commands, quoted literals, URLs, and code spans before scanning
+    to ensure zero false positives on clean scientific text.
+    """
+    if not text or not re.search(r"[A-Za-z]", text):
+        return []
+
+    masked = _mask_non_prose_for_grammar(text)
+    rx = _get_grammar_regexes()
+    raw_hits: List[Tuple[int, int, Dict[str, str]]] = []
+
+    def _add(start: int, end: int, rule: str, matched: str, explanation: str, suggested_fix: str) -> None:
+        raw_hits.append(
+            (
+                start,
+                end,
+                {
+                    "rule": rule,
+                    "matched": matched,
+                    "explanation": explanation,
+                    "suggested_fix": suggested_fix,
+                },
+            )
+        )
+
+    # 1a. Plural subject + 3rd-person-singular lexical verb
+    for m in rx["plural_verb"].finditer(masked):
+        det_raw = m.group("det")
+        det_low = det_raw.lower()
+        noun_raw = m.group("noun")
+        noun_low = noun_raw.lower()
+        verb_raw = m.group("verb")
+        verb_low = verb_raw.lower()
+        raw_mod_tokens = [tok for tok in m.group("mods").split() if tok.strip()]
+        mod_tokens = [tok.lower() for tok in raw_mod_tokens]
+
+        if _is_singular_proper_noun_subject(det_raw, raw_mod_tokens, noun_raw):
+            continue
+        if noun_low == "data" and det_low not in _GRAMMAR_STRICT_PLURAL_DETS:
+            continue
+        if any(tok in _GRAMMAR_DISALLOWED_MODS for tok in mod_tokens):
+            continue
+        if det_low not in _GRAMMAR_STRICT_PLURAL_DETS and any(tok.endswith("ing") for tok in mod_tokens):
+            continue
+        if verb_low in _GRAMMAR_CAREFUL_3SG_SET:
+            if mod_tokens and det_low not in _GRAMMAR_STRICT_PLURAL_DETS:
+                continue
+            after = masked[m.end("span") :]
+            if re.match(r"^[ \t]+(?:of|are|were|have|can|may|might|will|would|could|should)\b", after, re.I):
+                continue
+
+        base_verb = _match_case(verb_raw, _GRAMMAR_3SG_TO_BASE[verb_low])
+        span = m.group("span")
+        fix = span[: -len(verb_raw)] + base_verb
+        subj_phrase = span[: -len(verb_raw)].strip()
+        _add(
+            m.start("span"),
+            m.end("span"),
+            "PLURAL_SUBJECT_SINGULAR_VERB",
+            span,
+            f"Plural subject '{subj_phrase}' disagrees with 3rd-person singular verb '{verb_raw}'.",
+            fix,
+        )
+
+    # 1b. Plural head subject + short prepositional phrase + pure 3rd-person-singular lexical verb
+    for m in rx["plural_pp_verb"].finditer(masked):
+        det_raw = m.group("det")
+        det_low = det_raw.lower()
+        noun_raw = m.group("noun")
+        noun_low = noun_raw.lower()
+        pp_raw = m.group("pp")
+        verb_raw = m.group("verb")
+        verb_low = verb_raw.lower()
+        raw_mod_tokens = [tok for tok in m.group("mods").split() if tok.strip()]
+        mod_tokens = [tok.lower() for tok in raw_mod_tokens]
+        pp_tokens = [tok.lower() for tok in m.group("pp_nouns").split() if tok.strip()]
+
+        if _is_singular_proper_noun_subject(det_raw, raw_mod_tokens, noun_raw, pp_raw):
+            continue
+        if noun_low == "data" and det_low not in _GRAMMAR_STRICT_PLURAL_DETS:
+            continue
+        if any(tok in _GRAMMAR_DISALLOWED_MODS for tok in mod_tokens):
+            continue
+        if det_low not in _GRAMMAR_STRICT_PLURAL_DETS and any(tok.endswith("ing") for tok in mod_tokens):
+            continue
+        if not pp_tokens or any(tok in _GRAMMAR_DISALLOWED_MODS or tok in _GRAMMAR_PP_EXTRA_DISALLOWED for tok in pp_tokens):
+            continue
+
+        base_verb = _match_case(verb_raw, _GRAMMAR_PURE_3SG_TO_BASE[verb_low])
+        span = m.group("span")
+        fix = span[: -len(verb_raw)] + base_verb
+        subj_phrase = span[: m.start("adv") - m.start("span")].strip()
+        _add(
+            m.start("span"),
+            m.end("span"),
+            "PLURAL_SUBJECT_SINGULAR_VERB",
+            span,
+            f"Plural subject '{subj_phrase}' disagrees with 3rd-person singular verb '{verb_raw}'.",
+            fix,
+        )
+
+    # 2a. Plural NP + singular copula/auxiliary (is/was/has/does)
+    copula_plural_map = {"is": "are", "was": "were", "has": "have", "does": "do"}
+    for m in rx["plural_copula"].finditer(masked):
+        det_raw = m.group("det")
+        det_low = det_raw.lower()
+        noun_raw = m.group("noun")
+        noun_low = noun_raw.lower()
+        verb_raw = m.group("verb")
+        verb_low = verb_raw.lower()
+        raw_mod_tokens = [tok for tok in m.group("mods").split() if tok.strip()]
+        mod_tokens = [tok.lower() for tok in raw_mod_tokens]
+
+        if _is_singular_proper_noun_subject(det_raw, raw_mod_tokens, noun_raw):
+            continue
+        if noun_low == "data" and det_low not in _GRAMMAR_STRICT_PLURAL_DETS:
+            continue
+        if any(tok in _GRAMMAR_DISALLOWED_MODS for tok in mod_tokens):
+            continue
+        if det_low not in _GRAMMAR_STRICT_PLURAL_DETS and any(tok.endswith("ing") for tok in mod_tokens):
+            continue
+
+        pl_verb = _match_case(verb_raw, copula_plural_map[verb_low])
+        span = m.group("span")
+        fix = span[: -len(verb_raw)] + pl_verb
+        subj_phrase = span[: -len(verb_raw)].strip()
+        _add(
+            m.start("span"),
+            m.end("span"),
+            "PLURAL_SUBJECT_SINGULAR_COPULA",
+            span,
+            f"Plural subject '{subj_phrase}' disagrees with singular auxiliary/copula '{verb_raw}'.",
+            fix,
+        )
+
+    # 2a-pp. Plural head NP + short prepositional phrase + singular copula/auxiliary (is/was/has/does)
+    for m in rx["plural_pp_copula"].finditer(masked):
+        det_raw = m.group("det")
+        det_low = det_raw.lower()
+        noun_raw = m.group("noun")
+        noun_low = noun_raw.lower()
+        pp_raw = m.group("pp")
+        verb_raw = m.group("verb")
+        verb_low = verb_raw.lower()
+        raw_mod_tokens = [tok for tok in m.group("mods").split() if tok.strip()]
+        mod_tokens = [tok.lower() for tok in raw_mod_tokens]
+        pp_tokens = [tok.lower() for tok in m.group("pp_nouns").split() if tok.strip()]
+
+        if _is_singular_proper_noun_subject(det_raw, raw_mod_tokens, noun_raw, pp_raw):
+            continue
+        if noun_low == "data" and det_low not in _GRAMMAR_STRICT_PLURAL_DETS:
+            continue
+        if any(tok in _GRAMMAR_DISALLOWED_MODS for tok in mod_tokens):
+            continue
+        if det_low not in _GRAMMAR_STRICT_PLURAL_DETS and any(tok.endswith("ing") for tok in mod_tokens):
+            continue
+        if not pp_tokens or any(tok in _GRAMMAR_DISALLOWED_MODS or tok in _GRAMMAR_PP_EXTRA_DISALLOWED for tok in pp_tokens):
+            continue
+
+        pl_verb = _match_case(verb_raw, copula_plural_map[verb_low])
+        span = m.group("span")
+        fix = span[: -len(verb_raw)] + pl_verb
+        subj_phrase = span[: m.start("adv") - m.start("span")].strip()
+        _add(
+            m.start("span"),
+            m.end("span"),
+            "PLURAL_SUBJECT_SINGULAR_COPULA",
+            span,
+            f"Plural subject '{subj_phrase}' disagrees with singular auxiliary/copula '{verb_raw}'.",
+            fix,
+        )
+
+    # 2b. Plural pronouns (They / We) + singular copula/auxiliary
+    for m in rx["pronoun_copula"].finditer(masked):
+        subj_raw = m.group("subj")
+        verb_raw = m.group("verb")
+        pl_verb = _match_case(verb_raw, copula_plural_map[verb_raw.lower()])
+        span = m.group("span")
+        fix = span[: -len(verb_raw)] + pl_verb
+        _add(
+            m.start("span"),
+            m.end("span"),
+            "PLURAL_SUBJECT_SINGULAR_COPULA",
+            span,
+            f"Plural pronoun '{subj_raw}' disagrees with singular auxiliary/copula '{verb_raw}'.",
+            fix,
+        )
+
+    # 2c. Sentence-initial bare plural academic noun + 'was' (e.g. 'Electrodes was annealed')
+    for m in rx["bare_plural_was"].finditer(masked):
+        noun_raw = m.group("noun")
+        verb_raw = m.group("verb")
+        span = m.group("span")
+        fix = span[: -len(verb_raw)] + _match_case(verb_raw, "were")
+        _add(
+            m.start("span"),
+            m.end("span"),
+            "PLURAL_SUBJECT_SINGULAR_COPULA",
+            span,
+            f"Plural subject '{noun_raw}' disagrees with singular past copula '{verb_raw}'.",
+            fix,
+        )
+
+    # 3a. Singular demonstrative/determiner + singular academic noun + bare plural verb / have / do not
+    for m in rx["singular_bare"].finditer(masked):
+        mod_raw = m.group("mod").strip()
+        if mod_raw and mod_raw.lower() not in _GRAMMAR_SAFE_SINGULAR_MODS:
+            continue
+        verb_raw = m.group("verb")
+        verb_low = re.sub(r"[ \t]+", " ", verb_raw.lower())
+        if verb_low == "exhibit":
+            after = masked[m.end("span") :]
+            if re.match(r"^[ \t]+(?:is|was|has|shows|displays)\b", after, re.I):
+                continue
+
+        if verb_low == "have":
+            sg_verb = _match_case(verb_raw, "has")
+        elif verb_low == "do not":
+            sg_verb = _match_case(verb_raw.split()[0], "does") + verb_raw[2:]
+        else:
+            sg_verb = _match_case(verb_raw, _GRAMMAR_BASE_TO_3SG_PURE[verb_low])
+
+        span = m.group("span")
+        fix = span[: -len(verb_raw)] + sg_verb
+        subj_phrase = span[: -len(verb_raw)].strip()
+        _add(
+            m.start("span"),
+            m.end("span"),
+            "SINGULAR_SUBJECT_PLURAL_VERB",
+            span,
+            f"Singular subject '{subj_phrase}' disagrees with plural/bare verb '{verb_raw}'.",
+            fix,
+        )
+
+    # 3b. Singular subject + 'are' / 'were' (with subjunctive exclusion on 'were')
+    for pat, expected_sg in ((rx["singular_are"], "is"), (rx["singular_were"], "was")):
+        for m in pat.finditer(masked):
+            mod_raw = m.group("mod").strip()
+            if mod_raw and mod_raw.lower() not in _GRAMMAR_SAFE_SINGULAR_MODS:
+                continue
+            verb_raw = m.group("verb")
+            span = m.group("span")
+            fix = span[: -len(verb_raw)] + _match_case(verb_raw, expected_sg)
+            subj_phrase = span[: -len(verb_raw)].strip()
+            _add(
+                m.start("span"),
+                m.end("span"),
+                "SINGULAR_SUBJECT_PLURAL_VERB",
+                span,
+                f"Singular subject '{subj_phrase}' disagrees with plural copula '{verb_raw}'.",
+                fix,
+            )
+
+    # 4. Existential agreement mismatch ('there is several/many/multiple/two/three ...')
+    for m in rx["existential"].finditer(masked):
+        quant_low = m.group("quant").lower()
+        tail_tokens = [t for t in m.group("tail").split() if t]
+        if quant_low == "many" and tail_tokens and tail_tokens[0].lower() == "a":
+            continue
+        if quant_low in ("multiple", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"):
+            if not any(_is_plausible_plural_noun_token(t) for t in tail_tokens):
+                continue
+        else:
+            # 'several', 'many', 'numerous', 'various', 'both' followed by plural noun or 'of'
+            if not (
+                (tail_tokens and tail_tokens[0].lower() == "of")
+                or any(_is_plausible_plural_noun_token(t) for t in tail_tokens)
+            ):
+                continue
+
+        cop_raw = m.group("cop")
+        pl_cop = _match_case(cop_raw, "are" if cop_raw.lower() == "is" else "were")
+        span = m.group("span")
+        there_raw = m.group("there")
+        rel_s = m.start("cop") - m.start("span")
+        rel_e = m.end("cop") - m.start("span")
+        fix = span[:rel_s] + pl_cop + span[rel_e:]
+        _add(
+            m.start("span"),
+            m.end("span"),
+            "EXISTENTIAL_AGREEMENT_MISMATCH",
+            span,
+            f"Existential '{there_raw} {cop_raw}' disagrees with plural quantifier '{m.group('quant')}'.",
+            fix,
+        )
+
+    # 5. Doubled consecutive function words ('the the', 'of of', 'in in', 'is is', 'to to', 'a a', etc.)
+    for m in _GRAMMAR_DOUBLED_WORD_RE.finditer(masked):
+        w1 = m.group("w1")
+        w2 = m.group("w2")
+        if w1.lower() != w2 or w2 not in _GRAMMAR_DOUBLED_WORD_SET or not w2.islower():
+            continue
+        start = m.start("w1")
+        end = m.end("w2")
+        if w2 == "in" and _GRAMMAR_LATIN_IN_PHRASE_RE.match(masked[end:]):
+            continue
+        span = masked[start:end]
+        _add(
+            start,
+            end,
+            "DOUBLED_CONSECUTIVE_WORD",
+            span,
+            f"Accidental doubled word '{span}'.",
+            w1,
+        )
+
+    # 6. Indefinite article mismatches ('a' + vowel-sound academic word; 'an' + consonant-sound academic word)
+    for m in _GRAMMAR_ARTICLE_RE.finditer(masked):
+        if m.group("art_cap") is not None:
+            art = m.group("art_cap")
+            word = m.group("word_cap")
+            start, end = m.start("art_cap"), m.end("word_cap")
+        else:
+            art = m.group("art_low")
+            word = m.group("word_low")
+            start, end = m.start("art_low"), m.end("word_low")
+        span = masked[start:end]
+        if art.lower() == "a" and word in _GRAMMAR_VOWEL_SOUND_SET:
+            fix = ("An " if art[0].isupper() else "an ") + word
+            _add(
+                start,
+                end,
+                "INDEFINITE_ARTICLE_MISMATCH",
+                span,
+                f"Indefinite article mismatch '{span}'; vowel-initial word '{word}' requires 'an'.",
+                fix,
+            )
+        elif art.lower() == "an" and word in _GRAMMAR_CONSONANT_SOUND_SET:
+            fix = ("A " if art[0].isupper() else "a ") + word
+            _add(
+                start,
+                end,
+                "INDEFINITE_ARTICLE_MISMATCH",
+                span,
+                f"Indefinite article mismatch '{span}'; consonant-initial word '{word}' requires 'a'.",
+                fix,
+            )
+
+    # Sort deterministically by position and drop overlapping duplicates
+    raw_hits.sort(key=lambda item: (item[0], -(item[1] - item[0]), item[2]["rule"]))
+    deduped: List[Dict[str, str]] = []
+    last_end = -1
+    for start, end, rec in raw_hits:
+        if start < last_end:
+            continue
+        deduped.append(rec)
+        last_end = end
+    return deduped
+
+
 def extract_acronyms(text: str) -> Tuple[List[Dict[str, str]], List[str]]:
     """Return (definitions, standalone_uses) in a sentence."""
     defs: List[Dict[str, str]] = []

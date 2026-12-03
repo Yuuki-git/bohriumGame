@@ -228,7 +228,7 @@ def run_audit(
         bib_entries_parsed = [er["parsed"] for er in existing_refs if er.get("parsed")]
         if not existing_refs and in_text_occurrences:
             add_issue("bidirectional_sync", "error", "missing_bibliography_section", "In-text author-year citations found, but manuscript has no References section.")
-        # Match every in-text author-year clause to bibliography entries
+        # Match every in-text author-year clause to bibliography entries (disambiguating single vs multi-author & year suffixes)
         matched_bib_indices: Set[int] = set()
         dangling_ay: List[str] = []
         for occ in in_text_occurrences:
@@ -237,7 +237,17 @@ def run_audit(
             for ay in occ["targets"]:
                 first_k = surname_to_latin_key({"family": ay["first_author"], "is_cjk": has_cjk(ay["first_author"])})
                 yr = ay["year"]
-                hit = False
+                yr_suf = (ay.get("year_suffix") or "").lower()
+                adisp = ay.get("author_display") or ""
+                has_etal = bool(re.search(r"(?:\bet\s+al\.?|等)\s*$", adisp, re.I))
+                second_k = ""
+                if not has_etal:
+                    p_two = re.split(r"\s+(?:and|&)\s+|和|、", adisp, maxsplit=1, flags=re.I)
+                    if len(p_two) == 2 and p_two[1].strip():
+                        second_k = surname_to_latin_key({"family": p_two[1].strip(), "is_cjk": has_cjk(p_two[1])})
+
+                best_idx: Optional[int] = None
+                best_score = -999.0
                 for idx, er in enumerate(existing_refs):
                     pr = er.get("parsed") or {}
                     p_yr = pr.get("year")
@@ -248,11 +258,43 @@ def run_audit(
                         (p_auths and surname_to_latin_key(p_auths[0]) == first_k and bool(first_k))
                         or (ay["first_author"].lower() in raw_l.lower())
                     )
-                    if yr_match and auth_match:
-                        matched_bib_indices.add(idx)
-                        hit = True
-                        break
-                if not hit:
+                    if not (yr_match and auth_match):
+                        continue
+                    sc = 1.0
+                    if yr_suf:
+                        if re.search(rf"\b{yr}{re.escape(yr_suf)}\b", raw_l, re.I):
+                            sc += 5.0
+                        else:
+                            sc -= 2.0
+                    elif re.search(rf"\b{yr}[a-z]\b", raw_l):
+                        sc -= 1.5
+                    # Disambiguate single-author Smith (2020) vs two-author Smith & Lee (2020) vs Smith et al. (2020)
+                    raw_has_etal = bool(re.search(r"\bet\s+al\.?|等", raw_l, re.I))
+                    if has_etal:
+                        if len(p_auths) >= 3 or raw_has_etal:
+                            sc += 3.0
+                        elif len(p_auths) == 2:
+                            sc += 1.0
+                    elif second_k:
+                        if len(p_auths) == 2 and surname_to_latin_key(p_auths[1]) == second_k:
+                            sc += 4.0
+                        elif len(p_auths) >= 2 and surname_to_latin_key(p_auths[1]) == second_k:
+                            sc += 3.0
+                        elif second_k in raw_l.lower():
+                            sc += 2.0
+                    else:
+                        if len(p_auths) == 1 and not raw_has_etal:
+                            sc += 3.0
+                        elif len(p_auths) == 2:
+                            sc += 1.0
+                    if idx not in matched_bib_indices:
+                        sc += 0.25
+                    if sc > best_score:
+                        best_score = sc
+                        best_idx = idx
+                if best_idx is not None:
+                    matched_bib_indices.add(best_idx)
+                else:
                     dangling_ay.append(ay["raw_clause"])
         if dangling_ay:
             add_issue("bidirectional_sync", "error", "dangling_author_year_citations", f"In-text author-year citations missing from References list: {dangling_ay}", {"clauses": dangling_ay})

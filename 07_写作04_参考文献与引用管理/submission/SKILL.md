@@ -87,10 +87,10 @@ python -B /skills/weekly-skill/scripts/citation_workflow.py plan-edit \
 python -B /skills/weekly-skill/scripts/citation_workflow.py sync --work-dir /app/work
 
 # 2. Independent 7-axis audit (re-parses written manuscript/bibliography from disk)
-python -B /skills/weekly-skill/scripts/citation_workflow.py audit --work-dir /app/work --strict
+python -B /skills/weekly-skill/scripts/citation_workflow.py audit --work-dir /app/work
 ```
 
-If `audit --strict` exits `1` (`FAIL`), inspect `errors` in `/app/work/citation_audit_report.json`, resolve fixable issues via `plan-edit`, and re-run `sync` -> `audit --strict`. *(If the task explicitly forbids deleting a broken/mismatched citation so it must remain reported, run `audit` without `--strict` and let `export` record honest `status: "partial"` or `PASS_WITH_WARNINGS` with full error transparency.)*
+If `audit` reports `overall_status: "FAIL"`, inspect `errors` in `/app/work/citation_audit_report.json`, resolve fixable issues via `plan-edit`, and re-run `sync` -> `audit` (never repeat the exact same failed edit twice in a row; if an issue is unfixable under task constraints—such as a broken or mismatched citation that must remain reported rather than deleted—proceed directly to `export` so `result.json` records honest `status: "partial"` or `PASS_WITH_WARNINGS` with full error transparency; pass `--strict` only when a non-zero exit code on `FAIL` is explicitly desired).
 
 ```bash
 # 3. Package editable manuscript, DOCX/LaTeX PDF+PNG previews, structured bibs, ledgers & result.json

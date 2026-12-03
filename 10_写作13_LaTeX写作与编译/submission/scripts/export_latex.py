@@ -25,43 +25,70 @@ from common import (
     write_json,
     write_utf8,
 )
-from compile_latex import write_reproducibility_suite
+from compile_latex import (
+    _detect_uses_index,
+    render_repro_build_sh,
+    render_repro_makefile,
+    write_reproducibility_suite,
+)
 from diagnose_latex import diagnose_project
 
 
 def _mirror_requested_outputs(
     output_dir: Path,
+    project_dir: Path,
     requested_outputs: List[str],
     main_tex_src: Optional[Path],
     primary_bib_src: Optional[Path],
     compiled_pdf_src: Optional[Path],
 ) -> List[str]:
-    """Mirror compiled PDF, main .tex, primary .bib, or doc artifacts to explicitly requested output paths."""
+    """Mirror explicitly requested outputs, resolving exact project_dir files before alias fallbacks."""
     mirrored: List[str] = []
+    seen = set()
+    proj_root = project_dir.resolve() if project_dir.exists() else None
     for rel_req in requested_outputs:
         norm = rel_req.strip().replace("\\", "/").lstrip("/")
-        if not norm or ".." in norm or norm.startswith("latex_src/") or norm in {"result.json"}:
+        if not norm or ".." in norm or norm.startswith("latex_src/") or norm in {"result.json"} or norm in seen:
             continue
         dst = output_dir / norm
-        if dst.exists():
-            continue
         suf = dst.suffix.lower()
         src: Optional[Path] = None
-        if suf == ".pdf" and compiled_pdf_src and compiled_pdf_src.exists():
+
+        # Keep newly compiled main PDF authoritative if requested directly by jobname (never clobber with stale input PDF)
+        if suf == ".pdf" and compiled_pdf_src and compiled_pdf_src.exists() and norm == compiled_pdf_src.name:
             src = compiled_pdf_src
-        elif suf == ".tex" and main_tex_src and main_tex_src.exists():
-            src = main_tex_src
-        elif suf == ".bib" and primary_bib_src and primary_bib_src.exists():
-            src = primary_bib_src
-        elif suf == ".md":
-            low = dst.name.lower()
-            if "change" in low and (output_dir / "latex_change_log.md").exists():
-                src = output_dir / "latex_change_log.md"
-            elif "repro" in low and (output_dir / "BUILD_REPRODUCIBILITY.md").exists():
-                src = output_dir / "BUILD_REPRODUCIBILITY.md"
+
+        # 1. Resolve exact relative path inside project_dir first (subfiles like chapters/methods.tex, .bib, .cls, .sty, etc.)
+        if src is None and proj_root is not None:
+            cand = project_dir / norm
+            try:
+                cand_res = cand.resolve()
+                cand_res.relative_to(proj_root)
+            except (OSError, ValueError):
+                cand_res = None
+            if cand_res is not None and cand.is_file() and not is_aux_artifact(cand):
+                src = cand
+
+        # 2. Alias fallback ONLY when norm does not match an actual file in project_dir
+        if src is None:
+            if suf == ".pdf" and compiled_pdf_src and compiled_pdf_src.exists():
+                src = compiled_pdf_src
+            elif suf == ".tex" and main_tex_src and main_tex_src.exists():
+                src = main_tex_src
+            elif suf == ".bib" and primary_bib_src and primary_bib_src.exists():
+                src = primary_bib_src
+            elif suf == ".md":
+                low = dst.name.lower()
+                if "change" in low and (output_dir / "latex_change_log.md").exists():
+                    src = output_dir / "latex_change_log.md"
+                elif "repro" in low and (output_dir / "BUILD_REPRODUCIBILITY.md").exists():
+                    src = output_dir / "BUILD_REPRODUCIBILITY.md"
+
         if src is not None:
-            dst.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(src, dst)
+            if not (dst.exists() and src.resolve() == dst.resolve()):
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(src, dst)
+            seen.add(norm)
             mirrored.append(norm)
     return mirrored
 
@@ -126,15 +153,19 @@ def export_deliverables(
                 if src.suffix.lower() == ".bib":
                     bib_candidates.append(src)
 
-    # Mirror primary main.tex and primary .bib to output root when non-conflicting
+    # Mirror primary main.tex and primary .bib to output root (refresh on every export)
     main_tex_rel = build_manifest.get("main_tex") or diagnostics.get("main_tex")
     main_tex_src: Optional[Path] = (project_dir / main_tex_rel) if (main_tex_rel and (project_dir / main_tex_rel).exists()) else None
     if main_tex_src is not None:
-        shutil.copy2(main_tex_src, output_dir / main_tex_src.name)
+        dst_main_tex = output_dir / main_tex_src.name
+        if not (dst_main_tex.exists() and main_tex_src.resolve() == dst_main_tex.resolve()):
+            shutil.copy2(main_tex_src, dst_main_tex)
 
     primary_bib_src: Optional[Path] = bib_candidates[0] if bib_candidates else None
-    if primary_bib_src is not None and not (output_dir / primary_bib_src.name).exists():
-        shutil.copy2(primary_bib_src, output_dir / primary_bib_src.name)
+    if primary_bib_src is not None:
+        dst_primary_bib = output_dir / primary_bib_src.name
+        if not (dst_primary_bib.exists() and primary_bib_src.resolve() == dst_primary_bib.resolve()):
+            shutil.copy2(primary_bib_src, dst_primary_bib)
 
     # 2. Export compiled PDF
     jobname = build_manifest.get("jobname") or (Path(main_tex_rel).stem if main_tex_rel else "main")
@@ -192,53 +223,43 @@ def export_deliverables(
     requested_outputs = list(manifest.get("requested_outputs", []))
     mirrored_outputs = _mirror_requested_outputs(
         output_dir=output_dir,
+        project_dir=project_dir,
         requested_outputs=requested_outputs,
         main_tex_src=main_tex_src,
         primary_bib_src=primary_bib_src,
         compiled_pdf_src=exported_pdf_path,
     )
 
-    # Top-level Makefile and build.sh targeting latex_src/ cleanly with TEXINPUTS/BIBINPUTS/BSTINPUTS
+    # Top-level Makefile and build.sh targeting latex_src/ (and flat clean dirs) via shared helpers
     engine = build_manifest.get("engine") or "pdflatex"
     bib_tool = build_manifest.get("bib_tool") or "none"
     tex_workdir = build_manifest.get("tex_workdir") or "."
     sub_cd = f"latex_src/{tex_workdir}" if tex_workdir not in ("", ".") else "latex_src"
     main_name = Path(main_tex_rel).name if main_tex_rel else "main.tex"
-    flags = "-interaction=nonstopmode -file-line-error -no-shell-escape -recorder"
-    env_mk = 'TEXINPUTS=".:$$PWD/latex_src//:" BIBINPUTS=".:$$PWD/latex_src//:" BSTINPUTS=".:$$PWD/latex_src//:" '
-    bib_mk = f"\t{env_mk}cd {sub_cd} && {bib_tool} {jobname}\n" if bib_tool in {"bibtex", "biber"} else ""
-    bib_sh = f'{bib_tool} "{jobname}"\n' if bib_tool in {"bibtex", "biber"} else ""
+    uses_index = _detect_uses_index(work_dir, build_manifest)
 
     write_utf8(
         output_dir / "Makefile",
-        (
-            f"# Reproducible Build Makefile for exported latex_src/\n"
-            f"ENGINE ?= {engine}\n"
-            f"LATEXFLAGS ?= {flags}\n\n"
-            f".PHONY: all clean\n\n"
-            f"all:\n"
-            f"\t{env_mk}cd {sub_cd} && $(ENGINE) $(LATEXFLAGS) {main_name}\n"
-            f"{bib_mk}"
-            f"\t{env_mk}cd {sub_cd} && $(ENGINE) $(LATEXFLAGS) {main_name}\n"
-            f"\t{env_mk}cd {sub_cd} && $(ENGINE) $(LATEXFLAGS) {main_name}\n\n"
-            f"clean:\n"
-            f"\tcd {sub_cd} && rm -f *.aux *.bbl *.bcf *.blg *.fls *.fdb_latexmk *.log *.out *.run.xml *.toc *.lof *.lot *.idx *.ind *.ilg *.synctex.gz\n"
+        render_repro_makefile(
+            engine=engine,
+            bib_tool=bib_tool,
+            main_name=main_name,
+            jobname=jobname,
+            target_subdir=sub_cd,
+            tex_workdir=tex_workdir,
+            uses_index=uses_index,
         ),
     )
     write_utf8(
         output_dir / "build.sh",
-        (
-            "#!/usr/bin/env bash\n"
-            "set -euo pipefail\n"
-            'ROOT_DIR="$(pwd)"\n'
-            'export TEXINPUTS=".:${ROOT_DIR}/latex_src//:${TEXINPUTS:-}:"\n'
-            'export BIBINPUTS=".:${ROOT_DIR}/latex_src//:${BIBINPUTS:-}:"\n'
-            'export BSTINPUTS=".:${ROOT_DIR}/latex_src//:${BSTINPUTS:-}:"\n'
-            f'cd "{sub_cd}"\n'
-            f'{engine} {flags} "{main_name}"\n'
-            f"{bib_sh}"
-            f'{engine} {flags} "{main_name}"\n'
-            f'{engine} {flags} "{main_name}"\n'
+        render_repro_build_sh(
+            engine=engine,
+            bib_tool=bib_tool,
+            main_name=main_name,
+            jobname=jobname,
+            target_subdir=sub_cd,
+            tex_workdir=tex_workdir,
+            uses_index=uses_index,
         ),
     )
 
@@ -309,10 +330,10 @@ def export_deliverables(
             f"{c['action']} {c['file']} (+{c['added_lines']}/-{c['removed_lines']})" for c in change_records
         ]
 
-    # Pick exact PDF deliverable path if output_contract requested a custom PDF filename
+    # Pick exact PDF deliverable path if output_contract requested a custom compiled PDF filename
     effective_pdf_for_contract = exported_pdf_rel
     for m_rel in mirrored_outputs:
-        if m_rel.lower().endswith(".pdf"):
+        if m_rel.lower().endswith(".pdf") and not ((project_dir / m_rel).is_file() and m_rel != exported_pdf_rel):
             effective_pdf_for_contract = m_rel
             break
 
@@ -358,6 +379,8 @@ def export_deliverables(
             "bib_tool": bib_tool,
             "bib_version": build_manifest.get("bib_version"),
             "bib_ok": build_manifest.get("bib_ok", True),
+            "index_tool": build_manifest.get("index_tool", "makeindex" if uses_index else "none"),
+            "ran_makeindex": bool(build_manifest.get("ran_makeindex", False)),
             "pass_count": build_manifest.get("pass_count", 0),
             "converged": build_manifest.get("converged", False),
             "pdf_sha256": build_manifest.get("pdf_inspection", {}).get("sha256"),

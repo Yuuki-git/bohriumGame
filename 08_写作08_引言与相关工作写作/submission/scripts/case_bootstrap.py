@@ -16,15 +16,25 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 from common import (
+    BIBLIOGRAPHIC_TYPES,
+    INLINE_LIT_KEYS,
+    INLINE_OWN_KEYS,
+    LIT_ROLE_HINTS,
     SUPPORTED_CITATION_STYLES,
+    compact_result_payload,
     detect_language,
     extract_document_text_and_tables,
+    extract_inline_literature_entries,
+    extract_inline_own_materials,
     has_cjk,
+    is_explicit_own_role,
+    is_file_path_ref,
     preserve_output_contract,
     probe_environment,
     read_json,
     read_text,
     sha256_file,
+    sha256_text,
     utc_now_iso,
     write_json_atomic,
 )
@@ -119,7 +129,7 @@ def _sniff_json_role(path: Path) -> Tuple[str, str, str]:
                 candidates = data[k]
                 break
     if candidates:
-        bib_keys = {"title", "author", "authors", "doi", "DOI", "venue", "journal", "year", "issued", "citekey", "work_id"}
+        bib_keys = {"title", "author", "authors", "doi", "DOI", "venue", "journal", "container-title", "year", "issued", "citekey", "work_id"}
         if any(len(set(it.keys()) & bib_keys) >= 2 for it in candidates[:5]):
             return ("literature_sources", "bibliography_file", "json_literature")
 
@@ -191,50 +201,75 @@ def classify_input_file(path: Path, explicit_map: Dict[str, str], input_dir: Pat
     return ("other", "other", ext.lstrip(".") or "unknown")
 
 
-def build_explicit_role_map(case_data: Dict[str, Any]) -> Dict[str, str]:
+def build_explicit_role_map(
+    case_data: Dict[str, Any],
+    input_dir: Optional[Path] = None,
+) -> Dict[str, str]:
     mapping: Dict[str, str] = {}
     own_keys = ("own_materials", "own_files", "manuscript_files", "method_files", "experiment_files")
-    lit_keys = ("literature_files", "bibliography_files", "reference_files", "related_papers", "library_files")
+    lit_keys = (
+        "literature_files", "bibliography_files", "reference_files",
+        "related_papers", "library_files", "references", "literature_sources", "bibliography",
+    )
     draft_keys = ("draft_files", "existing_draft", "draft_path")
+
+    def _looks_like_path_token(val: Any) -> bool:
+        if not isinstance(val, str):
+            return False
+        s = val.strip()
+        if not s or "\n" in s or "\r" in s or len(s) > 260:
+            return False
+        if input_dir is not None:
+            return is_file_path_ref(s, input_dir)
+        return is_file_path_ref(s, None) or (" " not in s)
 
     for k in own_keys:
         val = case_data.get(k)
         if isinstance(val, list):
             for x in val:
-                if isinstance(x, str):
-                    mapping[x] = "own_manuscript_materials"
-        elif isinstance(val, str):
-            mapping[val] = "own_manuscript_materials"
+                if _looks_like_path_token(x):
+                    mapping[x.strip()] = "own_manuscript_materials"
+        elif _looks_like_path_token(val):
+            mapping[val.strip()] = "own_manuscript_materials"
 
     for k in lit_keys:
         val = case_data.get(k)
         if isinstance(val, list):
             for x in val:
-                if isinstance(x, str):
-                    mapping[x] = "literature_sources"
-        elif isinstance(val, str):
-            mapping[val] = "literature_sources"
+                if _looks_like_path_token(x):
+                    mapping[x.strip()] = "literature_sources"
+        elif _looks_like_path_token(val):
+            mapping[val.strip()] = "literature_sources"
 
     for k in draft_keys:
         val = case_data.get(k)
         if isinstance(val, list):
             for x in val:
-                if isinstance(x, str):
-                    mapping[x] = "existing_draft"
-        elif isinstance(val, str):
-            mapping[val] = "existing_draft"
+                if _looks_like_path_token(x):
+                    mapping[x.strip()] = "existing_draft"
+        elif _looks_like_path_token(val):
+            mapping[val.strip()] = "existing_draft"
 
     mats = case_data.get("materials")
     if isinstance(mats, list):
         for item in mats:
             if isinstance(item, dict) and item.get("path"):
                 p = str(item["path"])
-                r = str(item.get("role") or item.get("type") or "").lower()
-                if any(w in r for w in ("bib", "ref", "lit", "prior", "related_paper")):
-                    mapping[p] = "literature_sources"
-                elif "draft" in r:
+                explicit_role = str(item.get("role") or "").strip().lower()
+                item_type = str(item.get("type") or "").strip().lower()
+                if "draft" in explicit_role:
                     mapping[p] = "existing_draft"
-                elif r:
+                elif is_explicit_own_role(explicit_role):
+                    mapping[p] = "own_manuscript_materials"
+                elif any(w in explicit_role for w in LIT_ROLE_HINTS):
+                    mapping[p] = "literature_sources"
+                elif "draft" in item_type:
+                    mapping[p] = "existing_draft"
+                elif is_explicit_own_role(item_type):
+                    mapping[p] = "own_manuscript_materials"
+                elif any(w in item_type for w in LIT_ROLE_HINTS) or item_type in BIBLIOGRAPHIC_TYPES:
+                    mapping[p] = "literature_sources"
+                elif explicit_role or item_type:
                     mapping[p] = "own_manuscript_materials"
     return mapping
 
@@ -244,8 +279,15 @@ def infer_writing_configuration(
     task_text: str,
     own_sample_text: str,
     own_files: List[Dict[str, Any]],
+    inline_own_meta: Optional[List[Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
-    combined = "\n".join([json.dumps(case_data, ensure_ascii=False), task_text or ""])
+    # Exclude inline material/reference payloads from metadata keyword sniffing so
+    # embedded venue names (e.g. "IEEE"/"Nature") or notes do not pollute config inference.
+    meta_case_data = {
+        k: v for k, v in case_data.items()
+        if k not in INLINE_OWN_KEYS and k not in INLINE_LIT_KEYS
+    }
+    combined = "\n".join([json.dumps(meta_case_data, ensure_ascii=False), task_text or ""])
     combined_l = combined.lower()
 
     # 1. Language detection
@@ -267,7 +309,10 @@ def infer_writing_configuration(
 
     # 2. Task mode detection
     explicit_mode = str(case_data.get("task_mode") or case_data.get("mode") or "").strip().lower()
-    has_existing_draft = any(f.get("subrole") == "existing_draft" for f in own_files)
+    has_existing_draft = (
+        any(f.get("subrole") == "existing_draft" for f in own_files)
+        or any(m.get("subrole") == "existing_draft" for m in (inline_own_meta or []))
+    )
     if explicit_mode in ("draft_both", "intro_only", "related_work_only", "revise_and_verify"):
         task_mode = explicit_mode
     elif re.search(r"(?:仅写相关工作|只写相关工作|only\s+(?:the\s+)?related\s+work|related\s+work\s+section\s+only)", combined_l):
@@ -388,7 +433,7 @@ def run_bootstrap(
     elif case_data.get("task") or case_data.get("prompt") or case_data.get("instructions"):
         task_text = str(case_data.get("task") or case_data.get("prompt") or case_data.get("instructions"))
 
-    explicit_map = build_explicit_role_map(case_data)
+    explicit_map = build_explicit_role_map(case_data, input_dir=input_dir)
     own_files: List[Dict[str, Any]] = []
     lit_files: List[Dict[str, Any]] = []
     other_files: List[Dict[str, Any]] = []
@@ -419,14 +464,59 @@ def run_bootstrap(
             else:
                 other_files.append(rec)
 
+    known_file_refs: Set[str] = set(skip_names)
+    for rec in own_files + lit_files + other_files:
+        known_file_refs.add(rec["rel_path"])
+        known_file_refs.add(rec["name"])
+
+    inline_own_records = extract_inline_own_materials(
+        case_data, input_dir=input_dir, known_files=known_file_refs
+    )
+    inline_lit_entries = extract_inline_literature_entries(
+        case_data, input_dir=input_dir, known_files=known_file_refs
+    )
+
+    inline_own_meta: List[Dict[str, Any]] = [
+        {
+            "source_file": rec["source_file"],
+            "key": rec["key"],
+            "subrole": rec["subrole"],
+            "format_hint": rec["format_hint"],
+            "char_count": len(rec["text"]),
+            "sha256": sha256_text(rec["text"]),
+        }
+        for rec in inline_own_records
+    ]
+
+    case_json_sha = sha256_file(case_json_path) if case_json_path.exists() else ""
+    lit_src_counts: Dict[str, int] = {}
+    for ent in inline_lit_entries:
+        for sf in ent.get("source_files") or ["case.json#references"]:
+            lit_src_counts[sf] = lit_src_counts.get(sf, 0) + 1
+    inline_lit_meta: List[Dict[str, Any]] = [
+        {
+            "source_file": sf,
+            "key": sf.split("#", 1)[1].split("[", 1)[0].split(".", 1)[0] if "#" in sf else "references",
+            "entries_count": cnt,
+            "format_hint": "inline_case_json",
+            "sha256": case_json_sha or sha256_text(sf),
+        }
+        for sf, cnt in lit_src_counts.items()
+    ]
+
     own_sample_chunks: List[str] = []
     for f in own_files[:3]:
         txt, _ = extract_document_text_and_tables(Path(f["path"]))
         if txt:
             own_sample_chunks.append(txt[:1500])
+    for rec in inline_own_records[:3]:
+        if rec["text"]:
+            own_sample_chunks.append(rec["text"][:1500])
     own_sample_text = "\n".join(own_sample_chunks)
 
-    config = infer_writing_configuration(case_data, task_text, own_sample_text, own_files)
+    config = infer_writing_configuration(
+        case_data, task_text, own_sample_text, own_files, inline_own_meta=inline_own_meta
+    )
     env_info = probe_environment(resources_yaml)
 
     case_id = str(case_data.get("case_id") or "case_001")
@@ -441,7 +531,9 @@ def run_bootstrap(
         "task_text": task_text,
         "configuration": config,
         "own_manuscript_materials": own_files,
+        "inline_own_materials": inline_own_meta,
         "literature_sources": lit_files,
+        "inline_literature_sources": inline_lit_meta,
         "other_files": other_files,
         "environment": env_info,
     }
@@ -450,18 +542,20 @@ def run_bootstrap(
     write_json_atomic(manifest_path, manifest)
 
     # Early honest partial checkpoint in output_dir/result.json
+    has_own_materials = bool(own_files or inline_own_meta)
+    has_lit_sources = bool(lit_files or inline_lit_meta)
     uncertainties: List[Dict[str, Any]] = []
-    if not own_files:
+    if not has_own_materials:
         uncertainties.append({
             "type": "missing_own_materials",
             "severity": "high",
-            "detail": "No own manuscript/method/experiment files detected in input directory; only task instructions/case metadata available.",
+            "detail": "No own manuscript/method/experiment files or inline case.json materials detected in input directory; only task instructions/case metadata available.",
         })
-    if not lit_files:
+    if not has_lit_sources:
         uncertainties.append({
             "type": "empty_literature_sources",
             "severity": "medium",
-            "detail": "No external bibliography or related-paper files detected yet; ingest stage will also check embedded references in own materials.",
+            "detail": "No external bibliography or inline case.json literature sources detected yet; ingest stage will also check embedded references in own materials.",
         })
     if not config["citation_style_explicit"]:
         uncertainties.append({
@@ -470,37 +564,104 @@ def run_bootstrap(
             "detail": f"Target venue/citation style was not explicitly specified; defaulting cleanly to '{config['citation_style']}'.",
         })
 
-    sources_summary = [
-        {"role": "own_material", "path": f["rel_path"], "sha256": f["sha256"]}
-        for f in own_files
-    ] + [
-        {"role": "literature_source", "path": f["rel_path"], "sha256": f["sha256"]}
-        for f in lit_files
-    ]
+    sources_summary = (
+        [
+            {"role": "own_material", "path": f["rel_path"], "sha256": f["sha256"]}
+            for f in own_files
+        ]
+        + [
+            {"role": "own_material", "path": m["source_file"], "sha256": m["sha256"]}
+            for m in inline_own_meta
+        ]
+        + [
+            {"role": "literature_source", "path": f["rel_path"], "sha256": f["sha256"]}
+            for f in lit_files
+        ]
+        + [
+            {"role": "literature_source", "path": m["source_file"], "sha256": m["sha256"]}
+            for m in inline_lit_meta
+        ]
+    )
 
-    partial_result = preserve_output_contract(case_data, {
-        "case_id": case_id,
-        "status": "partial",
-        "stage": "bootstrapped",
-        "summary": (
-            f"Bootstrapped case '{case_id}' ({config['language']}, mode={config['task_mode']}, "
-            f"style={config['citation_style']}): discovered {len(own_files)} own material file(s) "
-            f"and {len(lit_files)} literature source file(s). Writing & verification in progress."
-        ),
-        "primary_manuscript_output": "",
-        "sources": sources_summary,
-        "fact_and_source_mapping": {},
-        "uncertainty": uncertainties,
-        "change_records": [
-            {
-                "timestamp": utc_now_iso(),
-                "stage": "bootstrap",
-                "action": "Classified input materials, inferred writing configuration, and wrote early partial result checkpoint.",
-            }
-        ],
-        "artifacts": [],
-        "generated_at": utc_now_iso(),
-    })
+    own_total = len(own_files) + len(inline_own_meta)
+    lit_total = len(lit_files) + len(inline_lit_meta)
+    bootstrap_semantic = {
+        "introduction_and_related_work": "",
+        "manuscript": "",
+        "manuscript_text": "",
+        "draft": "",
+        "content": "",
+        "full_text": "",
+        "compiled_markdown": "",
+        "introduction": "",
+        "introduction_draft": "",
+        "intro_draft": "",
+        "intro_section": "",
+        "related_work": "",
+        "related_work_draft": "",
+        "related_work_section": "",
+        "literature_review": "",
+        "research_gaps": [],
+        "gaps": [],
+        "contributions": [],
+        "related_work_groups": [],
+        "taxonomy": [],
+        "comparison_matrix": [],
+        "references": [],
+        "bibliography": [],
+        "cited_works": [],
+        "citations": [],
+        "citation_map": {},
+        "citation_mapping": {},
+        "citation_ledger": {},
+        "uncertainties": uncertainties,
+        "epistemic_disclosures": uncertainties,
+        "unreported": uncertainties,
+        "missing_items": uncertainties,
+        "change_log": [],
+        "revisions": [],
+        "deliverables": [],
+        "output_files": [],
+        "files": [],
+        "verdict": "partial",
+        "audit_status": "partial",
+        "audit_passed": False,
+        "passed": False,
+        "total_errors": 0,
+        "error_count": 0,
+        "total_warnings": 0,
+        "cited_count": 0,
+    }
+    partial_result = preserve_output_contract(
+        case_data,
+        {
+            "case_id": case_id,
+            "status": "partial",
+            "stage": "bootstrapped",
+            "summary": (
+                f"Bootstrapped case '{case_id}' ({config['language']}, mode={config['task_mode']}, "
+                f"style={config['citation_style']}): discovered {own_total} own material source(s) "
+                f"({len(own_files)} file(s), {len(inline_own_meta)} inline) "
+                f"and {lit_total} literature source(s) "
+                f"({len(lit_files)} file(s), {len(inline_lit_meta)} inline). Writing & verification in progress."
+            ),
+            "primary_manuscript_output": "",
+            "sources": sources_summary,
+            "fact_and_source_mapping": {},
+            "uncertainty": uncertainties,
+            "change_records": [
+                {
+                    "timestamp": utc_now_iso(),
+                    "stage": "bootstrap",
+                    "action": "Classified input materials, inferred writing configuration, and wrote early partial result checkpoint.",
+                }
+            ],
+            "artifacts": [],
+            "generated_at": utc_now_iso(),
+        },
+        semantic_context=bootstrap_semantic,
+    )
+    partial_result = compact_result_payload(partial_result, max_bytes=58000)
     write_json_atomic(output_dir / "result.json", partial_result)
     return manifest
 
@@ -520,7 +681,9 @@ def main() -> int:
         "case_id": manifest["case_id"],
         "configuration": manifest["configuration"],
         "own_files_count": len(manifest["own_manuscript_materials"]),
+        "inline_own_count": len(manifest["inline_own_materials"]),
         "literature_files_count": len(manifest["literature_sources"]),
+        "inline_literature_count": len(manifest["inline_literature_sources"]),
         "manifest_path": str(Path(args.work_dir) / "manifest.json"),
     }, ensure_ascii=False, indent=2))
     return 0

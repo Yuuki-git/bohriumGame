@@ -19,6 +19,7 @@ from common import (
     classify_causality,
     classify_epistemic_strength,
     detect_chinglish_cues,
+    detect_grammar_defects,
     detect_hype_phrases,
     detect_spelling_variants,
     extract_acronyms,
@@ -757,6 +758,9 @@ def _build_batch_plan(
                         "scope_families": s["negation_scope"]["scope_families"],
                         "hype_flags": s["hype_flags"],
                         "chinglish_flags": [c["matched"] for c in s["chinglish_flags"]],
+                        "grammar_flags": [
+                            f"{g['matched']} -> {g['suggested_fix']}" for g in s.get("grammar_flags", [])
+                        ],
                     },
                 }
                 for s in cur
@@ -853,6 +857,7 @@ def segment_manuscript(work_dir: Path, max_sents_per_batch: int = 25, max_chars_
                         "negation_scope": extract_negation_scope(stext),
                         "hype_flags": detect_hype_phrases(stext, profile),
                         "chinglish_flags": detect_chinglish_cues(stext, chinglish_patterns),
+                        "grammar_flags": detect_grammar_defects(stext),
                         "acronyms_defined": defs,
                         "acronyms_used": uses,
                         "spelling_variants": detect_spelling_variants(stext),
@@ -896,6 +901,7 @@ def segment_manuscript(work_dir: Path, max_sents_per_batch: int = 25, max_chars_
             "total_batches": len(batch_plan),
             "sentences_with_hype": sum(1 for s in sentences_out if s["hype_flags"]),
             "sentences_with_chinglish": sum(1 for s in sentences_out if s["chinglish_flags"]),
+            "sentences_with_grammar_flags": sum(1 for s in sentences_out if s["grammar_flags"]),
             "sentences_with_hedging": sum(1 for s in sentences_out if s["epistemic"]["tier"] > 0),
             "sentences_with_correlation": sum(1 for s in sentences_out if s["causality"]["class"] in ("correlation", "mixed")),
             "sentences_with_negation_or_scope": sum(
@@ -925,6 +931,11 @@ def segment_manuscript(work_dir: Path, max_sents_per_batch: int = 25, max_chars_
                 {"sent_id": s["sent_id"], "flags": s["chinglish_flags"], "original": s["original"]}
                 for s in sentences_out
                 if s["chinglish_flags"]
+            ],
+            "grammar_sentences": [
+                {"sent_id": s["sent_id"], "flags": s["grammar_flags"], "original": s["original"]}
+                for s in sentences_out
+                if s["grammar_flags"]
             ],
         },
     )

@@ -57,7 +57,11 @@ CJK_SURNAME_PINYIN: Dict[str, str] = {
 CANONICAL_ENTRY_TYPES: Dict[str, str] = {
     "article": "journal_article",
     "journal_article": "journal_article",
+    "journal-article": "journal_article",
     "article-journal": "journal_article",
+    "article-magazine": "journal_article",
+    "article-newspaper": "journal_article",
+    "review": "journal_article",
     "jour": "journal_article",
     "ejour": "journal_article",
     "journal article": "journal_article",
@@ -67,6 +71,8 @@ CANONICAL_ENTRY_TYPES: Dict[str, str] = {
     "conference": "conference_paper",
     "conference_paper": "conference_paper",
     "paper-conference": "conference_paper",
+    "proceedings": "conference_paper",
+    "proceedings-article": "conference_paper",
     "conf": "conference_paper",
     "cpaper": "conference_paper",
     "conference paper": "conference_paper",
@@ -78,6 +84,8 @@ CANONICAL_ENTRY_TYPES: Dict[str, str] = {
     "incollection": "book_chapter",
     "inbook": "book_chapter",
     "book_chapter": "book_chapter",
+    "book-chapter": "book_chapter",
+    "chapter": "book_chapter",
     "chap": "book_chapter",
     "phdthesis": "thesis",
     "mastersthesis": "thesis",
@@ -139,6 +147,10 @@ def sha256_file(path: Path) -> str:
         for chunk in iter(lambda: f.read(65536), b""):
             h.update(chunk)
     return h.hexdigest()
+
+
+def sha256_text(text: str) -> str:
+    return hashlib.sha256((text or "").encode("utf-8")).hexdigest()
 
 
 def read_text(path: Path) -> str:
@@ -614,9 +626,13 @@ def parse_author_string(raw_author: str) -> List[Dict[str, str]]:
     s = clean_latex_markup(raw_author)
     if not s:
         return []
-    # Split on BibTeX ' and ' or Chinese/semicolon separators
-    if re.search(r"\s+and\s+", s, re.I):
-        parts = re.split(r"\s+and\s+", s, flags=re.I)
+    # Split on BibTeX ' and ' / APA ' & ' or Chinese/semicolon separators
+    if re.search(r"(?:,\s*|\s+)(?:and|&)\s+", s, re.I):
+        raw_parts = re.split(r",?\s+(?:and|&)\s+", s, flags=re.I)
+        parts = []
+        for rp in raw_parts:
+            # Handle multi-author APA prefix like 'Miller, L., Chen, W.'
+            parts.extend(re.split(r"(?<=\.)\s*,\s+", rp))
     elif ";" in s or "；" in s:
         parts = re.split(r"[;；]+", s)
     elif has_cjk(s) and ("," in s or "，" in s or "、" in s):
@@ -656,6 +672,8 @@ def make_canonical_entry(
     year = ym.group(1) if ym else ""
 
     authors_in = raw_fields.get("authors")
+    if authors_in is None:
+        authors_in = raw_fields.get("author")
     authors: List[Dict[str, str]] = []
     if isinstance(authors_in, list):
         for a in authors_in:
@@ -683,7 +701,10 @@ def make_canonical_entry(
         tw = title_word[0] if title_word else f"ref{fallback_idx:02d}"
         raw_key = f"{surname_to_slug(first_surname)}{year or 'nd'}{tw[:10]}"
 
-    raw_type = str(raw_fields.get("entry_type") or raw_fields.get("type") or "article").strip().lower()
+    raw_type_val = raw_fields.get("entry_type") or raw_fields.get("type")
+    if not raw_type_val and raw_fields.get("booktitle"):
+        raw_type_val = "inproceedings"
+    raw_type = str(raw_type_val or "article").strip().lower()
     entry_type = CANONICAL_ENTRY_TYPES.get(raw_type, "journal_article")
 
     venue = clean_latex_markup(str(
@@ -738,9 +759,9 @@ def make_canonical_entry(
         "venue": venue,
         "volume": str(raw_fields.get("volume") or "").strip(),
         "issue": str(raw_fields.get("issue") or raw_fields.get("number") or "").strip(),
-        "pages": str(raw_fields.get("pages") or "").strip().replace("--", "-"),
+        "pages": str(raw_fields.get("pages") or raw_fields.get("page") or "").strip().replace("--", "-"),
         "doi": doi,
-        "url": str(raw_fields.get("url") or "").strip(),
+        "url": str(raw_fields.get("url") or raw_fields.get("URL") or "").strip(),
         "abstract_or_notes": abstract_or_notes,
         "problem_setting_hint": str(raw_fields.get("problem_setting") or "").strip(),
         "method_route_hint": str(raw_fields.get("method_route") or "").strip(),
@@ -1059,6 +1080,77 @@ def parse_json_literature(data: Any, source_file: str) -> List[Dict[str, Any]]:
     return out
 
 
+def parse_single_formatted_ref(
+    raw_line: str,
+    source_file: str,
+    fallback_idx: int = 1,
+) -> Optional[Dict[str, Any]]:
+    s = (raw_line or "").strip()
+    if not s:
+        return None
+    body = re.sub(r"^(?:\[\d+\]|\d+\.|[-*+])\s+", "", s).strip()
+    if not body:
+        return None
+
+    doi = ""
+    dm = re.search(r"(?:doi\s*[:：]\s*|https?://(?:dx\.)?doi\.org/)(10\.\d{4,9}/[^\s,;]+)", body, re.I)
+    if dm:
+        doi = dm.group(1).rstrip(".")
+
+    ym = re.search(r"\b(19\d{2}|20\d{2})\b", body)
+    year = ym.group(1) if ym else ""
+    authors_part = ""
+    title_part = ""
+    venue_part = ""
+    entry_type = "journal_article"
+
+    m_apa = re.match(r"^([^\(]+?)\s*\(\s*(19\d{2}|20\d{2})[a-z]?\s*\)\.?\s*([^\.]+?)(?:\.\s*(.*))?$", body)
+    m_ieee = re.match(r'^([^"“]+?),\s*["“]([^"”]+)["”],?\s*(.*)$', body)
+    m_gbt = re.match(r"^([^.。]+?)[.。]\s*([^.。]+?)\[(J|C|M|D|R|S|P|EB/OL)\][.。]?\s*(.*)$", body, re.I)
+
+    if m_apa:
+        authors_part = m_apa.group(1).strip().rstrip(".")
+        year = m_apa.group(2)
+        title_part = m_apa.group(3).strip().rstrip(".")
+        venue_part = (m_apa.group(4) or "").strip()
+    elif m_ieee:
+        authors_part = m_ieee.group(1).strip().rstrip(",")
+        title_part = m_ieee.group(2).strip().rstrip(",.")
+        venue_part = m_ieee.group(3).strip()
+    elif m_gbt:
+        authors_part = m_gbt.group(1).strip()
+        title_part = m_gbt.group(2).strip()
+        code = m_gbt.group(3).lower()
+        entry_type = CANONICAL_ENTRY_TYPES.get(code, "journal_article")
+        venue_part = m_gbt.group(4).strip()
+    else:
+        segs = [x.strip() for x in re.split(r"\.\s+|．\s*|。\s*", body) if x.strip()]
+        if len(segs) >= 3:
+            authors_part = segs[0]
+            title_part = re.sub(r"\[(?:J|C|M|D|R|S|P|EB/OL)\]$", "", segs[1], flags=re.I).strip()
+            venue_part = ". ".join(segs[2:])
+        elif len(segs) == 2:
+            authors_part = segs[0]
+            title_part = re.sub(r"\[(?:J|C|M|D|R|S|P|EB/OL)\]$", "", segs[1], flags=re.I).strip()
+        elif year or len(body) >= 12:
+            title_part = body
+
+    if not title_part and not authors_part:
+        return None
+    if not entry_type or entry_type == "journal_article":
+        if re.search(r"\b(?:proc\.|proceedings|icra|cvpr|eccv|iccv|icml|neurips|iclr|acl|emnlp|aaai|ijcai)\b", venue_part, re.I):
+            entry_type = "conference_paper"
+
+    return make_canonical_entry({
+        "authors": authors_part,
+        "year": year,
+        "title": title_part,
+        "venue": venue_part,
+        "doi": doi,
+        "entry_type": entry_type,
+    }, source_file, fallback_idx=fallback_idx)
+
+
 def parse_formatted_ref_list(text: str, source_file: str) -> List[Dict[str, Any]]:
     entries: List[Dict[str, Any]] = []
     idx = 0
@@ -1067,35 +1159,10 @@ def parse_formatted_ref_list(text: str, source_file: str) -> List[Dict[str, Any]
         m = re.match(r"^(?:\[(\d+)\]|(\d+)\.)\s+(.+)$", s)
         if not m:
             continue
-        body = m.group(3).strip()
-        ym = re.search(r"\b(19\d{2}|20\d{2})\b", body)
-        year = ym.group(1) if ym else ""
-        # Heuristic split: Author part before first period or (Year)
-        authors_part = ""
-        title_part = body
-        venue_part = ""
-        m_apa = re.match(r"^([^\(]+)\(\s*(19\d{2}|20\d{2})[a-z]?\s*\)\.\s*([^\.]+)\.?\s*(.*)$", body)
-        if m_apa:
-            authors_part = m_apa.group(1).strip().rstrip(".")
-            year = m_apa.group(2)
-            title_part = m_apa.group(3).strip()
-            venue_part = m_apa.group(4).strip()
-        else:
-            segs = [x.strip() for x in re.split(r"\.\s+|．\s*", body) if x.strip()]
-            if len(segs) >= 3:
-                authors_part = segs[0]
-                title_part = re.sub(r"\[(?:J|C|M|D|R|S|P|EB/OL)\]$", "", segs[1]).strip()
-                venue_part = ". ".join(segs[2:])
-            elif len(segs) == 2:
-                authors_part = segs[0]
-                title_part = segs[1]
         idx += 1
-        entries.append(make_canonical_entry({
-            "authors": authors_part,
-            "year": year,
-            "title": title_part,
-            "venue": venue_part,
-        }, source_file, fallback_idx=idx))
+        ent = parse_single_formatted_ref(s, source_file, fallback_idx=idx)
+        if ent is not None:
+            entries.append(ent)
     return entries
 
 
@@ -1174,6 +1241,783 @@ def parse_literature_file(path: Path, format_hint: str = "") -> List[Dict[str, A
         "abstract": "\n".join(lines[:30])[:2500],
         "full_text": txt[:12000] if ext == ".pdf" else "",
     }, src, fallback_idx=1)]
+
+
+# ---------------------------------------------------------------------------
+# Inline case.json Material & Literature Extraction
+# ---------------------------------------------------------------------------
+
+INLINE_OWN_KEYS: Tuple[str, ...] = (
+    "own_materials",
+    "own_work",
+    "manuscript_materials",
+    "materials",
+    "own_manuscript",
+    "manuscript",
+    "draft",
+    "existing_draft",
+    "method_notes",
+    "method",
+    "methods",
+    "experiments",
+    "results",
+    "metrics",
+    "own_facts",
+    "notes",
+)
+
+INLINE_LIT_KEYS: Tuple[str, ...] = (
+    "references",
+    "literature",
+    "literature_sources",
+    "bibliography",
+    "prior_works",
+    "papers",
+    "cited_works",
+    "bibtex",
+    "refs",
+    "related_papers",
+    "related_work_papers",
+)
+
+_SEMANTIC_OWN_SECTION_KEYS: Set[str] = {
+    "method_notes", "method", "methods", "experiments", "results", "metrics",
+    "limitations", "scope_and_limitations", "abstract", "problem_context",
+    "background", "datasets", "ablation",
+}
+
+_INLINE_PAYLOAD_KEYS: Set[str] = {
+    "content", "text", "body", "markdown", "md", "notes", "abstract", "summary",
+    "method", "methods", "method_notes", "experiments", "results", "metrics",
+    "limitations", "bibtex", "citation", "references", "title", "authors",
+    "author", "rows", "tables", "sections", "method_components", "key_findings",
+}
+
+_FILE_EXT_RE = re.compile(
+    r"^[\w./\\\-]+\.(?:md|markdown|txt|tex|pdf|docx|doc|bib|ris|enw|nbib|json|csv|tsv|xml|yaml|yml)$",
+    re.I,
+)
+
+_KEY_UNIT_SUFFIXES: Tuple[Tuple[str, str], ...] = (
+    ("_ms", "ms"),
+    ("_sec", "s"),
+    ("_seconds", "s"),
+    ("_s", "s"),
+    ("_pct", "%"),
+    ("_percent", "%"),
+    ("_percentage", "%"),
+    ("_fps", "fps"),
+    ("_khz", "kHz"),
+    ("_hz", "Hz"),
+    ("_db", "dB"),
+    ("_gb", "GB"),
+    ("_mb", "MB"),
+    ("_speedup", "x"),
+    ("_map", "mAP"),
+)
+
+
+def is_file_path_ref(
+    val: Any,
+    input_dir: Optional[Path] = None,
+    known_files: Optional[Set[str]] = None,
+) -> bool:
+    """Return True if val is a relative/absolute path pointing to a file (not inline content)."""
+    if not isinstance(val, str):
+        return False
+    s = val.strip()
+    if not s or "\n" in s or "\r" in s or len(s) > 260:
+        return False
+    s_norm = s.replace("\\", "/")
+    if known_files and (s in known_files or s_norm in known_files):
+        return True
+    if input_dir is not None:
+        try:
+            cand = input_dir / s
+            if cand.exists() and cand.is_file():
+                return True
+        except (OSError, ValueError):
+            pass
+    try:
+        p = Path(s)
+        if p.is_absolute() and p.exists() and p.is_file():
+            return True
+    except (OSError, ValueError):
+        pass
+    if _FILE_EXT_RE.match(s):
+        return True
+    return False
+
+
+def _is_file_pointer_dict(
+    item: Dict[str, Any],
+    input_dir: Optional[Path] = None,
+    known_files: Optional[Set[str]] = None,
+) -> bool:
+    path_val = item.get("path") or item.get("file") or item.get("filename")
+    if not path_val or not is_file_path_ref(path_val, input_dir, known_files):
+        return False
+    for pk in _INLINE_PAYLOAD_KEYS:
+        v = item.get(pk)
+        if v is not None and v != "" and v != [] and v != {}:
+            return False
+    return True
+
+
+EXPLICIT_OWN_ROLES: Set[str] = {
+    "own", "own_work", "own_material", "own_materials", "own_manuscript",
+    "own_facts", "own_notes", "self", "author", "author_notes",
+    "manuscript", "draft", "existing_draft", "experiment", "experiments",
+    "method", "methods", "method_notes", "results", "metrics", "notes",
+}
+
+LIT_ROLE_HINTS: Tuple[str, ...] = (
+    "bib", "ref", "lit", "prior", "related_paper", "related_work_paper",
+    "citation", "cited", "source_paper", "paper_note",
+)
+
+BIBLIOGRAPHIC_TYPES: Set[str] = (
+    set(CANONICAL_ENTRY_TYPES.keys())
+    | {
+        "review-book",
+        "dataset",
+        "post-weblog",
+        "entry-encyclopedia",
+        "monograph",
+    }
+) - {"manuscript", "j", "c", "m", "d", "r", "s", "p"}
+
+
+def is_explicit_own_role(role_val: str) -> bool:
+    r = (role_val or "").strip().lower()
+    if not r:
+        return False
+    if r in EXPLICIT_OWN_ROLES:
+        return True
+    return any(w in r for w in ("own", "self", "author_note", "experiment", "method_note"))
+
+
+def _is_literature_role_dict(item: Dict[str, Any]) -> bool:
+    explicit_role = str(item.get("role") or "").strip().lower()
+    if is_explicit_own_role(explicit_role):
+        return False
+    if any(w in explicit_role for w in LIT_ROLE_HINTS):
+        return True
+
+    item_type = str(item.get("type") or item.get("entry_type") or "").strip().lower()
+    if is_explicit_own_role(item_type):
+        return False
+    if any(w in item_type for w in LIT_ROLE_HINTS):
+        return True
+
+    item_keys = set(item.keys())
+    own_keys = {"method_notes", "experiments", "results", "metrics", "own_work", "own_materials", "tables"}
+    if item_keys & own_keys:
+        return False
+
+    if item_type in BIBLIOGRAPHIC_TYPES:
+        return True
+
+    bib_keys = {
+        "authors", "author", "doi", "DOI", "venue", "journal", "booktitle",
+        "container-title", "citekey", "work_id", "year", "issued", "bibtex",
+        "publisher", "ISSN", "ISBN", "page",
+    }
+    if len(item_keys & bib_keys) >= 2:
+        return True
+    return False
+
+
+def _humanize_key(key: str) -> str:
+    s = key.replace("_", " ").replace("-", " ").strip()
+    if not s:
+        return "Notes"
+    if has_cjk(s):
+        return s
+    words = []
+    for w in s.split():
+        words.append(w.capitalize() if w.islower() else w)
+    return " ".join(words)
+
+
+def _format_scalar_with_key_unit(key: str, val: Any) -> str:
+    if isinstance(val, bool):
+        return "true" if val else "false"
+    if isinstance(val, (int, float)):
+        kl = key.lower()
+        for suf, unit in _KEY_UNIT_SUFFIXES:
+            if kl.endswith(suf):
+                return f"{val:g}{unit}" if unit in ("%", "x") else f"{val:g} {unit}"
+        m_paren = re.search(r"\((%|ms|s|fps|hz|khz|db|gb|mb|map)\)", kl)
+        if m_paren:
+            u = m_paren.group(1)
+            return f"{val:g}{u}" if u == "%" else f"{val:g} {u}"
+        return f"{val:g}"
+    return str(val).strip()
+
+
+def _render_table_obj(obj: Dict[str, Any]) -> Optional[str]:
+    rows_raw = obj.get("rows")
+    if not isinstance(rows_raw, list) or not rows_raw:
+        return None
+    headers = obj.get("headers") or obj.get("columns")
+    table_rows: List[List[str]] = []
+    if isinstance(rows_raw[0], dict):
+        hdrs = [str(k) for k in (headers if isinstance(headers, list) and headers else list(rows_raw[0].keys()))]
+        table_rows.append(hdrs)
+        for r in rows_raw:
+            if isinstance(r, dict):
+                table_rows.append([str(r.get(h, "")).replace("|", "/") for h in hdrs])
+    elif isinstance(rows_raw[0], list):
+        if isinstance(headers, list) and headers:
+            table_rows.append([str(c).replace("|", "/") for c in headers])
+        for r in rows_raw:
+            if isinstance(r, list):
+                table_rows.append([str(c).replace("|", "/") for c in r])
+    else:
+        return None
+    if len(table_rows) < 2:
+        return None
+    ncols = max(len(r) for r in table_rows)
+    padded = [r + [""] * (ncols - len(r)) for r in table_rows]
+    lines: List[str] = []
+    cap = str(obj.get("caption") or obj.get("label") or "").strip()
+    if cap:
+        lines.append(cap)
+    lines.append("| " + " | ".join(padded[0]) + " |")
+    lines.append("| " + " | ".join(["---"] * ncols) + " |")
+    for r in padded[1:]:
+        lines.append("| " + " | ".join(r) + " |")
+    return "\n".join(lines)
+
+
+def render_inline_own_value(
+    val: Any,
+    key_name: str = "",
+    heading_level: int = 2,
+    skip_lit_keys: bool = False,
+) -> str:
+    """Recursively render inline case.json own-material values into readable Markdown."""
+    if val is None:
+        return ""
+    if isinstance(val, str):
+        s = val.strip()
+        if not s:
+            return ""
+        has_heading = bool(re.search(r"^\s*(?:#{1,4}\s+|\\(?:sub)*section\*?\{)", s, re.M))
+        if key_name.lower() in _SEMANTIC_OWN_SECTION_KEYS and not has_heading:
+            return f"{'#' * min(heading_level, 4)} {_humanize_key(key_name)}\n{s}"
+        return s
+
+    if isinstance(val, (int, float, bool)):
+        line = f"- {_humanize_key(key_name)}: {_format_scalar_with_key_unit(key_name, val)}"
+        if key_name.lower() in _SEMANTIC_OWN_SECTION_KEYS:
+            return f"{'#' * min(heading_level, 4)} {_humanize_key(key_name)}\n{line}"
+        return line
+
+    if isinstance(val, list):
+        blocks: List[str] = []
+        for item in val:
+            if item is None or item == "":
+                continue
+            if isinstance(item, str):
+                s = item.strip()
+                if s.startswith(("#", "-", "*", "+")) or re.match(r"^\d+\.\s", s):
+                    blocks.append(s)
+                else:
+                    blocks.append(f"- {s}")
+            elif isinstance(item, dict):
+                tbl_md = _render_table_obj(item)
+                if tbl_md:
+                    blocks.append(tbl_md)
+                else:
+                    sub_md = render_inline_own_value(item, key_name="", heading_level=min(heading_level + 1, 4))
+                    if sub_md:
+                        blocks.append(sub_md)
+            else:
+                blocks.append(f"- {item}")
+        joined = "\n\n".join(blocks).strip()
+        if not joined:
+            return ""
+        has_heading = bool(re.search(r"^\s*#{1,4}\s+", joined, re.M))
+        if key_name.lower() in _SEMANTIC_OWN_SECTION_KEYS and not has_heading:
+            return f"{'#' * min(heading_level, 4)} {_humanize_key(key_name)}\n{joined}"
+        return joined
+
+    if isinstance(val, dict):
+        tbl_md = _render_table_obj(val)
+        if tbl_md:
+            return tbl_md
+
+        # Section wrapper dict: {"heading": "...", "content": "..."}
+        sec_head = val.get("heading") or val.get("section")
+        sec_body = val.get("content") or val.get("text") or val.get("body") or val.get("markdown") or val.get("md")
+        non_meta_keys = set(val.keys()) - {"heading", "section", "title", "content", "text", "body", "markdown", "md", "level", "role", "type", "id", "path", "name"}
+        if sec_body and isinstance(sec_body, str) and not non_meta_keys:
+            body_s = sec_body.strip()
+            head_s = str(sec_head or val.get("title") or "").strip()
+            if head_s and not body_s.lstrip().startswith("#"):
+                lvl = int(val["level"]) if isinstance(val.get("level"), int) and 1 <= val["level"] <= 4 else min(heading_level, 4)
+                return f"{'#' * lvl} {head_s}\n{body_s}"
+            return body_s
+
+        # Component definition dict: {"name": "SparseGate", "description": "..."}
+        comp_name = val.get("name") or val.get("component")
+        comp_desc = val.get("description") or val.get("detail") or val.get("summary") or val.get("mechanism")
+        if comp_name and comp_desc and isinstance(comp_name, str) and isinstance(comp_desc, str) and not (set(val.keys()) & {"experiments", "results", "sections", "tables"}):
+            extras = [
+                str(val[ek]).strip()
+                for ek in ("anchor", "section", "artifact", "equation", "figure", "table")
+                if val.get(ek)
+            ]
+            label = f"{comp_name.strip()} ({', '.join(extras)})" if extras else comp_name.strip()
+            return f"- **{label}**: {comp_desc.strip()}"
+
+        title_blocks: List[str] = []
+        scalar_lines: List[str] = []
+        section_blocks: List[str] = []
+
+        for k, v in val.items():
+            if v is None or v == "" or v == [] or v == {}:
+                continue
+            kl = str(k).lower()
+            if skip_lit_keys and kl in INLINE_LIT_KEYS:
+                continue
+            if kl in ("title", "manuscript_title", "paper_title", "study_title") and isinstance(v, str):
+                lvl = 1 if heading_level <= 2 else min(heading_level, 4)
+                title_blocks.append(f"{'#' * lvl} {v.strip()}")
+                continue
+            if kl in ("content", "text", "body", "markdown", "md") and isinstance(v, str):
+                section_blocks.append(v.strip())
+                continue
+            if isinstance(v, (int, float, bool)):
+                scalar_lines.append(f"- {_humanize_key(k)}: {_format_scalar_with_key_unit(k, v)}")
+                continue
+            if isinstance(v, str):
+                sv = v.strip()
+                is_sec_key = bool(re.search(
+                    r"(?:method|experiment|result|metric|abstract|problem|background|motivation|limitation|scope|note|draft|summary|dataset|ablation|approach|architecture|framework|algorithm|evaluation)",
+                    kl,
+                ))
+                if sv.lstrip().startswith("#"):
+                    section_blocks.append(sv)
+                elif "\n" in sv or len(sv) > 100 or is_sec_key:
+                    section_blocks.append(f"{'#' * min(heading_level, 4)} {_humanize_key(k)}\n{sv}")
+                else:
+                    scalar_lines.append(f"- {_humanize_key(k)}: {sv}")
+                continue
+            if isinstance(v, dict):
+                sub_tbl = _render_table_obj(v)
+                if sub_tbl:
+                    if re.search(r"^(?:Table|Tab\.?|表)\s*", sub_tbl, re.I):
+                        section_blocks.append(sub_tbl)
+                    else:
+                        section_blocks.append(f"{'#' * min(heading_level, 4)} {_humanize_key(k)}\n{sub_tbl}")
+                else:
+                    sub_md = render_inline_own_value(v, key_name="", heading_level=min(heading_level + 1, 4))
+                    if sub_md:
+                        section_blocks.append(f"{'#' * min(heading_level, 4)} {_humanize_key(k)}\n{sub_md}")
+                continue
+            if isinstance(v, list):
+                if kl == "sections":
+                    sub_md = render_inline_own_value(v, key_name="", heading_level=heading_level)
+                    if sub_md:
+                        section_blocks.append(sub_md)
+                else:
+                    sub_md = render_inline_own_value(v, key_name="", heading_level=min(heading_level + 1, 4))
+                    if sub_md:
+                        section_blocks.append(f"{'#' * min(heading_level, 4)} {_humanize_key(k)}\n{sub_md}")
+                continue
+
+        parts: List[str] = []
+        if title_blocks:
+            parts.extend(title_blocks)
+        if scalar_lines:
+            parts.append("\n".join(scalar_lines))
+        if section_blocks:
+            parts.extend(section_blocks)
+        rendered = "\n\n".join(p for p in parts if p).strip()
+        if not rendered:
+            return ""
+        has_heading = bool(re.search(r"^\s*#{1,4}\s+", rendered, re.M))
+        if key_name.lower() in _SEMANTIC_OWN_SECTION_KEYS and not has_heading:
+            return f"{'#' * min(heading_level, 4)} {_humanize_key(key_name)}\n{rendered}"
+        return rendered
+
+    return str(val).strip()
+
+
+def _infer_inline_own_subrole(key: str, text: str) -> str:
+    if key.lower() not in ("draft", "existing_draft"):
+        return "own_facts_source"
+    has_intro_sec = bool(re.search(
+        r"(?:^#{1,3}\s*(?:\d+\.?\s*)?(?:Introduction|Related Work|引言|相关工作)|\\section\*?\{(?:Introduction|Related Work|引言|相关工作)\})",
+        text[:5000],
+        re.I | re.M,
+    ))
+    has_method_exp_sec = bool(re.search(
+        r"(?:^#{1,3}\s*(?:\d+\.?\s*)?(?:Method|Methodology|Proposed|Approach|Experiment|Results|Ablation|方法|本文方法|实验|结果)|\\section\*?\{(?:Method|Methodology|Experiments|Results|方法|实验)\})",
+        text,
+        re.I | re.M,
+    ))
+    if key.lower() == "existing_draft" and not has_method_exp_sec:
+        return "existing_draft"
+    if has_intro_sec and not has_method_exp_sec:
+        return "existing_draft"
+    return "own_facts_source"
+
+
+def extract_inline_own_materials(
+    case_data: Dict[str, Any],
+    input_dir: Optional[Path] = None,
+    known_files: Optional[Set[str]] = None,
+) -> List[Dict[str, Any]]:
+    """Extract inline own-manuscript materials embedded directly inside case.json."""
+    if not isinstance(case_data, dict):
+        return []
+    records: List[Dict[str, Any]] = []
+    for key in INLINE_OWN_KEYS:
+        val = case_data.get(key)
+        if val is None or val == "" or val == [] or val == {}:
+            continue
+        if isinstance(val, str):
+            if is_file_path_ref(val, input_dir, known_files):
+                continue
+            rendered = render_inline_own_value(val, key_name=key, heading_level=2)
+            if rendered:
+                records.append({
+                    "source_file": f"case.json#{key}",
+                    "key": key,
+                    "subrole": _infer_inline_own_subrole(key, rendered),
+                    "format_hint": "inline_case_json",
+                    "text": rendered,
+                })
+        elif isinstance(val, dict):
+            if _is_file_pointer_dict(val, input_dir, known_files):
+                continue
+            if key == "materials" and _is_literature_role_dict(val):
+                continue
+            rendered = render_inline_own_value(val, key_name=key, heading_level=2, skip_lit_keys=(key == "materials"))
+            if rendered:
+                records.append({
+                    "source_file": f"case.json#{key}",
+                    "key": key,
+                    "subrole": _infer_inline_own_subrole(key, rendered),
+                    "format_hint": "inline_case_json",
+                    "text": rendered,
+                })
+        elif isinstance(val, list):
+            inline_items: List[Tuple[int, Any]] = []
+            for idx, item in enumerate(val):
+                if item is None or item == "" or item == {}:
+                    continue
+                if isinstance(item, str) and is_file_path_ref(item, input_dir, known_files):
+                    continue
+                if isinstance(item, dict):
+                    if _is_file_pointer_dict(item, input_dir, known_files):
+                        continue
+                    if key == "materials" and _is_literature_role_dict(item):
+                        continue
+                inline_items.append((idx, item))
+            if not inline_items:
+                continue
+            if all(isinstance(it, str) for _, it in inline_items):
+                joined = "\n\n".join(str(it).strip() for _, it in inline_items if str(it).strip())
+                rendered = render_inline_own_value(joined, key_name=key, heading_level=2)
+                if rendered:
+                    records.append({
+                        "source_file": f"case.json#{key}",
+                        "key": key,
+                        "subrole": _infer_inline_own_subrole(key, rendered),
+                        "format_hint": "inline_case_json",
+                        "text": rendered,
+                    })
+            else:
+                for idx, item in inline_items:
+                    rendered = render_inline_own_value(item, key_name=key if len(inline_items) == 1 else "", heading_level=2)
+                    if rendered:
+                        subrole = _infer_inline_own_subrole(key, rendered)
+                        if isinstance(item, dict) and "draft" in str(item.get("role") or "").lower():
+                            subrole = "existing_draft"
+                        records.append({
+                            "source_file": f"case.json#{key}[{idx}]",
+                            "key": key,
+                            "subrole": subrole,
+                            "format_hint": "inline_case_json",
+                            "text": rendered,
+                        })
+        elif isinstance(val, (int, float)):
+            rendered = render_inline_own_value(val, key_name=key, heading_level=2)
+            if rendered:
+                records.append({
+                    "source_file": f"case.json#{key}",
+                    "key": key,
+                    "subrole": "own_facts_source",
+                    "format_hint": "inline_case_json",
+                    "text": rendered,
+                })
+    return records
+
+
+def parse_inline_literature_text(
+    text: str,
+    source_file: str,
+    fallback_idx: int = 1,
+) -> List[Dict[str, Any]]:
+    """Parse an inline literature string (BibTeX, RIS, ENW, CNKI, JSON, or formatted refs)."""
+    s = (text or "").strip()
+    if not s:
+        return []
+    lines = [ln.strip() for ln in s.splitlines() if ln.strip()]
+    if not lines:
+        return []
+
+    if re.search(
+        r"@\s*(?:article|inproceedings|book|misc|phdthesis|mastersthesis|techreport|incollection|inbook|unpublished|online|proceedings)\s*[\{\(]",
+        s,
+        re.I,
+    ):
+        entries = parse_bibtex_text(s, source_file)
+        if entries:
+            return entries
+
+    if sum(1 for ln in lines[:35] if re.match(r"^[A-Z0-9]{2}\s{2}-\s", ln)) >= 2:
+        entries = parse_ris_text(s, source_file)
+        if entries:
+            return entries
+
+    if sum(1 for ln in lines[:35] if re.match(r"^%[0A-Z!@]\s", ln)) >= 2:
+        entries = parse_enw_text(s, source_file)
+        if entries:
+            return entries
+
+    if (
+        sum(1 for ln in lines[:35] if re.match(r"^(?:SrcDatabase|Title-题名|Author-作者|Source-文献来源|PubTime-发表时间|Summary-摘要)", ln)) >= 2
+        or sum(1 for ln in lines[:35] if re.match(r"^(?:RT|SR|A1|T1|JF|YR|VO|IS|OP|DO|AB)\s+", ln)) >= 3
+    ):
+        entries = parse_cnki_text(s, source_file)
+        if entries:
+            return entries
+
+    if (s.startswith("[") and s.endswith("]")) or (s.startswith("{") and s.endswith("}")):
+        try:
+            loaded = json.loads(s)
+            entries = parse_inline_literature_item(loaded, source_file, fallback_idx=fallback_idx)
+            if entries:
+                return entries
+        except Exception:
+            pass
+
+    numbered = parse_formatted_ref_list(s, source_file)
+    if numbered:
+        return numbered
+
+    # Key-value text card (e.g. Title: ... \n Author: ... \n Year: ...)
+    kv_fields: Dict[str, Any] = {}
+    kv_hits = 0
+    for ln in lines:
+        m_kv = re.match(
+            r"^[-*]?\s*\**(citekey|work_id|id|title|authors?|year|venue|journal|booktitle|doi|abstract|summary|notes?|limitations?|method_route|problem_setting)\**\s*[:：]\s*(.+)$",
+            ln,
+            re.I,
+        )
+        if m_kv:
+            kv_hits += 1
+            k = m_kv.group(1).lower()
+            v = m_kv.group(2).strip()
+            if k == "author":
+                k = "authors"
+            elif k == "limitation":
+                k = "limitations"
+            kv_fields[k] = v
+    if kv_hits >= 2 and (kv_fields.get("title") or kv_fields.get("authors")):
+        return [make_canonical_entry(kv_fields, source_file, fallback_idx=fallback_idx)]
+
+    # Unnumbered formatted citation string(s), one per non-empty line
+    out: List[Dict[str, Any]] = []
+    for i, ln in enumerate(lines, start=fallback_idx):
+        ent = parse_single_formatted_ref(ln, source_file, fallback_idx=i)
+        if ent is not None:
+            out.append(ent)
+    return out
+
+
+def _normalize_inline_lit_dict(item: Dict[str, Any]) -> Dict[str, Any]:
+    fields = dict(item)
+    if "author" in fields and "authors" not in fields:
+        fields["authors"] = fields["author"]
+    if "key" in fields and not (fields.get("citekey") or fields.get("work_id") or fields.get("id")):
+        fields["citekey"] = fields["key"]
+    if "cite_key" in fields and not (fields.get("citekey") or fields.get("work_id") or fields.get("id")):
+        fields["citekey"] = fields["cite_key"]
+    if "bibkey" in fields and not (fields.get("citekey") or fields.get("work_id") or fields.get("id")):
+        fields["citekey"] = fields["bibkey"]
+    if not fields.get("venue"):
+        for vk in ("journal", "booktitle", "conference", "publication", "source", "container-title"):
+            if fields.get(vk):
+                fields["venue"] = fields[vk]
+                break
+    if not fields.get("year"):
+        if isinstance(fields.get("issued"), dict):
+            dp = fields["issued"].get("date-parts")
+            if isinstance(dp, list) and dp and isinstance(dp[0], list) and dp[0]:
+                fields["year"] = str(dp[0][0])
+            else:
+                for ik in ("raw", "literal", "year"):
+                    if fields["issued"].get(ik):
+                        fields["year"] = str(fields["issued"][ik])
+                        break
+        elif fields.get("pub_year"):
+            fields["year"] = fields["pub_year"]
+        elif fields.get("date"):
+            fields["year"] = fields["date"]
+    if "page" in fields and not fields.get("pages"):
+        fields["pages"] = fields["page"]
+    if "URL" in fields and not fields.get("url"):
+        fields["url"] = fields["URL"]
+    if "limitation" in fields and "limitations" not in fields:
+        fields["limitations"] = fields["limitation"]
+    if "weakness" in fields and "limitations" not in fields:
+        fields["limitations"] = fields["weakness"]
+    if "weaknesses" in fields and "limitations" not in fields:
+        fields["limitations"] = fields["weaknesses"]
+    if "findings" in fields and "key_findings" not in fields:
+        fields["key_findings"] = fields["findings"]
+    if "method" in fields and "method_route" not in fields:
+        fields["method_route"] = fields["method"]
+    if "problem" in fields and "problem_setting" not in fields:
+        fields["problem_setting"] = fields["problem"]
+    if "evaluation" in fields and "data_and_eval_regime" not in fields:
+        fields["data_and_eval_regime"] = fields["evaluation"]
+    return fields
+
+
+def parse_inline_literature_item(
+    item: Any,
+    source_file: str,
+    fallback_idx: int = 1,
+    input_dir: Optional[Path] = None,
+    known_files: Optional[Set[str]] = None,
+) -> List[Dict[str, Any]]:
+    """Parse a single inline literature item (dict, list, or string) preserving provenance."""
+    if item is None or item == "" or item == [] or item == {}:
+        return []
+    if isinstance(item, str):
+        if is_file_path_ref(item, input_dir, known_files):
+            return []
+        return parse_inline_literature_text(item, source_file, fallback_idx=fallback_idx)
+    if isinstance(item, list):
+        out: List[Dict[str, Any]] = []
+        for idx, sub in enumerate(item):
+            out.extend(
+                parse_inline_literature_item(
+                    sub,
+                    f"{source_file}[{idx}]",
+                    fallback_idx=idx + 1,
+                    input_dir=input_dir,
+                    known_files=known_files,
+                )
+            )
+        return out
+    if isinstance(item, dict):
+        if _is_file_pointer_dict(item, input_dir, known_files):
+            return []
+        # Container dict wrapping a list under works/papers/references/items/entries/records
+        for subk in ("works", "papers", "references", "items", "entries", "records", "literature"):
+            if isinstance(item.get(subk), list):
+                return parse_inline_literature_item(
+                    item[subk],
+                    f"{source_file}.{subk}",
+                    fallback_idx=fallback_idx,
+                    input_dir=input_dir,
+                    known_files=known_files,
+                )
+        # Wrapper dict containing raw bibtex / formatted citation text
+        if not (item.get("title") or item.get("authors") or item.get("author")):
+            for tk in ("bibtex", "citation", "raw", "text", "content", "entry"):
+                if isinstance(item.get(tk), str) and item[tk].strip():
+                    return parse_inline_literature_text(item[tk], source_file, fallback_idx=fallback_idx)
+            # Dict mapping citekey -> paper dict
+            bib_keys = {"title", "author", "authors", "year", "venue", "journal", "booktitle", "doi", "abstract"}
+            dict_vals = [(ck, cv) for ck, cv in item.items() if isinstance(cv, dict)]
+            if dict_vals and all(bool(set(cv.keys()) & bib_keys) for _, cv in dict_vals):
+                mapped_out: List[Dict[str, Any]] = []
+                for j, (ck, cv) in enumerate(dict_vals, start=1):
+                    sub_fields = _normalize_inline_lit_dict(cv)
+                    sub_fields.setdefault("citekey", str(ck))
+                    if sub_fields.get("title") or sub_fields.get("authors"):
+                        mapped_out.append(make_canonical_entry(sub_fields, f"{source_file}.{ck}", fallback_idx=j))
+                if mapped_out:
+                    return mapped_out
+            return []
+
+        fields = _normalize_inline_lit_dict(item)
+        if fields.get("title") or fields.get("authors"):
+            return [make_canonical_entry(fields, source_file, fallback_idx=fallback_idx)]
+    return []
+
+
+def extract_inline_literature_entries(
+    case_data: Dict[str, Any],
+    input_dir: Optional[Path] = None,
+    known_files: Optional[Set[str]] = None,
+) -> List[Dict[str, Any]]:
+    """Extract inline literature entries embedded directly inside case.json."""
+    if not isinstance(case_data, dict):
+        return []
+    entries: List[Dict[str, Any]] = []
+    for key in INLINE_LIT_KEYS:
+        val = case_data.get(key)
+        if val is None or val == "" or val == [] or val == {}:
+            continue
+        entries.extend(
+            parse_inline_literature_item(
+                val,
+                f"case.json#{key}",
+                fallback_idx=len(entries) + 1,
+                input_dir=input_dir,
+                known_files=known_files,
+            )
+        )
+
+    mats = case_data.get("materials")
+    if isinstance(mats, list):
+        for idx, item in enumerate(mats):
+            if isinstance(item, dict) and not _is_file_pointer_dict(item, input_dir, known_files) and _is_literature_role_dict(item):
+                entries.extend(
+                    parse_inline_literature_item(
+                        item,
+                        f"case.json#materials[{idx}]",
+                        fallback_idx=len(entries) + 1,
+                        input_dir=input_dir,
+                        known_files=known_files,
+                    )
+                )
+    elif isinstance(mats, dict):
+        if not _is_file_pointer_dict(mats, input_dir, known_files) and _is_literature_role_dict(mats):
+            entries.extend(
+                parse_inline_literature_item(
+                    mats,
+                    "case.json#materials",
+                    fallback_idx=len(entries) + 1,
+                    input_dir=input_dir,
+                    known_files=known_files,
+                )
+            )
+        else:
+            for subk in INLINE_LIT_KEYS:
+                subv = mats.get(subk)
+                if subv is not None and subv != "" and subv != [] and subv != {}:
+                    entries.extend(
+                        parse_inline_literature_item(
+                            subv,
+                            f"case.json#materials.{subk}",
+                            fallback_idx=len(entries) + 1,
+                            input_dir=input_dir,
+                            known_files=known_files,
+                        )
+                    )
+    return entries
 
 
 # ---------------------------------------------------------------------------
@@ -1408,61 +2252,699 @@ def compress_numeric_ranges(nums: Sequence[int]) -> str:
 
 
 # ---------------------------------------------------------------------------
-# Harbor Output Contract Preservation
+# Harbor Output Contract Preservation, Leak Audit & Payload Compaction
 # ---------------------------------------------------------------------------
 
-def preserve_output_contract(case_data: Dict[str, Any], payload: Dict[str, Any]) -> Dict[str, Any]:
-    """Ensure result.json retains case_id and all original output_contract fields."""
+_SCHEMA_META_KEYS: Set[str] = {
+    "$schema", "title", "description", "type", "properties",
+    "required", "additionalProperties", "fields", "required_fields",
+    "target_filename", "output_filename", "requested_outputs",
+}
+
+_CONTRACT_TYPE_MAP: Dict[str, str] = {
+    "string": "string", "str": "string", "text": "string", "markdown": "string",
+    "md": "string", "latex": "string", "tex": "string", "prose": "string",
+    "html": "string", "paragraph": "string", "paragraphs": "string",
+    "file": "string", "path": "string", "filepath": "string", "filename": "string",
+    "url": "string", "uri": "string", "csv": "string", "bibtex": "string", "bib": "string",
+    "array": "array", "list": "array", "files": "array", "paths": "array",
+    "items": "array", "records": "array", "entries": "array", "strings": "array",
+    "object": "object", "dict": "object", "map": "object", "mapping": "object",
+    "record": "object", "json": "object",
+    "boolean": "boolean", "bool": "boolean",
+    "integer": "integer", "int": "integer", "count": "integer",
+    "number": "number", "float": "number", "numeric": "number", "score": "number",
+}
+
+_PIPE_ENUM_RE = re.compile(r"^[^|\n]{1,40}(?:\s*\|\s*[^|\n]{1,40})+$")
+_COMPOSITE_PLUS_RE = re.compile(
+    r"^[A-Za-z0-9_\u4e00-\u9fff][A-Za-z0-9_\-\s\u4e00-\u9fff]{0,40}"
+    r"(?:\s*\+\s*[A-Za-z0-9_\u4e00-\u9fff][A-Za-z0-9_\-\s\u4e00-\u9fff]{0,40})+$"
+)
+_COMPOSITE_SLASH_RE = re.compile(
+    r"^(?!https?://|/)[A-Za-z0-9_\u4e00-\u9fff][A-Za-z0-9_\-\s\u4e00-\u9fff]{0,30}"
+    r"(?:\s+/\s+[A-Za-z0-9_\u4e00-\u9fff][A-Za-z0-9_\-\s\u4e00-\u9fff]{0,30})+$"
+)
+_COMPOSITE_MULTI_SLASH_RE = re.compile(
+    r"^(?!https?://|/)[A-Za-z0-9_\u4e00-\u9fff][A-Za-z0-9_\-\s\u4e00-\u9fff]{0,28}"
+    r"(?:\s*/\s*[A-Za-z0-9_\u4e00-\u9fff][A-Za-z0-9_\-\s\u4e00-\u9fff]{0,28}){2,}$"
+)
+
+_EN_DESC_LEAD_RE = re.compile(
+    r"^(?:"
+    r"(?:list|array|set|collection|table)\s+of\b|"
+    r"(?:mapping|map|dict|dictionary)\s+(?:from|of|between)\b|"
+    r"(?:object|json)\s+(?:containing|mapping|with|of)\b|"
+    r"(?:summary|description|overview|explanation|text|prose|draft|markdown)\s+of\b|"
+    r"(?:complete|full|compiled|formatted|verified|structured|edited|final|generated)\s+"
+    r"(?:introduction|related\s+work|manuscript|draft|text|prose|markdown|section|sections|bibliography|references|citations|gaps|contributions|matrix|ledger|report|files|outputs|list|summary)\b|"
+    r"(?:items|fields|entries|works|claims|gaps|citations|metrics|files|elements)\s+(?:not\s+reported|not\s+found|missing|omitted|requiring|with|from|to|in|for)\b|"
+    r"(?:whether|boolean\s+indicating|flag\s+indicating)\b|"
+    r"(?:number|count|total\s+number)\s+of\b|"
+    r"(?:path|paths|filename|filenames)\s+(?:to|of)\b|"
+    r"(?:missing|unreported|unresolved|not\s+reported)\s+(?:items|fields|evidence|metrics|citations|errors|works)\b"
+    r")",
+    re.I,
+)
+
+_ZH_SCHEMA_KEYWORDS_RE = re.compile(
+    r"(?:完整的|完整|结构化|文本|正文|初稿|草稿|段落|章节|引言|相关工作|综述|"
+    r"列表|数组|集合|映射|字典|对象|表格|矩阵|文件列表|输出文件|路径|清单|"
+    r"参考文献|引用|研究空白|空白|贡献|核验|审计|结论|说明|记录|日志|"
+    r"未报告|缺失|待确认|数量|总数|计数|布尔|是否|字符串|整数|数值|格式)"
+)
+
+
+def _norm_contract_key(key: str) -> str:
+    return re.sub(r"[\s\-]+", "_", (key or "").strip().lower())
+
+
+def _parse_pipe_enum(text: str) -> Optional[List[str]]:
+    s = (text or "").strip()
+    if not s or "\n" in s or not _PIPE_ENUM_RE.match(s):
+        return None
+    opts = [p.strip() for p in s.split("|") if p.strip()]
+    if len(opts) < 2:
+        return None
+    if any(re.search(r"[.!?。！？]", o) for o in opts):
+        return None
+    return opts
+
+
+def _infer_type_from_key_name(key_name: str) -> str:
+    nk = _norm_contract_key(key_name)
+    if nk in (
+        "research_gaps", "gaps", "identified_gaps", "contributions", "main_contributions",
+        "contribution_list", "related_work_groups", "taxonomy", "comparison_matrix",
+        "literature_groups", "thematic_groups", "references", "bibliography",
+        "cited_works", "citations", "reference_list", "uncertainties", "uncertainty",
+        "epistemic_disclosures", "unreported", "missing_items", "items_not_reported",
+        "not_reported", "disclosures", "change_log", "revisions", "change_records",
+        "revision_log", "artifacts", "deliverables", "output_files", "files", "generated_files",
+    ):
+        return "array"
+    if nk in ("citation_map", "citation_mapping", "citation_ledger", "citation_mapping_ledger", "fact_and_source_mapping", "audit_summary"):
+        return "object"
+    if nk in ("audit_passed", "passed", "is_valid", "valid"):
+        return "boolean"
+    if nk in ("total_errors", "error_count", "audit_errors", "total_warnings", "warning_count", "audit_warnings", "cited_count", "cited_works_count", "total_cited", "catalog_works_count", "total_works"):
+        return "integer"
+    return "string"
+
+
+def classify_contract_spec(val: Any, key_name: str = "") -> Dict[str, Any]:
+    """Classify whether a flat output_contract value is a schema placeholder vs a real literal tag."""
+    if not isinstance(val, str):
+        return {
+            "is_placeholder": False,
+            "placeholder_class": "",
+            "expected_type": "any",
+            "enum_values": None,
+        }
+    s = val.strip()
+    if not s:
+        return {
+            "is_placeholder": False,
+            "placeholder_class": "",
+            "expected_type": "string",
+            "enum_values": None,
+        }
+    sl = s.lower()
+
+    # Class 1: Type / format keywords (exact or parameterized like string[], list[str], array<object>)
+    if sl in _CONTRACT_TYPE_MAP:
+        return {
+            "is_placeholder": True,
+            "placeholder_class": "type_keyword",
+            "expected_type": _CONTRACT_TYPE_MAP[sl],
+            "enum_values": None,
+        }
+    if re.match(r"^(?:array|list)\s*(?:\[|<|\().*$", sl) or re.match(r"^(?:string|str|object|dict|int|integer|number|float|file|path|bool|boolean)\[\]$", sl):
+        return {
+            "is_placeholder": True,
+            "placeholder_class": "type_keyword",
+            "expected_type": "array",
+            "enum_values": None,
+        }
+    if re.match(r"^(?:dict|map|object)\s*[\[<].*[\]>]$", sl):
+        return {
+            "is_placeholder": True,
+            "placeholder_class": "type_keyword",
+            "expected_type": "object",
+            "enum_values": None,
+        }
+
+    # Class 2: Pipe-delimited enum specs (e.g. "pass|partial|fail")
+    enum_opts = _parse_pipe_enum(s)
+    if enum_opts is not None:
+        return {
+            "is_placeholder": True,
+            "placeholder_class": "pipe_enum",
+            "expected_type": "string",
+            "enum_values": enum_opts,
+        }
+
+    # Class 3: Composite '+' or '/' field-schema descriptions (e.g. "work_id + limitation + gap")
+    if (
+        len(s) <= 120
+        and "\n" not in s
+        and (_COMPOSITE_PLUS_RE.match(s) or _COMPOSITE_SLASH_RE.match(s) or _COMPOSITE_MULTI_SLASH_RE.match(s))
+        and not _FILE_EXT_RE.match(s)
+    ):
+        inferred = _infer_type_from_key_name(key_name)
+        if inferred == "string":
+            inferred = "array"
+        return {
+            "is_placeholder": True,
+            "placeholder_class": "composite_schema",
+            "expected_type": inferred,
+            "enum_values": None,
+        }
+
+    # Class 4: English descriptive placeholders
+    if len(s) <= 120 and "\n" not in s:
+        if (
+            _EN_DESC_LEAD_RE.match(s)
+            or re.match(r"^<[A-Za-z0-9_\-\s]{2,50}>$", s)
+            or re.match(r"^\[(?:TODO|TBD|PLACEHOLDER)[^\]]*\]$", s, re.I)
+            or sl in ("tbd", "todo", "placeholder", "n/a")
+            or re.search(r"\b(?:not\s+reported|to\s+be\s+filled)\b", sl)
+        ):
+            if re.match(r"^(?:list|array|set|collection|table)\s+of\b", sl) or re.match(r"^(?:items|fields|entries|works|claims|gaps|citations|metrics|files|elements|missing|unreported|unresolved|not\s+reported)\b", sl):
+                etype = "array"
+            elif re.match(r"^(?:mapping|map|dict|dictionary|object|json)\b", sl):
+                etype = "object"
+            elif re.match(r"^(?:whether|boolean|flag)\b", sl):
+                etype = "boolean"
+            elif re.match(r"^(?:number|count|total\s+number)\s+of\b", sl):
+                etype = "integer"
+            else:
+                etype = _infer_type_from_key_name(key_name)
+            return {
+                "is_placeholder": True,
+                "placeholder_class": "en_description",
+                "expected_type": etype,
+                "enum_values": None,
+            }
+
+    # Class 5: Chinese descriptive placeholders (short schema descriptions without full-sentence prose)
+    if has_cjk(s) and len(s) <= 45 and "\n" not in s and "。" not in s and _ZH_SCHEMA_KEYWORDS_RE.search(s):
+        if re.search(r"(?:列表|数组|集合|清单|文件列表|输出文件|路径列表|未报告项|缺失项|若干|多条)", s):
+            etype = "array"
+        elif re.search(r"(?:映射|字典|对象|对照表)", s):
+            etype = "object"
+        elif re.search(r"(?:是否|布尔)", s):
+            etype = "boolean"
+        elif re.search(r"(?:数量|总数|个数|篇数|计数|整数)", s):
+            etype = "integer"
+        else:
+            etype = _infer_type_from_key_name(key_name)
+        return {
+            "is_placeholder": True,
+            "placeholder_class": "zh_description",
+            "expected_type": etype,
+            "enum_values": None,
+        }
+
+    return {
+        "is_placeholder": False,
+        "placeholder_class": "",
+        "expected_type": "string",
+        "enum_values": None,
+    }
+
+
+def _typed_empty_default(expected_type: str) -> Any:
+    if expected_type == "array":
+        return []
+    if expected_type == "object":
+        return {}
+    if expected_type == "boolean":
+        return False
+    if expected_type == "integer":
+        return 0
+    if expected_type == "number":
+        return 0.0
+    return ""
+
+
+def _harmonize_enum_value(val: Any, enum_values: Optional[Sequence[Any]]) -> Any:
+    if not enum_values or not isinstance(val, str):
+        return val
+    str_opts = [o for o in enum_values if isinstance(o, str)]
+    if not str_opts:
+        return val
+    vl = val.strip().lower()
+    for opt in str_opts:
+        if opt.strip().lower() == vl:
+            return opt
+
+    synonym_groups = [
+        {"pass", "passed", "completed", "complete", "success", "ok", "supported", "valid", "yes", "true"},
+        {"partial", "warn", "warning", "incomplete", "uncertain", "mixed", "pending"},
+        {"fail", "failed", "error", "invalid", "unsupported", "rejected", "no", "false"},
+    ]
+    for grp in synonym_groups:
+        if vl in grp:
+            for opt in str_opts:
+                if opt.strip().lower() in grp:
+                    return opt
+    return val
+
+
+def _coerce_value_to_type(
+    val: Any,
+    expected_type: str,
+    enum_values: Optional[Sequence[Any]] = None,
+) -> Any:
+    if val is None:
+        return _typed_empty_default(expected_type)
+
+    et = (expected_type or "any").lower()
+    if et == "array":
+        if isinstance(val, list):
+            out_v: Any = copy.deepcopy(val)
+        elif isinstance(val, str):
+            out_v = [val] if val.strip() else []
+        else:
+            out_v = [copy.deepcopy(val)]
+        return out_v
+
+    if et == "boolean":
+        if isinstance(val, bool):
+            return val
+        if isinstance(val, str):
+            sl = val.strip().lower()
+            if sl in ("true", "yes", "1", "y", "on"):
+                return True
+            if sl in ("false", "no", "0", "n", "off"):
+                return False
+            return val
+        if isinstance(val, (int, float)):
+            return bool(val)
+        return val
+
+    if et == "integer":
+        if isinstance(val, bool):
+            return int(val)
+        if isinstance(val, int):
+            return val
+        if isinstance(val, float):
+            return int(val) if val.is_integer() else val
+        if isinstance(val, str):
+            s = val.strip()
+            try:
+                return int(s)
+            except ValueError:
+                try:
+                    f = float(s)
+                    return int(f) if f.is_integer() else val
+                except ValueError:
+                    return val
+        return val
+
+    if et == "number":
+        if isinstance(val, (int, float)) and not isinstance(val, bool):
+            return val
+        if isinstance(val, str):
+            try:
+                return float(val.strip())
+            except ValueError:
+                return val
+        return val
+
+    if et == "object":
+        if isinstance(val, dict):
+            return copy.deepcopy(val)
+        if isinstance(val, str):
+            try:
+                loaded = json.loads(val)
+                if isinstance(loaded, dict):
+                    return loaded
+            except Exception:
+                pass
+        return copy.deepcopy(val)
+
+    if et == "string":
+        if isinstance(val, str):
+            res_s = val
+        elif isinstance(val, list):
+            if all(isinstance(x, str) for x in val):
+                res_s = "\n".join(val)
+            else:
+                res_s = json.dumps(val, ensure_ascii=False)
+        elif isinstance(val, dict):
+            res_s = json.dumps(val, ensure_ascii=False)
+        else:
+            res_s = str(val)
+        return _harmonize_enum_value(res_s, enum_values)
+
+    if enum_values:
+        return _harmonize_enum_value(val, enum_values)
+    return copy.deepcopy(val)
+
+
+def _schema_prop_expected_type(prop_spec: Any) -> Tuple[str, Optional[List[Any]]]:
+    if not isinstance(prop_spec, dict):
+        return ("any", None)
+    raw_t = prop_spec.get("type")
+    if isinstance(raw_t, list):
+        non_null = [str(x).lower() for x in raw_t if str(x).lower() != "null"]
+        et = non_null[0] if non_null else "string"
+    elif isinstance(raw_t, str):
+        et = raw_t.lower()
+    else:
+        et = "any"
+    enum_vals = prop_spec.get("enum") if isinstance(prop_spec.get("enum"), list) else None
+    return (et, enum_vals)
+
+
+def _lookup_semantic_value(
+    key: str,
+    semantic_map: Dict[str, Any],
+    expected_type: str = "any",
+) -> Tuple[bool, Any]:
+    """Exact normalized-key lookup against semantic deliverables (no unsafe fuzzy matching)."""
+    nk = _norm_contract_key(key)
+    if nk not in semantic_map:
+        return (False, None)
+    val = semantic_map[nk]
+    # Special case: citation_map/ledger requested as array vs object
+    if nk in ("citation_map", "citation_mapping", "citation_ledger", "citation_mapping_ledger") and expected_type == "array" and isinstance(val, dict):
+        if isinstance(val.get("ordered_bibliography"), list):
+            return (True, copy.deepcopy(val["ordered_bibliography"]))
+    return (True, copy.deepcopy(val))
+
+
+def find_contract_placeholder_leaks(
+    payload: Dict[str, Any],
+    output_contract: Any = None,
+) -> List[Dict[str, Any]]:
+    """Detect any flat-contract schema placeholders that leaked verbatim into result.json."""
+    contract = output_contract if output_contract is not None else payload.get("output_contract")
+    leaks: List[Dict[str, Any]] = []
+    seen_keys: Set[str] = set()
+
+    def _check_field(k: str, spec_val: Any = None) -> None:
+        if k in seen_keys or k == "output_contract" or k not in payload:
+            return
+        seen_keys.add(k)
+        actual = payload[k]
+        if actual is None:
+            leaks.append({
+                "field": k,
+                "reason": "null_value",
+                "value": None,
+            })
+            return
+        if spec_val is not None:
+            spec_info = classify_contract_spec(spec_val, key_name=k)
+            if spec_info["is_placeholder"] and isinstance(actual, str) and actual.strip() == str(spec_val).strip():
+                leaks.append({
+                    "field": k,
+                    "reason": f"verbatim_{spec_info['placeholder_class']}_leak",
+                    "value": actual,
+                })
+                return
+        if isinstance(actual, str) and actual.strip():
+            act_info = classify_contract_spec(actual, key_name=k)
+            if act_info["is_placeholder"]:
+                leaks.append({
+                    "field": k,
+                    "reason": act_info["placeholder_class"],
+                    "value": actual,
+                })
+
+    if isinstance(contract, dict):
+        if isinstance(contract.get("fields"), dict):
+            for k, sv in contract["fields"].items():
+                _check_field(str(k), sv)
+        if isinstance(contract.get("properties"), dict):
+            for k in contract["properties"].keys():
+                _check_field(str(k), None)
+        if isinstance(contract.get("required_fields"), list):
+            for k in contract["required_fields"]:
+                if isinstance(k, str):
+                    _check_field(k, None)
+        if isinstance(contract.get("required"), list):
+            for k in contract["required"]:
+                if isinstance(k, str):
+                    _check_field(k, None)
+        for k, sv in contract.items():
+            if k not in _SCHEMA_META_KEYS:
+                _check_field(str(k), sv)
+    elif isinstance(contract, list):
+        for item in contract:
+            if isinstance(item, str) and item.strip():
+                _check_field(item.strip(), None)
+            elif isinstance(item, dict) and item.get("name"):
+                _check_field(str(item["name"]), item.get("type"))
+
+    return leaks
+
+
+def preserve_output_contract(
+    case_data: Dict[str, Any],
+    payload: Dict[str, Any],
+    contract_values: Optional[Dict[str, Any]] = None,
+    semantic_context: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """Ensure result.json retains case_id, fulfills all output_contract shapes, and leaks zero placeholders."""
     out = copy.deepcopy(payload)
     case_id = str(case_data.get("case_id") or out.get("case_id") or "case_unknown")
     out["case_id"] = case_id
+
+    cv_map: Dict[str, Any] = dict(contract_values) if isinstance(contract_values, dict) else {}
+    cv_norm_map: Dict[str, str] = {_norm_contract_key(k): k for k in cv_map.keys()}
+
+    sem_norm_map: Dict[str, Any] = {}
+    if isinstance(semantic_context, dict):
+        for sk, sv in semantic_context.items():
+            sem_norm_map[_norm_contract_key(sk)] = sv
 
     contract = case_data.get("output_contract")
     if contract is not None:
         out["output_contract"] = copy.deepcopy(contract)
 
+    def _get_explicit_cv(key: str) -> Tuple[bool, Any]:
+        if key in cv_map:
+            return (True, cv_map[key])
+        nk = _norm_contract_key(key)
+        if nk in cv_norm_map:
+            return (True, cv_map[cv_norm_map[nk]])
+        return (False, None)
+
+    def _populate_flat_entry(k: str, spec_v: Any) -> None:
+        spec_info = classify_contract_spec(spec_v, key_name=k)
+        has_cv, cv_val = _get_explicit_cv(k)
+        if has_cv:
+            target_t = spec_info["expected_type"] if spec_info["is_placeholder"] else "any"
+            out[k] = _coerce_value_to_type(cv_val, target_t, spec_info["enum_values"])
+            return
+
+        if k in out and out[k] is not None:
+            if spec_info["enum_values"]:
+                out[k] = _harmonize_enum_value(out[k], spec_info["enum_values"])
+            return
+
+        if spec_info["is_placeholder"]:
+            found_sem, sem_val = _lookup_semantic_value(k, sem_norm_map, spec_info["expected_type"])
+            if found_sem:
+                out[k] = _coerce_value_to_type(sem_val, spec_info["expected_type"], spec_info["enum_values"])
+            else:
+                out[k] = _typed_empty_default(spec_info["expected_type"])
+            return
+
+        # Nested schema-like dict whose string values are all placeholders (e.g. {"a": "string"})
+        if isinstance(spec_v, dict) and spec_v and all(
+            isinstance(vv, str) and classify_contract_spec(vv, key_name=str(kk))["is_placeholder"]
+            for kk, vv in spec_v.items()
+        ):
+            found_sem, sem_val = _lookup_semantic_value(k, sem_norm_map, "object")
+            out[k] = _coerce_value_to_type(sem_val, "object") if found_sem else {}
+            return
+
+        if spec_v is None:
+            found_sem, sem_val = _lookup_semantic_value(k, sem_norm_map, _infer_type_from_key_name(k))
+            out[k] = sem_val if (found_sem and sem_val is not None) else _typed_empty_default(_infer_type_from_key_name(k))
+            return
+
+        # Real literal static tag (e.g. "custom_benchmark_slot": "zzu_p1_w08", "custom_tag": "v2-literal")
+        out[k] = copy.deepcopy(spec_v)
+
+    def _populate_named_field(k: str, expected_type: str = "any", enum_values: Optional[List[Any]] = None) -> None:
+        has_cv, cv_val = _get_explicit_cv(k)
+        if has_cv:
+            out[k] = _coerce_value_to_type(cv_val, expected_type, enum_values)
+            return
+        if k in out and out[k] is not None:
+            if enum_values:
+                out[k] = _harmonize_enum_value(out[k], enum_values)
+            return
+        inferred_t = expected_type if expected_type != "any" else _infer_type_from_key_name(k)
+        found_sem, sem_val = _lookup_semantic_value(k, sem_norm_map, inferred_t)
+        if found_sem:
+            out[k] = _coerce_value_to_type(sem_val, inferred_t, enum_values)
+        else:
+            out[k] = _typed_empty_default(inferred_t)
+
+    handled_keys: Set[str] = set()
+
     if isinstance(contract, dict):
         # 1. Explicit fields template dict
         if isinstance(contract.get("fields"), dict):
             for k, default_v in contract["fields"].items():
-                if k not in out:
-                    out[k] = copy.deepcopy(default_v)
-        # 2. Required field names list
-        if isinstance(contract.get("required_fields"), list):
-            for k in contract["required_fields"]:
-                if isinstance(k, str) and k not in out:
-                    out[k] = ""
-        # 3. JSON Schema style properties/required
+                ks = str(k)
+                _populate_flat_entry(ks, default_v)
+                handled_keys.add(ks)
+
+        # 2. JSON Schema style properties/required
         if isinstance(contract.get("properties"), dict):
             for k, prop_spec in contract["properties"].items():
-                if k not in out:
-                    ptype = prop_spec.get("type") if isinstance(prop_spec, dict) else None
-                    if ptype == "array":
-                        out[k] = []
-                    elif ptype == "object":
-                        out[k] = {}
-                    elif ptype == "boolean":
-                        out[k] = False
-                    elif ptype in ("integer", "number"):
-                        out[k] = 0
-                    else:
-                        out[k] = ""
-        # 4. Direct custom contract keys (preserve non-schema keys onto top-level if absent)
-        schema_meta_keys = {
-            "$schema", "title", "description", "type", "properties",
-            "required", "additionalProperties", "fields", "required_fields",
-        }
-        for k, v in contract.items():
-            if k not in schema_meta_keys and k not in out:
-                out[k] = copy.deepcopy(v)
+                ks = str(k)
+                et, enum_vals = _schema_prop_expected_type(prop_spec)
+                _populate_named_field(ks, expected_type=et, enum_values=enum_vals)
+                handled_keys.add(ks)
 
-        # If output_contract explicitly defines an enum for status (e.g. "success" instead of "completed")
+        # 3. Required field names list (both required_fields and JSON Schema required)
+        for req_list_key in ("required_fields", "required"):
+            req_list = contract.get(req_list_key)
+            if isinstance(req_list, list):
+                for k in req_list:
+                    if isinstance(k, str) and k.strip() and k.strip() not in handled_keys:
+                        ks = k.strip()
+                        _populate_named_field(ks, expected_type="any", enum_values=None)
+                        handled_keys.add(ks)
+
+        # 4. Direct custom / flat description-map contract keys
+        for k, v in contract.items():
+            ks = str(k)
+            if ks not in _SCHEMA_META_KEYS and ks not in handled_keys:
+                _populate_flat_entry(ks, v)
+                handled_keys.add(ks)
+
+        # Harmonize status enum if schema defines explicit status values (e.g. "success" instead of "completed")
         if isinstance(contract.get("properties"), dict) and isinstance(contract["properties"].get("status"), dict):
             allowed_statuses = contract["properties"]["status"].get("enum")
             if isinstance(allowed_statuses, list) and out.get("status") not in allowed_statuses:
-                if out.get("status") == "completed" and "success" in allowed_statuses:
-                    out["status"] = "success"
-                elif out.get("status") == "failed" and "error" in allowed_statuses:
-                    out["status"] = "error"
+                out["status"] = _harmonize_enum_value(out.get("status"), allowed_statuses)
+
+    elif isinstance(contract, list):
+        for item in contract:
+            if isinstance(item, str) and item.strip():
+                ks = item.strip()
+                if ks not in handled_keys:
+                    _populate_named_field(ks, expected_type="any", enum_values=None)
+                    handled_keys.add(ks)
+            elif isinstance(item, dict):
+                fname = str(item.get("name") or item.get("field") or item.get("key") or "").strip()
+                if fname and fname not in handled_keys:
+                    et, enum_vals = _schema_prop_expected_type(item)
+                    _populate_named_field(fname, expected_type=et, enum_values=enum_vals)
+                    handled_keys.add(fname)
+
+    # Apply any additional explicit --contract-values keys not declared in output_contract
+    for ck, cv in cv_map.items():
+        if ck not in out and cv is not None:
+            out[ck] = copy.deepcopy(cv)
+
+    # Enforce zero top-level None values on result.json
+    for k in list(out.keys()):
+        if out[k] is None:
+            out[k] = _typed_empty_default(_infer_type_from_key_name(k))
+
+    return out
+
+
+def _json_byte_len(obj: Any) -> int:
+    return len((json.dumps(obj, ensure_ascii=False, indent=2) + "\n").encode("utf-8"))
+
+
+def _truncate_str_with_hint(text: str, max_chars: int, file_hint: str) -> str:
+    if len(text) <= max_chars:
+        return text
+    suffix = f"\n... [truncated; see {file_hint}]"
+    keep = max(24, max_chars - len(suffix))
+    return text[:keep].rstrip() + suffix
+
+
+def _trim_nested_obj(obj: Any, max_str: int, max_list: int, file_hint: str) -> Any:
+    if isinstance(obj, str):
+        return _truncate_str_with_hint(obj, max_str, file_hint)
+    if isinstance(obj, list):
+        if len(obj) <= max_list:
+            return [_trim_nested_obj(x, max_str, max_list, file_hint) for x in obj]
+        trimmed = [_trim_nested_obj(x, max_str, max_list, file_hint) for x in obj[:max_list]]
+        omitted = len(obj) - max_list
+        if trimmed and isinstance(trimmed[0], dict):
+            trimmed.append({"_truncated": f"{omitted} more item(s) omitted; see {file_hint}"})
+        else:
+            trimmed.append(f"... [{omitted} more item(s) omitted; see {file_hint}]")
+        return trimmed
+    if isinstance(obj, dict):
+        return {k: _trim_nested_obj(v, max_str, max_list, file_hint) for k, v in obj.items()}
+    return obj
+
+
+def compact_result_payload(
+    payload: Dict[str, Any],
+    max_bytes: int = 58000,
+    primary_file_hint: str = "",
+) -> Dict[str, Any]:
+    """Ensure serialized result.json stays <= max_bytes while keeping all core & required contract keys intact."""
+    out = copy.deepcopy(payload)
+    if _json_byte_len(out) <= max_bytes:
+        return out
+
+    hint = primary_file_hint or str(out.get("primary_manuscript_output") or "introduction_and_related_work.md")
+    protected_keys: Set[str] = {
+        "case_id", "status", "stage", "primary_manuscript_output",
+        "audit_overall_status", "audit_summary", "generated_at", "output_contract",
+    }
+
+    # Stage 1: Progressively trim large top-level prose strings (keep file pointer!)
+    for str_cap in (6000, 3000, 1500, 700, 320):
+        if _json_byte_len(out) <= max_bytes:
+            return out
+        for k, v in list(out.items()):
+            if k in protected_keys:
+                continue
+            if isinstance(v, str) and len(v) > str_cap:
+                out[k] = _truncate_str_with_hint(v, str_cap, hint)
+
+    # Stage 2: Trim large lists and nested objects (preserving artifacts intact first)
+    for str_cap, list_cap in ((400, 25), (220, 12), (120, 6)):
+        if _json_byte_len(out) <= max_bytes:
+            return out
+        for k, v in list(out.items()):
+            if k in protected_keys or k == "artifacts":
+                continue
+            if isinstance(v, (list, dict)):
+                field_hint = "citation_mapping_ledger.json" if "citation" in k.lower() else hint
+                out[k] = _trim_nested_obj(v, max_str=str_cap, max_list=list_cap, file_hint=field_hint)
+
+    # Stage 3: Compact artifacts metadata if still above cap (keep role/path/size_bytes)
+    if _json_byte_len(out) > max_bytes and isinstance(out.get("artifacts"), list):
+        out["artifacts"] = [
+            {
+                "role": a.get("role", ""),
+                "path": a.get("path", ""),
+                "size_bytes": a.get("size_bytes", 0),
+            }
+            if isinstance(a, dict) else a
+            for a in out["artifacts"]
+        ]
+
+    # Stage 4: Final safety shrink on non-protected fields
+    for str_cap, list_cap in ((80, 3), (48, 2)):
+        if _json_byte_len(out) <= max_bytes:
+            return out
+        for k, v in list(out.items()):
+            if k in protected_keys or k == "artifacts":
+                continue
+            if isinstance(v, str) and len(v) > str_cap:
+                out[k] = _truncate_str_with_hint(v, str_cap, hint)
+            elif isinstance(v, (list, dict)):
+                out[k] = _trim_nested_obj(v, max_str=str_cap, max_list=list_cap, file_hint=hint)
 
     return out

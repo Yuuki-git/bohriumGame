@@ -45,7 +45,7 @@ python3 /skills/weekly-skill/scripts/intro_workflow.py prepare \
 ```
 
 This single command:
-1. Classifies `/input` files into `own_manuscript_materials` vs `literature_sources`, detects `language` (`en`/`zh`/`bilingual`), `task_mode` (`draft_both` | `intro_only` | `related_work_only` | `revise_and_verify`), `section_layout` (`separate_sections` | `integrated_intro`), `output_format` (`md`/`tex`/`docx`/`txt`), and `citation_style` (`ieee`, `gbt7714_numeric`, `gbt7714_author_year`, `apa7`, `nature`, `latex_cite`).
+1. Classifies `/input` files (and extracts inline `own_materials`/`references` embedded directly inside `case.json` with `case.json#<key>` provenance) into `own_manuscript_materials` vs `literature_sources`, detects `language` (`en`/`zh`/`bilingual`), `task_mode` (`draft_both` | `intro_only` | `related_work_only` | `revise_and_verify`), `section_layout` (`separate_sections` | `integrated_intro`), `output_format` (`md`/`tex`/`docx`/`txt`), and `citation_style` (`ieee`, `gbt7714_numeric`, `gbt7714_author_year`, `apa7`, `nature`, `latex_cite`).
 2. Writes an immediate honest checkpoint to `/app/output/result.json` preserving `case_id` and all `output_contract` fields.
 3. Extracts `/app/work/own_work_facts.json` (sections, `method_components` `MC1..`, `artifacts` `Table 1`/`Fig. 1`/`Eq. (2)`, exact `verified_metrics` including derived table deltas, and `missing_evidence_flags`) and `/app/work/literature_catalog.json` (deduplicated prior works with `work_id`, `authors`, `year`, `is_recent`, `abstract_or_notes`, `reported_numbers`, and `evidence_level`).
 4. Pre-seeds `/app/work/argument_blueprint.json` with clustered route slots and `reference_cheatsheet`.
@@ -80,13 +80,12 @@ Populate every field of `/app/work/argument_blueprint.json` (conforming to `sche
    - Always cite prior works in `section_prose` using `[cite:work_id]` or `[cite:id1, id2]` where `work_id` is in `literature_catalog.json`. Never invent external citekeys!
    - Verify narrative author names and years (`Surname et al. (YYYY) [cite:work_id]`) match `literature_catalog.json` exactly, and only attribute quantitative numbers to prior works if present in `literature_catalog.reported_numbers`.
 
-### Stage 4 (Turn 5): Run the 8-Axis Strict Deterministic Audit
+### Stage 4 (Turn 5): Run the 8-Axis Deterministic Audit
 Validate the authored blueprint and prose before exporting:
 
 ```bash
 python3 /skills/weekly-skill/scripts/intro_workflow.py audit \
-  --work-dir /app/work \
-  --strict
+  --work-dir /app/work
 ```
 
 `audit_intro_related.py` deterministically checks all 8 axes:
@@ -100,10 +99,11 @@ python3 /skills/weekly-skill/scripts/intro_workflow.py audit \
 8. `EMPTY_OR_SPARSE_MATERIAL_HONESTY`
 
 ### Stage 5 (Turn 6, if needed): Surgical Blueprint Repair
-If `audit --strict` exits `1`, read `issues` in `/app/work/audit_report.json` (each contains `code`, `location`, `message`, and `fix_hint`), surgically patch `/app/work/argument_blueprint.json`, append the fix to `change_log`, and re-run `audit --strict` until `overall_status == "PASS"` (`0` errors).
+If `audit` reports `overall_status == "FAIL"` (`total_errors > 0`), read `issues` in `/app/work/audit_report.json` (each contains `code`, `location`, `message`, and `fix_hint`), surgically patch `/app/work/argument_blueprint.json`, append the fix to `change_log`, and re-run `audit` until `overall_status == "PASS"` (`0` errors).
+- **Anti-loop rule**: Run at most 2 targeted repair passes; if an error reflects genuinely absent source evidence rather than a blueprint defect, disclose it honestly and proceed to `export` (non-blocking by default; emits honest `status: "partial"` with `unresolved_audit_errors`) instead of looping.
 
 ### Stage 6 (Final Turn): Compile Citations, Render Previews & Export Package
-Export the verified manuscript, matrices, traceability ledgers, and Harbor `result.json`:
+Export the verified manuscript, matrices, traceability ledgers, and Harbor `result.json` (non-blocking by default: always writes deliverables and honest `result.json` <= 58 KB without leaking `output_contract` placeholders):
 
 ```bash
 python3 /skills/weekly-skill/scripts/intro_workflow.py export \
@@ -111,7 +111,7 @@ python3 /skills/weekly-skill/scripts/intro_workflow.py export \
   --output-dir /app/output
 ```
 
-*(Pass `--formats docx` or `--formats tex` if additional editable formats are desired beyond the auto-detected `output_format`.)*
+*(Optional flags: `--formats docx,tex` for additional editable formats; `--contract-values /app/work/contract_values.json` to supply explicit custom `output_contract` values beyond auto-populated semantic fields.)*
 
 Verify `/app/output/` contains:
 - Primary editable manuscript (`introduction_and_related_work.md` / `.tex` + `references.bib` / `.docx` / `.txt`, plus custom `target_filename` if specified in `case.json`).

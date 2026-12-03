@@ -14,7 +14,7 @@ from pathlib import Path
 from audit_intro_related import run_audit
 from case_bootstrap import run_bootstrap
 from common import read_json, write_json_atomic
-from export_manuscript import run_export
+from export_manuscript import _load_contract_values_file, run_export
 from ingest_materials import run_ingest
 from init_argument_blueprint import build_scaffold_blueprint
 
@@ -59,7 +59,7 @@ def cmd_prepare(args: argparse.Namespace) -> int:
                 for w in lit_catalog["works"]
             ],
         },
-        "next_step": f"Inspect {work_dir / 'own_work_facts.json'} & {work_dir / 'literature_catalog.json'}, author {bp_path}, then run 'intro_workflow.py audit --work-dir {work_dir} --strict'.",
+        "next_step": f"Inspect {work_dir / 'own_work_facts.json'} & {work_dir / 'literature_catalog.json'}, author {bp_path}, then run 'intro_workflow.py audit --work-dir {work_dir}'.",
     }, ensure_ascii=False, indent=2))
     return 0
 
@@ -111,7 +111,19 @@ def cmd_audit(args: argparse.Namespace) -> int:
 
 def cmd_export(args: argparse.Namespace) -> int:
     extra = [x.strip() for x in args.formats.split(",") if x.strip()] if args.formats else None
-    res = run_export(Path(args.work_dir), Path(args.output_dir), extra_formats=extra, allow_partial=args.allow_partial)
+    cv = _load_contract_values_file(args.contract_values)
+    try:
+        res = run_export(
+            Path(args.work_dir),
+            Path(args.output_dir),
+            extra_formats=extra,
+            allow_partial=args.allow_partial,
+            strict=args.strict,
+            contract_values=cv,
+        )
+    except RuntimeError as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
     print(json.dumps({
         "status": res["status"],
         "primary_manuscript_output": res["primary_manuscript_output"],
@@ -161,6 +173,8 @@ def main() -> int:
     p_exp.add_argument("--output-dir", default="/app/output")
     p_exp.add_argument("--formats", default="")
     p_exp.add_argument("--allow-partial", action="store_true")
+    p_exp.add_argument("--strict", action="store_true")
+    p_exp.add_argument("--contract-values", default=None)
     p_exp.set_defaults(func=cmd_export)
 
     args = parser.parse_args()

@@ -15,8 +15,12 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 
 from common import (
     canonicalize_artifact_ref,
+    compact_result_payload,
     extract_artifact_mentions_from_text,
     extract_document_text_and_tables,
+    extract_inline_literature_entries,
+    extract_inline_own_materials,
+    extract_markdown_tables,
     extract_numbers_with_context,
     normalize_whitespace,
     parse_bibtex_text,
@@ -189,10 +193,24 @@ def compute_table_numeric_deltas(tables: List[Dict[str, Any]], source_file: str)
     return metrics
 
 
+def _collect_known_file_refs(manifest: Dict[str, Any]) -> Set[str]:
+    refs: Set[str] = {"case.json", "task.md", "resources.yaml"}
+    for key in ("own_manuscript_materials", "literature_sources", "other_files"):
+        for rec in manifest.get(key) or []:
+            if isinstance(rec, dict):
+                if rec.get("rel_path"):
+                    refs.add(str(rec["rel_path"]))
+                if rec.get("name"):
+                    refs.add(str(rec["name"]))
+    return refs
+
+
 def extract_own_work_facts(manifest: Dict[str, Any]) -> Tuple[Dict[str, Any], List[Dict[str, Any]]]:
     own_files = manifest.get("own_manuscript_materials") or []
     case_data = manifest.get("case_data") or {}
     task_text = manifest.get("task_text") or ""
+    input_dir = Path(manifest["input_dir"]) if manifest.get("input_dir") else None
+    known_file_refs = _collect_known_file_refs(manifest)
 
     study_title = str(
         case_data.get("manuscript_title")
@@ -211,11 +229,25 @@ def extract_own_work_facts(manifest: Dict[str, Any]) -> Tuple[Dict[str, Any], Li
     scope_and_limitations: List[Dict[str, Any]] = []
     problem_context_snippets: List[Dict[str, str]] = []
 
+    own_docs: List[Tuple[str, str, str, List[Dict[str, Any]]]] = []
     for f in own_files:
         p = Path(f["path"])
-        src_name = f["rel_path"]
-        subrole = f.get("subrole", "own_facts_source")
         txt, tables = extract_document_text_and_tables(p)
+        own_docs.append((f["rel_path"], f.get("subrole", "own_facts_source"), txt, tables))
+
+    inline_own_records = extract_inline_own_materials(
+        case_data, input_dir=input_dir, known_files=known_file_refs
+    )
+    for rec in inline_own_records:
+        txt = rec["text"]
+        own_docs.append((
+            rec["source_file"],
+            rec.get("subrole", "own_facts_source"),
+            txt,
+            extract_markdown_tables(txt),
+        ))
+
+    for src_name, subrole, txt, tables in own_docs:
         if not txt.strip():
             continue
 
@@ -404,7 +436,7 @@ def extract_own_work_facts(manifest: Dict[str, Any]) -> Tuple[Dict[str, Any], Li
                 })
 
     missing_flags: List[str] = []
-    if not own_files:
+    if not own_files and not inline_own_records:
         missing_flags.append("no_own_manuscript_files")
     if not method_components and not any(not s["is_existing_intro_or_rw"] for s in all_sections):
         missing_flags.append("no_explicit_method_details")
@@ -549,6 +581,15 @@ def run_ingest(work_dir: Path, output_dir: Path) -> Tuple[Dict[str, Any], Dict[s
         if p.exists():
             raw_lit_entries.extend(parse_literature_file(p, lf.get("format_hint", "")))
 
+    input_dir = Path(manifest["input_dir"]) if manifest.get("input_dir") else None
+    inline_lit_entries = extract_inline_literature_entries(
+        manifest.get("case_data") or {},
+        input_dir=input_dir,
+        known_files=_collect_known_file_refs(manifest),
+    )
+    if inline_lit_entries:
+        raw_lit_entries.extend(inline_lit_entries)
+
     if embedded_refs:
         raw_lit_entries.extend(embedded_refs)
 
@@ -593,6 +634,7 @@ def run_ingest(work_dir: Path, output_dir: Path) -> Tuple[Dict[str, Any], Dict[s
         f"and {lit_catalog['total_works']} verified prior works ({lit_catalog['recent_works_count']} recent)."
     )
     updated_res = preserve_output_contract(manifest.get("case_data") or {}, cur_res)
+    updated_res = compact_result_payload(updated_res, max_bytes=58000)
     write_json_atomic(res_path, updated_res)
 
     return own_facts, lit_catalog

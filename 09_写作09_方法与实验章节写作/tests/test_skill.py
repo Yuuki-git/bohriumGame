@@ -24,6 +24,10 @@ SCRIPTS_DIR = SUBMISSION_DIR / "scripts"
 WORKFLOW_CLI = SCRIPTS_DIR / "methods_workflow.py"
 
 sys.path.insert(0, str(SCRIPTS_DIR))
+from audit_methods_experiments import (  # noqa: E402
+    _parse_source_locator,
+    _parse_source_locators,
+)
 from common import (  # noqa: E402
     _lookup_semantic_value,
     find_contract_placeholder_leaks,
@@ -1517,6 +1521,389 @@ def test_v31_scalar_bool_fuzzy_ban_and_contract_value_coercion() -> None:
 
 
 # ---------------------------------------------------------------------------
+# Test 12: Adversarial Regression — Source Locator Line/Key/File Provenance
+# ---------------------------------------------------------------------------
+
+def test_v32_source_locator_provenance_regression() -> None:
+    print("[TEST 12] Verifying Axis 2 source_locator line-bounds, line-content, key-path, file, and fact_id provenance...")
+
+    # 1) Unit checks for structured _parse_source_locator and multi-locator parser
+    assert _parse_source_locator("config.yaml:3") == {
+        "raw": "config.yaml:3", "file": "config.yaml", "line_start": 3, "line_end": None, "fragment": ""
+    }
+    assert _parse_source_locator("config.yaml:3-5") == {
+        "raw": "config.yaml:3-5", "file": "config.yaml", "line_start": 3, "line_end": 5, "fragment": ""
+    }
+    assert _parse_source_locator("config.yaml:L3") == {
+        "raw": "config.yaml:L3", "file": "config.yaml", "line_start": 3, "line_end": None, "fragment": ""
+    }
+    assert _parse_source_locator("config.yaml#L3") == {
+        "raw": "config.yaml#L3", "file": "config.yaml", "line_start": 3, "line_end": None, "fragment": ""
+    }
+    assert _parse_source_locator("config.yaml#L3-L5") == {
+        "raw": "config.yaml#L3-L5", "file": "config.yaml", "line_start": 3, "line_end": 5, "fragment": ""
+    }
+    assert _parse_source_locator("config.yaml#data.split") == {
+        "raw": "config.yaml#data.split", "file": "config.yaml", "line_start": None, "line_end": None, "fragment": "data.split"
+    }
+    assert _parse_source_locator("paper.tex#sec:methods") == {
+        "raw": "paper.tex#sec:methods", "file": "paper.tex", "line_start": None, "line_end": None, "fragment": "sec:methods"
+    }
+    assert _parse_source_locator("config.yaml:3#dataset.split_ratio") == {
+        "raw": "config.yaml:3#dataset.split_ratio", "file": "config.yaml", "line_start": 3, "line_end": None, "fragment": "dataset.split_ratio"
+    }
+    multi_semi = _parse_source_locators("config.yaml:3; run_train.log:4")
+    assert len(multi_semi) == 2 and multi_semi[0]["file"] == "config.yaml" and multi_semi[1]["file"] == "run_train.log"
+    multi_comma = _parse_source_locators("config.yaml:3, train.py:18")
+    assert len(multi_comma) == 2 and multi_comma[0]["line_start"] == 3 and multi_comma[1]["line_start"] == 18
+
+    # 2) End-to-end adversarial mutations on valid Case 1 draft (split_ratio '80/10/10' from 13-line config.yaml:3)
+    with tempfile.TemporaryDirectory(prefix="case12_locator_prov_") as tmp_root:
+        root = Path(tmp_root)
+        input_dir = root / "input"
+        work_dir = root / "work"
+        output_dir = root / "output"
+        _populate_case1_inputs(input_dir)
+        assert len((input_dir / "config.yaml").read_text(encoding="utf-8").splitlines()) == 13
+
+        _run_cli(["prepare", "--input-dir", str(input_dir), "--work-dir", str(work_dir), "--output-dir", str(output_dir)])
+        scaffold = json.loads((work_dir / "methods_experiments_draft.json").read_text(encoding="utf-8"))
+        clean_draft = _author_clean_case1_draft(scaffold)
+        draft_path = work_dir / "methods_experiments_draft.json"
+
+        split_idx = next(
+            i for i, r in enumerate(clean_draft["parameter_table"])
+            if r["canonical_key"] == "split_ratio" and str(r["value"]) == "80/10/10"
+        )
+        expected_loc = f"parameter_table[{split_idx}](split_ratio)"
+
+        def _audit_mutated(mutated_draft: dict[str, Any], expect_code: int) -> dict[str, Any]:
+            draft_path.write_text(json.dumps(mutated_draft, ensure_ascii=False, indent=2), encoding="utf-8")
+            _run_cli(["audit", "--work-dir", str(work_dir), "--strict"], expect_code=expect_code)
+            return json.loads((work_dir / "audit_report.json").read_text(encoding="utf-8"))
+
+        # (a) Original valid locators PASS with 0 HARD findings
+        for valid_loc in (
+            "config.yaml:3#dataset.split_ratio",
+            "config.yaml:3",
+            "config.yaml:L3",
+            "config.yaml#L3",
+            "config.yaml#dataset.split_ratio",
+        ):
+            d_ok = copy.deepcopy(clean_draft)
+            d_ok["parameter_table"][split_idx]["source_locator"] = valid_loc
+            rep_ok = _audit_mutated(d_ok, expect_code=0)
+            assert rep_ok["passed"] and rep_ok["error_count"] == 0, (
+                f"Valid locator '{valid_loc}' unexpectedly failed: {rep_ok['findings']}"
+            )
+
+        # (b) Out-of-range line: config.yaml:99999 -> HARD SOURCE_LOCATOR_LINE_OUT_OF_RANGE pinpointing split_ratio
+        d_oob = copy.deepcopy(clean_draft)
+        d_oob["parameter_table"][split_idx]["source_locator"] = "config.yaml:99999"
+        rep_oob = _audit_mutated(d_oob, expect_code=1)
+        assert not rep_oob["passed"]
+        assert not rep_oob["axes"]["ZERO_FABRICATED_PARAMETERS_AND_PROVENANCE"]["passed"]
+        oob_hits = [
+            f for f in rep_oob["findings"]
+            if f["tier"] == "HARD"
+            and f["code"] == "SOURCE_LOCATOR_LINE_OUT_OF_RANGE"
+            and f["location"] == expected_loc
+        ]
+        assert oob_hits, f"Expected SOURCE_LOCATOR_LINE_OUT_OF_RANGE at {expected_loc}, got {rep_oob['findings']}"
+        assert "13" in oob_hits[0]["message"], f"Expected total line count (13) in message: {oob_hits[0]}"
+
+        # Also catch zero/inverted line ranges (config.yaml:0 and config.yaml:5-3)
+        for bad_range in ("config.yaml:0", "config.yaml:5-3", "config.yaml#L99999"):
+            d_br = copy.deepcopy(clean_draft)
+            d_br["parameter_table"][split_idx]["source_locator"] = bad_range
+            rep_br = _audit_mutated(d_br, expect_code=1)
+            assert any(
+                f["tier"] == "HARD" and f["code"] == "SOURCE_LOCATOR_LINE_OUT_OF_RANGE" and f["location"] == expected_loc
+                for f in rep_br["findings"]
+            ), f"Failed to catch out-of-range '{bad_range}': {rep_br['findings']}"
+
+        # (c) In-bounds WRONG lines: section parent header config.yaml:1 ('dataset:') & unrelated param config.yaml:5 ('hidden_dim: 256')
+        for wrong_line in ("config.yaml:1", "config.yaml:5", "config.yaml:1-2"):
+            d_wl = copy.deepcopy(clean_draft)
+            d_wl["parameter_table"][split_idx]["source_locator"] = wrong_line
+            rep_wl = _audit_mutated(d_wl, expect_code=1)
+            assert not rep_wl["passed"]
+            assert any(
+                f["tier"] == "HARD"
+                and f["code"] == "SOURCE_LOCATOR_LINE_MISMATCH"
+                and f["location"] == expected_loc
+                for f in rep_wl["findings"]
+            ), f"Expected SOURCE_LOCATOR_LINE_MISMATCH for '{wrong_line}' at {expected_loc}, got {rep_wl['findings']}"
+
+        # (d) Wrong existing file (run_train.log:1 does NOT contain 80/10/10) — both without and with fact_id
+        d_wf_nofid = copy.deepcopy(clean_draft)
+        d_wf_nofid["parameter_table"][split_idx]["source_locator"] = "run_train.log:1"
+        d_wf_nofid["parameter_table"][split_idx]["fact_id"] = ""
+        rep_wf_nofid = _audit_mutated(d_wf_nofid, expect_code=1)
+        assert not rep_wf_nofid["passed"]
+        assert any(
+            f["tier"] == "HARD"
+            and f["code"] == "SOURCE_LOCATOR_FILE_MISMATCH"
+            and f["location"] == expected_loc
+            for f in rep_wf_nofid["findings"]
+        ), f"Expected SOURCE_LOCATOR_FILE_MISMATCH for run_train.log:1 at {expected_loc}, got {rep_wf_nofid['findings']}"
+
+        d_wf_fid = copy.deepcopy(clean_draft)
+        d_wf_fid["parameter_table"][split_idx]["source_locator"] = "run_train.log:1"
+        rep_wf_fid = _audit_mutated(d_wf_fid, expect_code=1)
+        assert not rep_wf_fid["passed"]
+        wf_codes = {f["code"] for f in rep_wf_fid["findings"] if f["tier"] == "HARD" and f["location"] == expected_loc}
+        assert "SOURCE_LOCATOR_FILE_MISMATCH" in wf_codes and "FACT_ID_MISMATCH" in wf_codes, (
+            f"Expected SOURCE_LOCATOR_FILE_MISMATCH + FACT_ID_MISMATCH at {expected_loc}, got {rep_wf_fid['findings']}"
+        )
+
+        # (e) Wrong fragment / key path (both fragment-only and line+wrong-fragment)
+        for bad_frag in ("config.yaml#dataset.wrong_key", "config.yaml:3#dataset.wrong_key"):
+            d_kf = copy.deepcopy(clean_draft)
+            d_kf["parameter_table"][split_idx]["source_locator"] = bad_frag
+            rep_kf = _audit_mutated(d_kf, expect_code=1)
+            assert not rep_kf["passed"]
+            assert any(
+                f["tier"] == "HARD"
+                and f["code"] == "SOURCE_LOCATOR_KEY_MISMATCH"
+                and f["location"] == expected_loc
+                for f in rep_kf["findings"]
+            ), f"Expected SOURCE_LOCATOR_KEY_MISMATCH for '{bad_frag}' at {expected_loc}, got {rep_kf['findings']}"
+
+        # (f) Same-file wrong fact_id mismatch (hidden_dim's fact_id attached to split_ratio row)
+        other_row = next(r for r in clean_draft["parameter_table"] if r["canonical_key"] == "hidden_dim")
+        d_fmis = copy.deepcopy(clean_draft)
+        d_fmis["parameter_table"][split_idx]["fact_id"] = other_row["fact_id"]
+        rep_fmis = _audit_mutated(d_fmis, expect_code=1)
+        assert any(
+            f["tier"] == "HARD" and f["code"] == "FACT_ID_MISMATCH" and f["location"] == expected_loc
+            for f in rep_fmis["findings"]
+        ), f"Expected FACT_ID_MISMATCH at {expected_loc}, got {rep_fmis['findings']}"
+
+    # 3) Multi-line YAML parent-key block check: 'split:' parent key passes for 80/10/10, while 'dataset:' parent key fails
+    with tempfile.TemporaryDirectory(prefix="case12_yaml_block_") as tmp_root:
+        root = Path(tmp_root)
+        input_dir = root / "input"
+        work_dir = root / "work"
+        output_dir = root / "output"
+        _populate_case1_inputs(input_dir)
+        (input_dir / "config.yaml").write_text(
+            "dataset:\n"
+            "  name: VibMolSpec\n"
+            "  split:\n"
+            "    train: 0.8\n"
+            "    val: 0.1\n"
+            "    test: 0.1\n"
+            "model:\n"
+            "  hidden_dim: 256\n"
+            "  num_layers: 6\n"
+            "  dropout: 0.15\n"
+            "training:\n"
+            "  lr: 0.0001\n"
+            "  batch_size: 64\n"
+            "  epochs: 100\n"
+            "  weight_decay: 0.01\n"
+            "  patience: 10\n",
+            encoding="utf-8",
+        )
+        _run_cli(["prepare", "--input-dir", str(input_dir), "--work-dir", str(work_dir), "--output-dir", str(output_dir)])
+        scaffold = json.loads((work_dir / "methods_experiments_draft.json").read_text(encoding="utf-8"))
+        d_blk = _author_clean_case1_draft(scaffold)
+        d_blk["parameter_table"].append({
+            "param_id": "P99",
+            "canonical_key": "split_ratio",
+            "name": "Dataset split ratio",
+            "symbol": "r_{\\text{split}}",
+            "value": "80/10/10",
+            "unit": "ratio",
+            "target_scope": "dataset",
+            "fact_id": "",
+            "source_locator": "config.yaml:3",
+            "conflict_id": "",
+            "notes": "",
+            "status": "verified",
+        })
+        draft_path = work_dir / "methods_experiments_draft.json"
+        # Citing line 3 ('  split:') or range 3-6 or fragment #dataset.split must PASS
+        for ok_blk_loc in ("config.yaml:3", "config.yaml:3-6", "config.yaml#dataset.split"):
+            d_blk["parameter_table"][-1]["source_locator"] = ok_blk_loc
+            draft_path.write_text(json.dumps(d_blk, ensure_ascii=False, indent=2), encoding="utf-8")
+            _run_cli(["audit", "--work-dir", str(work_dir), "--strict"], expect_code=0)
+        # Citing line 1 ('dataset:') must FAIL with SOURCE_LOCATOR_LINE_MISMATCH
+        d_blk["parameter_table"][-1]["source_locator"] = "config.yaml:1"
+        draft_path.write_text(json.dumps(d_blk, ensure_ascii=False, indent=2), encoding="utf-8")
+        _run_cli(["audit", "--work-dir", str(work_dir), "--strict"], expect_code=1)
+        rep_blk = json.loads((work_dir / "audit_report.json").read_text(encoding="utf-8"))
+        blk_idx = len(d_blk["parameter_table"]) - 1
+        assert any(
+            f["tier"] == "HARD"
+            and f["code"] == "SOURCE_LOCATOR_LINE_MISMATCH"
+            and f["location"] == f"parameter_table[{blk_idx}](split_ratio)"
+            for f in rep_blk["findings"]
+        ), f"Expected SOURCE_LOCATOR_LINE_MISMATCH for 'dataset:' header, got {rep_blk['findings']}"
+
+    print("  -> PASS: Source locator line-bounds, line-content, key-path, file, fact_id, and YAML block provenance verified.")
+
+
+# ---------------------------------------------------------------------------
+# Test 13: P1/P2 Regression — Structured #key.path Alignment & Multi-Locator Validation
+# ---------------------------------------------------------------------------
+
+def test_v33_fragment_key_alignment_and_multilocator_regression() -> None:
+    print("[TEST 13] Verifying P1 (#key.path param-key alignment) and P2 (exhaustive multi-locator validation)...")
+    with tempfile.TemporaryDirectory(prefix="case13_p1_p2_reg_") as tmp_root:
+        root = Path(tmp_root)
+        input_dir = root / "input"
+        work_dir = root / "work"
+        output_dir = root / "output"
+        _populate_case1_inputs(input_dir)
+
+        # Extend config.yaml with training.num_workers = 8 alongside training.batch_size = 64
+        cfg_text = (input_dir / "config.yaml").read_text(encoding="utf-8")
+        (input_dir / "config.yaml").write_text(cfg_text + "  num_workers: 8\n", encoding="utf-8")
+
+        # Add a markdown note with an anchored section containing both batch_size and num_workers
+        (input_dir / "notes.md").write_text(
+            "## training_params\n"
+            "batch_size = 64\n"
+            "num_workers = 8\n",
+            encoding="utf-8",
+        )
+
+        _run_cli(["prepare", "--input-dir", str(input_dir), "--work-dir", str(work_dir), "--output-dir", str(output_dir)])
+        extracted = json.loads((work_dir / "extracted_facts.json").read_text(encoding="utf-8"))
+        scaffold = json.loads((work_dir / "methods_experiments_draft.json").read_text(encoding="utf-8"))
+        clean_draft = _author_clean_case1_draft(scaffold)
+        draft_path = work_dir / "methods_experiments_draft.json"
+
+        nw_idx = next(i for i, r in enumerate(clean_draft["parameter_table"]) if r["canonical_key"] == "num_workers")
+        bs_idx = next(i for i, r in enumerate(clean_draft["parameter_table"]) if r["canonical_key"] == "batch_size")
+        split_idx = next(
+            i for i, r in enumerate(clean_draft["parameter_table"])
+            if r["canonical_key"] == "split_ratio" and str(r["value"]) == "80/10/10"
+        )
+        nw_loc = f"parameter_table[{nw_idx}](num_workers)"
+        split_loc = f"parameter_table[{split_idx}](split_ratio)"
+
+        bs_cfg_fact = next(
+            f for f in extracted["facts"]
+            if f["source_file"] == "config.yaml" and f["canonical_key"] == "batch_size"
+        )
+
+        def _audit(mutated: dict[str, Any], expect_code: int) -> dict[str, Any]:
+            draft_path.write_text(json.dumps(mutated, ensure_ascii=False, indent=2), encoding="utf-8")
+            _run_cli(["audit", "--work-dir", str(work_dir), "--strict"], expect_code=expect_code)
+            return json.loads((work_dir / "audit_report.json").read_text(encoding="utf-8"))
+
+        # --- Bug 1 (P1): Legitimate #key.path & alias matches MUST PASS ---
+        d_valid_frag = copy.deepcopy(clean_draft)
+        d_valid_frag["parameter_table"][nw_idx]["value"] = 8
+        d_valid_frag["parameter_table"][nw_idx]["source_locator"] = "config.yaml#training.num_workers"
+        d_valid_frag["parameter_table"][nw_idx]["fact_id"] = ""
+        d_valid_frag["parameter_table"][bs_idx]["value"] = 64
+        d_valid_frag["parameter_table"][bs_idx]["source_locator"] = "config.yaml#training.batch_size"
+        d_valid_frag["parameter_table"][bs_idx]["fact_id"] = ""
+        rep_vf = _audit(d_valid_frag, expect_code=0)
+        assert rep_vf["passed"] and rep_vf["error_count"] == 0, f"Valid #key.path failed: {rep_vf['findings']}"
+
+        # Legitimate alias match: workers <-> training.num_workers and text anchor notes.md#training_params
+        d_alias = copy.deepcopy(d_valid_frag)
+        d_alias["parameter_table"][nw_idx]["canonical_key"] = "workers"
+        d_alias["parameter_table"][nw_idx]["source_locator"] = "config.yaml#training.num_workers"
+        rep_al = _audit(d_alias, expect_code=0)
+        assert rep_al["passed"] and rep_al["error_count"] == 0, f"Valid alias failed: {rep_al['findings']}"
+
+        d_anchor_ok = copy.deepcopy(d_valid_frag)
+        d_anchor_ok["parameter_table"][nw_idx]["source_locator"] = "notes.md#training_params"
+        rep_ao = _audit(d_anchor_ok, expect_code=0)
+        assert rep_ao["passed"] and rep_ao["error_count"] == 0, f"Valid text anchor failed: {rep_ao['findings']}"
+
+        # --- Bug 1 (P1a): num_workers = 64 -> config.yaml#training.batch_size with fact_id = "" MUST FAIL ---
+        d_p1a = copy.deepcopy(clean_draft)
+        d_p1a["parameter_table"][nw_idx]["value"] = 64
+        d_p1a["parameter_table"][nw_idx]["source_locator"] = "config.yaml#training.batch_size"
+        d_p1a["parameter_table"][nw_idx]["fact_id"] = ""
+        d_p1a["parameter_table"][nw_idx]["status"] = "verified"
+        rep_p1a = _audit(d_p1a, expect_code=1)
+        assert not rep_p1a["passed"]
+        assert any(
+            f["tier"] == "HARD"
+            and f["severity"] == "ERROR"
+            and f["code"] == "SOURCE_LOCATOR_KEY_MISMATCH"
+            and f["location"] == nw_loc
+            for f in rep_p1a["findings"]
+        ), f"P1a expected SOURCE_LOCATOR_KEY_MISMATCH at {nw_loc}, got {rep_p1a['findings']}"
+
+        # Verify non-blocking export NEVER marks this failed row as 'verified' cleanly
+        _run_cli([
+            "export",
+            "--input-dir", str(input_dir),
+            "--work-dir", str(work_dir),
+            "--output-dir", str(output_dir),
+            "--formats", "md",
+        ])
+        res_p1a = json.loads((output_dir / "result.json").read_text(encoding="utf-8"))
+        assert res_p1a["status"] == "partial" and res_p1a["audit_summary"]["passed"] is False
+        with (output_dir / "parameter_provenance_table.csv").open("r", encoding="utf-8") as fh:
+            nw_csv_row = next(r for r in csv.DictReader(fh) if r["canonical_key"] == "num_workers")
+        assert nw_csv_row["status"] != "verified", f"Failed provenance row exported as verified: {nw_csv_row}"
+
+        # --- Bug 1 (P1b): num_workers = 64 -> config.yaml#training.batch_size with batch_size's fact_id MUST FAIL ---
+        d_p1b = copy.deepcopy(d_p1a)
+        d_p1b["parameter_table"][nw_idx]["fact_id"] = bs_cfg_fact["fact_id"]
+        rep_p1b = _audit(d_p1b, expect_code=1)
+        assert not rep_p1b["passed"]
+        p1b_codes = {f["code"] for f in rep_p1b["findings"] if f["tier"] == "HARD" and f["location"] == nw_loc}
+        assert "SOURCE_LOCATOR_KEY_MISMATCH" in p1b_codes and "FACT_ID_MISMATCH" in p1b_codes, (
+            f"P1b expected SOURCE_LOCATOR_KEY_MISMATCH + FACT_ID_MISMATCH at {nw_loc}, got {rep_p1b['findings']}"
+        )
+
+        # --- Bug 1 (P1c): text anchor notes.md#training_params MUST reject num_workers = 64 (even though batch_size=64 is there) ---
+        d_p1c = copy.deepcopy(d_p1a)
+        d_p1c["parameter_table"][nw_idx]["source_locator"] = "notes.md#training_params"
+        rep_p1c = _audit(d_p1c, expect_code=1)
+        assert not rep_p1c["passed"]
+        assert any(
+            f["tier"] == "HARD" and f["location"] == nw_loc for f in rep_p1c["findings"]
+        ), f"P1c failed to reject mismatched value in text anchor: {rep_p1c['findings']}"
+
+        # --- Bug 2 (P2): Multi-locator MUST validate EVERY cited locator (no short-circuiting) ---
+        for bad_multi in (
+            "config.yaml:3; config.yaml:5",
+            "config.yaml:5; config.yaml:3",
+            "config.yaml:3, config.yaml:5",
+        ):
+            d_m = copy.deepcopy(clean_draft)
+            d_m["parameter_table"][split_idx]["source_locator"] = bad_multi
+            rep_m = _audit(d_m, expect_code=1)
+            assert not rep_m["passed"], f"Multi-locator '{bad_multi}' unexpectedly passed!"
+            m_hits = [
+                f for f in rep_m["findings"]
+                if f["tier"] == "HARD"
+                and f["code"] == "SOURCE_LOCATOR_LINE_MISMATCH"
+                and f["location"] == split_loc
+                and "config.yaml:5" in f["message"]
+            ]
+            assert m_hits, f"Expected HARD SOURCE_LOCATOR_LINE_MISMATCH naming 'config.yaml:5' for '{bad_multi}', got {rep_m['findings']}"
+
+        # Valid single locator & valid corroborated multi-locators MUST PASS
+        d_single_ok = copy.deepcopy(clean_draft)
+        d_single_ok["parameter_table"][split_idx]["source_locator"] = "config.yaml:3"
+        rep_sok = _audit(d_single_ok, expect_code=0)
+        assert rep_sok["passed"] and rep_sok["error_count"] == 0
+
+        d_multi_ok = copy.deepcopy(clean_draft)
+        d_multi_ok["parameter_table"][split_idx]["source_locator"] = "config.yaml:3; config.yaml#dataset.split_ratio"
+        d_multi_ok["parameter_table"][bs_idx]["source_locator"] = "config.yaml:10; run_train.log:4"
+        rep_mok = _audit(d_multi_ok, expect_code=0)
+        assert rep_mok["passed"] and rep_mok["error_count"] == 0, (
+            f"Valid corroborated multi-locators failed: {rep_mok['findings']}"
+        )
+
+    print("  -> PASS: P1 (#key.path/anchor param-key alignment) and P2 (exhaustive multi-locator validation) verified.")
+
+
+# ---------------------------------------------------------------------------
 # Test 4: Strict Harbor Submission Compliance Validator (V3 Hygiene)
 # ---------------------------------------------------------------------------
 
@@ -1611,6 +1998,8 @@ def main() -> int:
     test_v31_list_shaped_output_contract()
     test_v31_harbor_5class_flat_placeholders_and_array_templates()
     test_v31_scalar_bool_fuzzy_ban_and_contract_value_coercion()
+    test_v32_source_locator_provenance_regression()
+    test_v33_fragment_key_alignment_and_multilocator_regression()
     metrics = test_harbor_submission_compliance()
     print("\n============================================================")
     print("ALL TESTS PASSED 100%!")

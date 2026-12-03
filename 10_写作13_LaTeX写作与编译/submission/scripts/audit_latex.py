@@ -423,11 +423,20 @@ def audit_project(
             v8.append(f"Missing or empty reproducibility artifact: '{rname}'.")
     if build_is_stale:
         v8.append("Source checksums in build_manifest.json are stale relative to current project/ files.")
+    if build_manifest.get("ran_makeindex") or build_manifest.get("index_tool") == "makeindex":
+        for idx_repro in ("build.sh", "Makefile", "BUILD_REPRODUCIBILITY.md"):
+            rp = work_dir / idx_repro
+            if rp.exists():
+                rtxt, _ = read_text_safe(rp)
+                if "makeindex" not in rtxt:
+                    v8.append(
+                        f"Build invoked makeindex, but reproducibility artifact '{idx_repro}' omits the 'makeindex' step."
+                    )
     axes.append(
         _make_axis(
             "REPRODUCIBILITY_RECIPE_COMPLETENESS",
             len(v8) == 0,
-            required_repro + ["source SHA-256 checksum parity"],
+            required_repro + ["source SHA-256 checksum parity", "makeindex recipe parity when index used"],
             v8,
         )
     )

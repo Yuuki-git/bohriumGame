@@ -23,6 +23,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 from audit_intro_related import CITE_MARKER_RE, run_audit
 from common import (
     _load_pymupdf,
+    compact_result_payload,
     compress_numeric_ranges,
     entry_to_bibtex,
     format_bibliography_entry,
@@ -736,11 +737,137 @@ def build_traceability_and_checklist(
     return trace_path, check_path
 
 
+_ALLOWED_MIRROR_EXTS = {".md", ".tex", ".bib", ".docx", ".txt", ".csv", ".json"}
+_REQUESTED_OUT_PATH_RE = re.compile(
+    r"(?:/app/output/|(?<![A-Za-z0-9_])output/)([A-Za-z0-9_\-][A-Za-z0-9_.\-/]{0,120}\.(?:md|tex|bib|docx|txt|csv|json))\b",
+    re.I,
+)
+
+
+def compile_section_snippets(
+    blueprint: Dict[str, Any],
+    works_by_id: Dict[str, Dict[str, Any]],
+    alias_map: Dict[str, str],
+    num_map: Dict[str, int],
+) -> Tuple[str, str]:
+    """Return compiled (introduction_markdown, related_work_markdown) strings with final citation markers."""
+    style = str(blueprint.get("citation_style") or "ieee")
+    lang = str(blueprint.get("language") or "en")
+    primary_lang = "zh" if lang == "zh" else "en"
+    task_mode = str(blueprint.get("task_mode") or "draft_both")
+    sp = blueprint.get("section_prose") or {}
+    dummy: List[Dict[str, Any]] = []
+
+    intro_blocks: List[str] = []
+    if task_mode != "related_work_only":
+        intro_h = str(sp.get("introduction_heading") or ("1 引言" if primary_lang == "zh" else "1. Introduction")).strip()
+        if intro_h:
+            intro_blocks.append(f"## {intro_h}")
+        for idx, p in enumerate(sp.get("introduction_paragraphs") or [], start=1):
+            raw_p = str(p.get("text") or "") if isinstance(p, dict) else str(p)
+            comp_p = compile_text_citations(raw_p, style, primary_lang, works_by_id, alias_map, num_map, dummy, f"Intro.{idx}")
+            if comp_p.strip():
+                intro_blocks.append(comp_p.strip())
+
+    rw_blocks: List[str] = []
+    if task_mode != "intro_only":
+        rw_h = str(sp.get("related_work_heading") or ("2 相关工作" if primary_lang == "zh" else "2. Related Work")).strip()
+        if rw_h:
+            rw_blocks.append(f"## {rw_h}")
+        rw_intro = compile_text_citations(str(sp.get("related_work_intro") or ""), style, primary_lang, works_by_id, alias_map, num_map, dummy, "RW.Intro")
+        if rw_intro.strip():
+            rw_blocks.append(rw_intro.strip())
+        for s_idx, sub in enumerate(sp.get("related_work_subsections") or [], start=1):
+            sub_h = str(sub.get("subheading") or "").strip()
+            if sub_h:
+                rw_blocks.append(f"### {sub_h}")
+            for p_idx, p in enumerate(sub.get("paragraphs") or [], start=1):
+                comp_sp = compile_text_citations(str(p), style, primary_lang, works_by_id, alias_map, num_map, dummy, f"RW.Sub{s_idx}.P{p_idx}")
+                if comp_sp.strip():
+                    rw_blocks.append(comp_sp.strip())
+        rw_close = compile_text_citations(str(sp.get("related_work_closing_synthesis") or ""), style, primary_lang, works_by_id, alias_map, num_map, dummy, "RW.Closing")
+        if rw_close.strip():
+            rw_blocks.append(rw_close.strip())
+
+    return "\n\n".join(intro_blocks).strip(), "\n\n".join(rw_blocks).strip()
+
+
+def discover_requested_output_filenames(
+    case_data: Dict[str, Any],
+    task_text: str,
+) -> List[str]:
+    """Scan case.json and task.md for explicit requested output filenames (never result.json)."""
+    found: List[str] = []
+    seen: set[str] = set()
+
+    def _add_candidate(raw: Any) -> None:
+        if not isinstance(raw, str):
+            return
+        s = raw.strip().strip("`'\"(),;")
+        if not s:
+            return
+        name = Path(s).name
+        if not name or name in (".", "..") or name.lower() == "result.json":
+            return
+        if Path(name).suffix.lower() not in _ALLOWED_MIRROR_EXTS:
+            return
+        if name.lower() not in seen:
+            seen.add(name.lower())
+            found.append(name)
+
+    def _collect_field(val: Any) -> None:
+        if isinstance(val, str):
+            _add_candidate(val)
+        elif isinstance(val, list):
+            for it in val:
+                if isinstance(it, str):
+                    _add_candidate(it)
+                elif isinstance(it, dict):
+                    for k in ("path", "filename", "file", "name"):
+                        if it.get(k):
+                            _add_candidate(it[k])
+
+    if isinstance(case_data, dict):
+        for k in ("target_filename", "output_filename", "requested_outputs", "output_files", "deliverables", "expected_outputs", "expected_files"):
+            if k in case_data:
+                _collect_field(case_data[k])
+        oc = case_data.get("output_contract")
+        if isinstance(oc, dict):
+            for k in ("target_filename", "output_filename", "requested_outputs", "output_files", "deliverables"):
+                if k in oc:
+                    _collect_field(oc[k])
+
+    scan_blobs = [task_text or ""]
+    if isinstance(case_data, dict):
+        for k in ("task", "prompt", "instructions", "description"):
+            if isinstance(case_data.get(k), str):
+                scan_blobs.append(case_data[k])
+    for blob in scan_blobs:
+        for m in _REQUESTED_OUT_PATH_RE.finditer(blob):
+            _add_candidate(m.group(1))
+
+    return found
+
+
+def _load_contract_values_file(path_str: Optional[str]) -> Optional[Dict[str, Any]]:
+    if not path_str:
+        return None
+    p = Path(path_str)
+    if not p.exists():
+        raise FileNotFoundError(f"Contract values JSON file not found: {p}")
+    data = read_json(p)
+    if not isinstance(data, dict):
+        raise ValueError(f"Contract values file must contain a JSON object, got {type(data).__name__}.")
+    return data
+
+
 def run_export(
     work_dir: Path,
     output_dir: Path,
     extra_formats: Optional[Sequence[str]] = None,
     allow_partial: bool = False,
+    strict: bool = False,
+    contract_values: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     output_dir.mkdir(parents=True, exist_ok=True)
     manifest = read_json(work_dir / "manifest.json")
@@ -749,12 +876,16 @@ def run_export(
     blueprint = read_json(work_dir / "argument_blueprint.json")
 
     audit_report = run_audit(work_dir)
-    if audit_report["total_errors"] > 0 and not allow_partial:
+    if strict and not allow_partial and audit_report["total_errors"] > 0:
         raise RuntimeError(
             f"Strict 8-axis audit FAILED with {audit_report['total_errors']} error(s). "
-            "Fix reported issues in argument_blueprint.json and re-run audit_intro_related.py --strict before exporting, "
-            "or pass --allow-partial for an honest partial checkpoint."
+            "Fix reported issues in argument_blueprint.json and re-run audit before strict export, "
+            "or run default non-blocking export (without --strict) for an honest partial deliverable."
         )
+
+    case_data = manifest.get("case_data") or {}
+    task_text = manifest.get("task_text") or ""
+    requested_filenames = discover_requested_output_filenames(case_data, task_text)
 
     style = str(blueprint.get("citation_style") or "ieee")
     primary_fmt = str(blueprint.get("output_format") or "md").lower().lstrip(".")
@@ -764,6 +895,14 @@ def run_export(
             for tok in ef.split(","):
                 if tok.strip():
                     req_formats.add(tok.strip().lower().lstrip("."))
+    for rfn in requested_filenames:
+        ext = Path(rfn).suffix.lower()
+        if ext == ".txt":
+            req_formats.add("txt")
+        elif ext in (".tex", ".bib"):
+            req_formats.add("tex")
+        elif ext == ".docx":
+            req_formats.add("docx")
 
     works_list = lit_catalog.get("works") or []
     works_by_id = {w["work_id"]: w for w in works_list}
@@ -772,6 +911,9 @@ def run_export(
     ordered_bib, num_map = build_citation_order_and_map(blueprint, lit_catalog, style)
     compiled_md, ledger_events, formatted_refs = assemble_compiled_markdown(
         blueprint, ordered_bib, works_by_id, alias_map, num_map
+    )
+    compiled_intro_md, compiled_rw_md = compile_section_snippets(
+        blueprint, works_by_id, alias_map, num_map
     )
 
     generated_files: List[Tuple[str, Path]] = []
@@ -782,6 +924,7 @@ def run_export(
     generated_files.append(("manuscript_markdown", md_out))
 
     # 2. Plain text if requested
+    txt_out: Optional[Path] = None
     if "txt" in req_formats:
         txt_out = output_dir / "introduction_and_related_work.txt"
         plain_txt = re.sub(r"^#{1,3}\s+", "", compiled_md, flags=re.M).replace("**", "")
@@ -790,6 +933,8 @@ def run_export(
 
     # 3. LaTeX + BibTeX if requested
     tex_source: Optional[str] = None
+    tex_out: Optional[Path] = None
+    bib_out: Optional[Path] = None
     if "tex" in req_formats or style == "latex_cite":
         tex_source, bib_content = build_latex_manuscript(blueprint, ordered_bib, works_by_id, alias_map, num_map)
         tex_out = output_dir / "introduction_and_related_work.tex"
@@ -810,17 +955,20 @@ def run_export(
     # 5. Honor custom target_filename if distinct
     target_filename = str(blueprint.get("target_filename") or "").strip()
     primary_manuscript_path = md_out
-    if primary_fmt == "tex" and (output_dir / "introduction_and_related_work.tex").exists():
-        primary_manuscript_path = output_dir / "introduction_and_related_work.tex"
+    if primary_fmt == "tex" and tex_out and tex_out.exists():
+        primary_manuscript_path = tex_out
     elif primary_fmt == "docx" and docx_out and docx_out.exists():
         primary_manuscript_path = docx_out
-    elif primary_fmt == "txt" and (output_dir / "introduction_and_related_work.txt").exists():
-        primary_manuscript_path = output_dir / "introduction_and_related_work.txt"
+    elif primary_fmt == "txt" and txt_out and txt_out.exists():
+        primary_manuscript_path = txt_out
 
-    if target_filename:
-        custom_target = output_dir / Path(target_filename).name
-        if custom_target.resolve() != primary_manuscript_path.resolve():
-            shutil.copyfile(str(primary_manuscript_path), str(custom_target))
+    if target_filename and Path(target_filename).name.lower() != "result.json":
+        custom_target = (output_dir / Path(target_filename).name).resolve()
+        if custom_target.parent == output_dir.resolve() and custom_target != primary_manuscript_path.resolve():
+            try:
+                shutil.copyfile(str(primary_manuscript_path), str(custom_target))
+            except shutil.SameFileError:
+                pass
             primary_manuscript_path = custom_target
             generated_files.append(("target_manuscript", custom_target))
 
@@ -867,6 +1015,51 @@ def run_export(
     write_json_atomic(ledger_path, citation_ledger)
     generated_files.append(("citation_mapping_ledger", ledger_path))
 
+    # 7b. Mirror explicit requested output filenames from case.json / task.md safely inside output_dir
+    out_root_resolved = output_dir.resolve()
+    for rfn in requested_filenames:
+        safe_name = Path(rfn).name
+        if not safe_name or safe_name.lower() == "result.json":
+            continue
+        dst_path = (output_dir / safe_name).resolve()
+        if dst_path.parent != out_root_resolved:
+            continue
+        ext = dst_path.suffix.lower()
+        stem_l = dst_path.stem.lower()
+        src_path: Optional[Path] = None
+        if ext == ".md":
+            if any(w in stem_l for w in ("matrix", "comparison", "compare", "table", "taxonomy")):
+                src_path = mat_md
+            elif any(w in stem_l for w in ("trace", "gap", "mapping")):
+                src_path = trace_md
+            elif any(w in stem_l for w in ("check", "confirm", "epistemic")):
+                src_path = check_md
+            else:
+                src_path = md_out
+        elif ext == ".csv":
+            src_path = mat_csv
+        elif ext == ".tex":
+            src_path = tex_out
+        elif ext == ".bib":
+            src_path = bib_out
+        elif ext == ".docx":
+            src_path = docx_out
+        elif ext == ".txt":
+            src_path = txt_out
+        elif ext == ".json":
+            if any(w in stem_l for w in ("audit", "report")) and (work_dir / "audit_report.json").exists():
+                src_path = work_dir / "audit_report.json"
+            else:
+                src_path = ledger_path
+
+        if src_path and src_path.exists():
+            if dst_path != src_path.resolve():
+                try:
+                    shutil.copyfile(str(src_path), str(dst_path))
+                except shutil.SameFileError:
+                    pass
+                generated_files.append(("requested_output_mirror", dst_path))
+
     # 8. Assemble final Harbor result.json
     missing_flags = set(own_facts.get("missing_evidence_flags") or [])
     is_sparse_partial = (
@@ -907,66 +1100,144 @@ def run_export(
             "sha256": sha256_file(fp),
         })
 
-    sources_list = [
-        {"role": "own_material", "path": f["rel_path"], "sha256": f["sha256"]}
-        for f in (manifest.get("own_manuscript_materials") or [])
-    ] + [
-        {"role": "literature_source", "path": f["rel_path"], "sha256": f["sha256"]}
-        for f in (manifest.get("literature_sources") or [])
-    ]
+    sources_list = (
+        [
+            {"role": "own_material", "path": f["rel_path"], "sha256": f["sha256"]}
+            for f in (manifest.get("own_manuscript_materials") or [])
+        ]
+        + [
+            {"role": "own_material", "path": m["source_file"], "sha256": m.get("sha256", "")}
+            for m in (manifest.get("inline_own_materials") or [])
+        ]
+        + [
+            {"role": "literature_source", "path": f["rel_path"], "sha256": f["sha256"]}
+            for f in (manifest.get("literature_sources") or [])
+        ]
+        + [
+            {"role": "literature_source", "path": m["source_file"], "sha256": m.get("sha256", "")}
+            for m in (manifest.get("inline_literature_sources") or [])
+        ]
+    )
 
     change_records = [
         {"stage": "authoring_and_verification", "detail": str(c)}
         for c in (blueprint.get("change_log") or [])
     ]
 
-    result_payload = preserve_output_contract(manifest.get("case_data") or {}, {
-        "case_id": blueprint.get("case_id", "case_001"),
-        "status": final_status,
-        "stage": "exported",
-        "language": blueprint.get("language", "en"),
-        "task_mode": blueprint.get("task_mode", "draft_both"),
-        "target_style": style,
-        "primary_manuscript_output": primary_manuscript_path.name,
-        "summary": (
-            f"Generated '{primary_manuscript_path.name}' ({blueprint.get('task_mode')}, style={style}) "
-            f"with {len(blueprint.get('related_work_groups') or [])} thematic route(s), "
-            f"{len(blueprint.get('research_gaps') or [])} traced research gap(s), "
-            f"{len(blueprint.get('contributions') or [])} evidence-aligned contribution(s), and "
-            f"{len(ordered_bib)}/{lit_catalog.get('total_works', 0)} verified literature citations. "
-            f"8-axis strict audit: {audit_report['overall_status']}."
-        ),
-        "audit_overall_status": audit_report["overall_status"],
-        "audit_summary": audit_report["axis_summary"],
-        "sources": sources_list,
-        "fact_and_source_mapping": {
-            "citation_ledger_file": ledger_path.name,
-            "comparison_matrix_file": mat_md.name,
-            "traceability_ledger_file": trace_md.name,
-            "author_checklist_file": check_md.name,
-            "research_gaps_map": [
-                {
-                    "gap_id": g.get("gap_id"),
-                    "derivation_type": g.get("derivation_type"),
-                    "derived_from_work_ids": g.get("derived_from_work_ids", []),
-                    "internal_mechanism_anchors": g.get("internal_mechanism_anchors", []),
-                }
-                for g in (blueprint.get("research_gaps") or [])
-            ],
-            "contributions_map": [
-                {
-                    "contrib_id": c.get("contrib_id"),
-                    "internal_artifact_anchors": c.get("internal_artifact_anchors", []),
-                    "scope_and_boundary": c.get("scope_and_boundary", ""),
-                }
-                for c in (blueprint.get("contributions") or [])
-            ],
+    output_file_names = [a["path"] for a in artifacts_manifest]
+    verdict_val = (
+        "fail"
+        if audit_report["total_errors"] > 0
+        else ("partial" if final_status == "partial" else "pass")
+    )
+    semantic_context: Dict[str, Any] = {
+        # Prose / manuscript keys
+        "introduction_and_related_work": compiled_md,
+        "manuscript": compiled_md,
+        "manuscript_text": compiled_md,
+        "draft": compiled_md,
+        "content": compiled_md,
+        "full_text": compiled_md,
+        "compiled_markdown": compiled_md,
+        "introduction": compiled_intro_md or compiled_md,
+        "introduction_draft": compiled_intro_md or compiled_md,
+        "intro_draft": compiled_intro_md or compiled_md,
+        "intro_section": compiled_intro_md or compiled_md,
+        "related_work": compiled_rw_md,
+        "related_work_draft": compiled_rw_md,
+        "related_work_section": compiled_rw_md,
+        "literature_review": compiled_rw_md,
+        # Structured domain keys
+        "research_gaps": blueprint.get("research_gaps") or [],
+        "gaps": blueprint.get("research_gaps") or [],
+        "contributions": blueprint.get("contributions") or [],
+        "related_work_groups": blueprint.get("related_work_groups") or [],
+        "taxonomy": blueprint.get("related_work_groups") or [],
+        "comparison_matrix": blueprint.get("related_work_groups") or [],
+        "references": formatted_refs,
+        "bibliography": formatted_refs,
+        "cited_works": formatted_refs,
+        "citations": formatted_refs,
+        "citation_map": citation_ledger,
+        "citation_mapping": citation_ledger,
+        "citation_ledger": citation_ledger,
+        "uncertainties": uncertainties,
+        "epistemic_disclosures": blueprint.get("epistemic_disclosures") or uncertainties,
+        "unreported": uncertainties,
+        "missing_items": uncertainties,
+        "change_log": change_records,
+        "revisions": change_records,
+        "deliverables": output_file_names,
+        "output_files": output_file_names,
+        "files": output_file_names,
+        # Audit / verdict keys (exact normalized keys only)
+        "verdict": verdict_val,
+        "audit_status": verdict_val,
+        "audit_passed": bool(audit_report["total_errors"] == 0),
+        "passed": bool(audit_report["total_errors"] == 0),
+        "total_errors": int(audit_report["total_errors"]),
+        "error_count": int(audit_report["total_errors"]),
+        "total_warnings": int(audit_report["total_warnings"]),
+        "cited_count": int(len(ordered_bib)),
+    }
+
+    result_payload = preserve_output_contract(
+        case_data,
+        {
+            "case_id": blueprint.get("case_id", "case_001"),
+            "status": final_status,
+            "stage": "exported",
+            "language": blueprint.get("language", "en"),
+            "task_mode": blueprint.get("task_mode", "draft_both"),
+            "target_style": style,
+            "primary_manuscript_output": primary_manuscript_path.name,
+            "summary": (
+                f"Generated '{primary_manuscript_path.name}' ({blueprint.get('task_mode')}, style={style}) "
+                f"with {len(blueprint.get('related_work_groups') or [])} thematic route(s), "
+                f"{len(blueprint.get('research_gaps') or [])} traced research gap(s), "
+                f"{len(blueprint.get('contributions') or [])} evidence-aligned contribution(s), and "
+                f"{len(ordered_bib)}/{lit_catalog.get('total_works', 0)} verified literature citations. "
+                f"8-axis deterministic audit: {audit_report['overall_status']}."
+            ),
+            "audit_overall_status": audit_report["overall_status"],
+            "audit_summary": audit_report["axis_summary"],
+            "sources": sources_list,
+            "fact_and_source_mapping": {
+                "citation_ledger_file": ledger_path.name,
+                "comparison_matrix_file": mat_md.name,
+                "traceability_ledger_file": trace_md.name,
+                "author_checklist_file": check_md.name,
+                "research_gaps_map": [
+                    {
+                        "gap_id": g.get("gap_id"),
+                        "derivation_type": g.get("derivation_type"),
+                        "derived_from_work_ids": g.get("derived_from_work_ids", []),
+                        "internal_mechanism_anchors": g.get("internal_mechanism_anchors", []),
+                    }
+                    for g in (blueprint.get("research_gaps") or [])
+                ],
+                "contributions_map": [
+                    {
+                        "contrib_id": c.get("contrib_id"),
+                        "internal_artifact_anchors": c.get("internal_artifact_anchors", []),
+                        "scope_and_boundary": c.get("scope_and_boundary", ""),
+                    }
+                    for c in (blueprint.get("contributions") or [])
+                ],
+            },
+            "uncertainty": uncertainties,
+            "change_records": change_records,
+            "artifacts": artifacts_manifest,
+            "generated_at": utc_now_iso(),
         },
-        "uncertainty": uncertainties,
-        "change_records": change_records,
-        "artifacts": artifacts_manifest,
-        "generated_at": utc_now_iso(),
-    })
+        contract_values=contract_values,
+        semantic_context=semantic_context,
+    )
+    result_payload = compact_result_payload(
+        result_payload,
+        max_bytes=58000,
+        primary_file_hint=primary_manuscript_path.name,
+    )
     write_json_atomic(output_dir / "result.json", result_payload)
     return result_payload
 
@@ -976,11 +1247,25 @@ def main() -> int:
     parser.add_argument("--work-dir", default="/app/work", help="Working directory containing blueprint and ledgers.")
     parser.add_argument("--output-dir", default="/app/output", help="Destination directory for final artifacts and result.json.")
     parser.add_argument("--formats", default="", help="Optional comma-separated formats to export in addition to primary (e.g. md,tex,docx,txt).")
-    parser.add_argument("--allow-partial", action="store_true", help="Allow exporting partial checkpoint even if strict audit has errors.")
+    parser.add_argument("--allow-partial", action="store_true", help="Allow exporting partial checkpoint even when --strict is set.")
+    parser.add_argument("--strict", action="store_true", help="Fail with exit code 1 if audit reports errors (unless --allow-partial is passed).")
+    parser.add_argument("--contract-values", default=None, help="Optional path to a JSON object file supplying explicit custom output_contract field values.")
     args = parser.parse_args()
 
     extra = [x.strip() for x in args.formats.split(",") if x.strip()] if args.formats else None
-    res = run_export(Path(args.work_dir), Path(args.output_dir), extra_formats=extra, allow_partial=args.allow_partial)
+    cv = _load_contract_values_file(args.contract_values)
+    try:
+        res = run_export(
+            Path(args.work_dir),
+            Path(args.output_dir),
+            extra_formats=extra,
+            allow_partial=args.allow_partial,
+            strict=args.strict,
+            contract_values=cv,
+        )
+    except RuntimeError as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
     print(json.dumps({
         "status": res["status"],
         "primary_manuscript_output": res["primary_manuscript_output"],

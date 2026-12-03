@@ -53,17 +53,110 @@ LATEX_CITE_RE = re.compile(
 )
 SUP_HTML_RE = re.compile(r"<sup>\s*\[?(\d+(?:\s*[-–—]\s*\d+)?(?:\s*[,，]\s*\d+(?:\s*[-–—]\s*\d+)?)*)\]?\s*</sup>", re.I)
 SUP_CARET_RE = re.compile(r"(?<!\[)\^(?:\{(\d+(?:\s*[-–—]\s*\d+)?(?:\s*[,，]\s*\d+(?:\s*[-–—]\s*\d+)?)*)\}|\[(\d+(?:\s*[-–—]\s*\d+)?(?:\s*[,，]\s*\d+(?:\s*[-–—]\s*\d+)?)*)\]|(\d+(?:[-–—]\d+)?(?:,\d+(?:[-–—]\d+)?)*))")
-SUP_UNICODE_RE = re.compile(r"([¹²³⁴⁵⁶⁷⁸⁹⁰]+(?:[⁻,][¹²³⁴⁵⁶⁷⁸⁹⁰]+)*)")
+SUP_UNICODE_RE = re.compile(r"([⁻⁺]?[¹²³⁴⁵⁶⁷⁸⁹⁰]+(?:[⁻,][¹²³⁴⁵⁶⁷⁸⁹⁰]+)*[⁺⁻]?)")
 FOOTNOTE_RE = re.compile(r"\[\^([A-Za-z0-9_\-]+)\](?!:)")
 IEEE_RANGE_RE = re.compile(r"\[(\d+)\]\s*[-–—]\s*\[(\d+)\]")
 BRACKET_NUM_RE = re.compile(r"(?<!\^)\[(\d+(?:\s*[-–—]\s*\d+)?(?:\s*[,，;]\s*\d+(?:\s*[-–—]\s*\d+)?)*)\](?!\s*[\(:])")
 PAREN_AY_RE = re.compile(r"([\(（])([^()（）]{3,180}?(?:19|20)\d{2}[a-z]?[^()（）]{0,40})([\)）])")
 NARRATIVE_AY_EN_RE = re.compile(
-    r"\b([A-Z][A-Za-z\-']+(?:\s+(?:and|&)\s+[A-Z][A-Za-z\-']+|\s+et\s+al\.?))\s*\(((?:19|20)\d{2}[a-z]?)\)"
+    r"\b((?:(?:van|von|de|del|della|der|den|di|da|du|la|le)\s+)*[A-Z][A-Za-z\-']+"
+    r"(?:\s+(?:and|&)\s+(?:(?:van|von|de|del|della|der|den|di|da|du|la|le)\s+)*[A-Z][A-Za-z\-']+|\s+et\s+al\.?)?)"
+    r"\s*\(((?:19|20)\d{2}[a-z]?)\)"
 )
 NARRATIVE_AY_ZH_RE = re.compile(
     r"([\u4e00-\u9fff]{2,4}(?:等)?)\s*[（(]((?:19|20)\d{2}[a-z]?)[）)]"
 )
+
+# Inline/display math and inline code spans to skip when matching superscript citations
+PROTECTED_MATH_CODE_RE = re.compile(
+    r"``.+?``"
+    r"|`[^`\n]+`"
+    r"|\$\$(?:\\\$|[^$])+\$\$"
+    r"|\\\[[\s\S]+?\\\]"
+    r"|\\\([\s\S]+?\\\)"
+    r"|(?<!\\)\$(?!\$)(?!\s)(?:\\\$|[^$\n])*?(?:\S)(?<!\\)\$(?!\$)"
+)
+
+# Common scientific/SI unit tokens and math function names that take superscript powers rather than citations
+SI_UNIT_AND_MATH_TOKENS: Set[str] = {
+    "m", "cm", "mm", "km", "dm", "nm", "μm", "um", "pm", "ft", "in",
+    "s", "ms", "μs", "ns", "min", "h", "hr",
+    "hz", "khz", "mhz", "ghz",
+    "g", "kg", "mg", "μg", "ug",
+    "l", "ml", "μl", "ul",
+    "mol", "mmol", "μmol", "umol",
+    "pa", "kpa", "mpa", "gpa",
+    "n", "w", "kw", "mw", "v", "mv", "kv", "a", "ma", "k", "j", "kj", "mj", "c", "ω", "Ω", "°",
+    "ev", "kev", "mev", "gev", "db", "rad", "sr", "kcal", "cal", "rpm",
+    "sin", "cos", "tan", "cot", "sec", "csc", "log", "ln", "exp",
+}
+
+# Non-author capitalized words that must not trigger single-word narrative or parenthetical author-year citations
+NON_AUTHOR_EN_WORDS: Set[str] = {
+    # Prepositions, conjunctions, determiners, pronouns, adverbs, citation prefixes
+    "in", "since", "from", "until", "by", "at", "on", "of", "to", "as", "for", "with",
+    "after", "before", "during", "between", "through", "around", "about", "over", "under",
+    "above", "below", "into", "within", "without", "near", "circa", "the", "an",
+    "this", "that", "these", "those", "we", "it", "she", "they", "there", "here",
+    "when", "where", "while", "although", "though", "however", "therefore", "moreover",
+    "furthermore", "meanwhile", "subsequently", "previously", "recently", "finally",
+    "first", "second", "third", "next", "then", "also", "even", "only", "both", "each",
+    "every", "some", "many", "most", "all", "no", "not", "if", "or", "and", "but", "yet",
+    "so", "see", "cf", "vs", "via", "per", "eg", "ie", "e.g", "i.e",
+    # Document structure & scientific artifact nouns
+    "table", "tab", "tabs", "tables", "figure", "fig", "figs", "figures",
+    "section", "sec", "secs", "sections", "chapter", "chap", "chaps", "chapters",
+    "appendix", "app", "appendices", "equation", "eq", "eqs", "equations",
+    "algorithm", "alg", "algorithms", "scheme", "theorem", "lemma", "definition",
+    "proposition", "corollary", "example", "examples", "box", "panel", "plate", "listing",
+    "part", "step", "phase", "stage", "level", "grade", "class", "group", "type",
+    "category", "item", "entry", "record", "line", "row", "column",
+    "page", "pages", "p", "pp", "vol", "volume", "issue", "number", "num",
+    "edition", "ed", "eds", "version", "ver", "versions", "release", "releases",
+    "rev", "revision", "draft", "update", "patch",
+    "model", "models", "method", "methods", "approach", "framework", "system",
+    "architecture", "network", "baseline", "dataset", "datasets", "data", "database",
+    "corpus", "benchmark", "benchmarks", "suite", "task", "tasks", "challenge", "track",
+    "metric", "metrics", "score", "index", "study", "studies", "paper", "papers",
+    "article", "articles", "work", "works", "report", "reports", "survey", "surveys",
+    "review", "reviews", "trial", "trials", "experiment", "experiments", "analysis",
+    "evaluation", "assessment", "audit", "test", "tests", "case", "cases",
+    "sample", "samples", "cohort", "project", "program", "initiative", "protocol",
+    "guideline", "guidelines", "standard", "standards", "specification", "policy",
+    "act", "law", "directive", "regulation", "code", "rule", "plan", "strategy",
+    "agenda", "budget", "census", "forecast", "outlook",
+    "year", "years", "period", "era", "decade", "century", "quarter", "term",
+    "cycle", "round", "wave", "series", "set", "run", "event", "date", "time",
+    "conference", "workshop", "symposium", "summit", "congress", "forum", "meeting",
+    "session", "journal", "proceedings", "abstract", "introduction", "background",
+    "results", "discussion", "conclusion", "conclusions", "summary", "overview",
+    "total", "mean", "median", "average", "range", "rate", "ratio", "value", "values",
+    "count", "size", "cost", "gdp", "covid", "sars",
+    # Months, weekdays, seasons
+    "january", "february", "march", "april", "may", "june",
+    "july", "august", "september", "october", "november", "december",
+    "jan", "feb", "mar", "apr", "jun", "jul", "aug", "sep", "sept", "oct", "nov", "dec",
+    "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday",
+    "spring", "summer", "autumn", "fall", "winter",
+    # Common adjectives / qualifiers
+    "annual", "monthly", "weekly", "daily", "early", "late", "mid", "pre", "post",
+    "new", "old", "current", "prior", "previous", "recent", "latest", "original",
+    "initial", "final", "updated", "revised", "extended", "full", "high", "low",
+    "large", "small", "major", "minor", "primary", "secondary", "main", "key", "core",
+    "general", "special", "specific", "public", "private", "open", "free",
+    "clinical", "medical", "biological", "chemical", "physical", "digital", "online",
+    "web", "cloud", "mobile", "smart", "deep", "neural", "machine", "quantum",
+    "statistical", "computational", "experimental", "empirical", "theoretical",
+    "global", "world", "national", "international", "china", "japan", "europe", "usa", "uk",
+}
+
+NON_AUTHOR_ZH_WORDS: Set[str] = {
+    "如图", "如表", "见表", "见图", "截至", "年度", "模型", "版本", "数据", "标准",
+    "基准", "报告", "研究", "实验", "方法", "系统", "算法", "公式", "章节", "附录",
+    "案例", "样本", "临床", "试验", "统计", "结果", "讨论", "结论", "摘要", "引言",
+    "指南", "规范", "政策", "法规", "方案", "计划", "项目", "会议", "期刊", "综述",
+    "调查", "评估", "审计", "测试", "分析", "表格", "图表", "数据集", "基准集",
+}
 
 CLAIM_CUE_PATTERNS: Tuple[re.Pattern[str], ...] = (
     re.compile(r"\b(?:previous\s+stud|prior\s+work|earlier\s+work|has\s+been\s+shown|have\s+shown|reported\s+that|demonstrated\s+that|well[- ]established|widely\s+used|standard\s+method|benchmark|according\s+to|state[- ]of[- ]the[- ]art|outperforms|estimated\s+that|known\s+to)\b", re.I),
@@ -97,7 +190,55 @@ def expand_numeric_spec(spec: str) -> List[int]:
     return nums
 
 
-def parse_author_year_clause(clause: str) -> Optional[Dict[str, Any]]:
+def _find_protected_spans(text: str) -> List[Tuple[int, int]]:
+    """Return character spans of inline/display math and inline code that must not be parsed as superscript citations."""
+    return [(m.start(), m.end()) for m in PROTECTED_MATH_CODE_RE.finditer(text)]
+
+
+def _in_spans(start: int, end: int, spans: Sequence[Tuple[int, int]]) -> bool:
+    return any(not (end <= s or start >= e) for s, e in spans)
+
+
+def _is_non_citation_superscript_context(
+    text: str,
+    start: int,
+    end: int,
+    raw_match: str,
+    is_explicit_bracketed: bool = False,
+) -> bool:
+    """Return True when a superscript token is a mathematical power, SI unit exponent, or ion charge rather than a citation."""
+    if is_explicit_bracketed:
+        return False
+    # Reject signed exponents (s⁻¹, m⁻², mol⁻¹, ^-1, ^{-2}) and ion charges (Fe³⁺, SO₄²⁻)
+    if raw_match.startswith(("⁻", "⁺", "-")) or raw_match.endswith(("⁺", "⁻")):
+        return True
+    if raw_match.startswith("^") and re.match(r"^\^\s*\{?\s*-", raw_match):
+        return True
+    if start > 0 and text[start - 1] in "⁻⁺":
+        return True
+    if end < len(text) and text[end] in "⁺⁻":
+        return True
+
+    prefix = text[:start]
+    if not prefix:
+        return False
+    prev_ch = prefix[-1]
+    # Reject powers of numbers (10², 2³, 10^3, 2^{10}) and chemical/math operators
+    if prev_ch.isdigit() or prev_ch in "·/*×÷±−-+=^°ΩΩ":
+        return True
+
+    # Reject single Latin/Greek math variables (x^2, R^2, n^2, L^2, σ²) and scientific/SI unit tokens (m², cm³, Hz², μm², mol⁻¹)
+    m_prev = re.search(r"([A-Za-z\u00b5\u0370-\u03ff\u2126]+)$", prefix)
+    if m_prev:
+        tok_norm = m_prev.group(1).replace("\u00b5", "μ").replace("\u2126", "Ω")
+        if len(tok_norm) == 1:
+            return True
+        if tok_norm.lower() in SI_UNIT_AND_MATH_TOKENS:
+            return True
+    return False
+
+
+def parse_author_year_clause(clause: str, is_narrative: bool = False) -> Optional[Dict[str, Any]]:
     s = clause.strip()
     m = re.match(r"^(.+?)[,，\s]+((?:19|20)\d{2})([a-z])?$", s)
     if not m:
@@ -105,17 +246,44 @@ def parse_author_year_clause(clause: str) -> Optional[Dict[str, Any]]:
     author_part = m.group(1).strip(" ,;，；")
     year = int(m.group(2))
     suffix = m.group(3) or ""
-    # Guard against non-citation parentheticals like "(version 2023)" or "(since 2020)"
-    bad_prefixes = {"in", "since", "from", "until", "by", "year", "version", "after", "before", "circa", "e.g.", "i.e.", "see", "vol", "no", "p", "pp", "fig", "table", "自", "于", "截至", "约"}
-    first_tok = re.split(r"[\s,&]+", author_part.lower())[0].strip(".")
-    if first_tok in bad_prefixes or len(author_part) < 2 or re.match(r"^\d+$", author_part):
+    if len(author_part) < 2 or re.match(r"^\d+$", author_part):
         return None
-    # Strip leading "e.g.," or "see "
-    author_clean = re.sub(r"^(?:e\.g\.,?\s*|see\s+|cf\.?\s*|如\s*)", "", author_part, flags=re.I).strip()
-    if not author_clean:
+
+    # Strip leading citation introducers like "e.g.," or "see " ONLY in parenthetical form when an author follows
+    author_clean = author_part
+    if not is_narrative:
+        stripped_intro = re.sub(r"^(?:e\.g\.,?\s+|see\s+|cf\.?\s+|如\s+)", "", author_part, flags=re.I).strip()
+        if stripped_intro and stripped_intro != author_part:
+            author_clean = stripped_intro
+    if not author_clean or len(author_clean) < 2:
         return None
+
+    has_etal = bool(re.search(r"(?:\bet\s+al\.?|等)\s*$", author_clean, re.I))
+    has_two = bool(re.search(r"\s+(?:and|&)\s+", author_clean, re.I))
+
+    if has_cjk(author_clean):
+        base_zh = re.sub(r"等$", "", author_clean).strip()
+        if base_zh in NON_AUTHOR_ZH_WORDS or base_zh in {"自", "于", "截至", "约"}:
+            return None
+    else:
+        first_tok = re.split(r"[\s,&]+", author_clean.lower())[0].strip(".")
+        # Always reject pure non-author prepositions/structure/month words unless clearly part of an "et al." author string
+        if not has_etal:
+            if first_tok in NON_AUTHOR_EN_WORDS:
+                return None
+            if has_two:
+                parts_two = [p.strip() for p in re.split(r"\s+(?:and|&)\s+", author_clean, maxsplit=1, flags=re.I)]
+                if len(parts_two) == 2:
+                    second_tok = re.split(r"[\s,&]+", parts_two[1].lower())[0].strip(".")
+                    if second_tok in NON_AUTHOR_EN_WORDS:
+                        return None
+        elif first_tok in {"in", "since", "from", "until", "by", "year", "version", "after", "before", "circa", "vol", "no", "p", "pp", "fig", "table", "section", "chapter", "appendix"}:
+            return None
+
     # Extract first surname
     first_author = re.split(r"\s+et\s+al\.?(?:\s|$)|\s+(?:and|&)\s+|等|和|、|,", author_clean, flags=re.I)[0].strip()
+    if not first_author:
+        return None
     return {
         "raw_clause": s,
         "author_display": author_clean,
@@ -129,6 +297,8 @@ def extract_citations_from_text(text: str, is_latex: bool = False) -> List[Dict[
     """Extract all in-text citations from a single block/paragraph with exact character spans."""
     found: List[Dict[str, Any]] = []
     occupied: List[Tuple[int, int]] = []
+    protected_spans = _find_protected_spans(text)
+    code_spans = [(m.start(), m.end()) for m in re.finditer(r"``.+?``|`[^`\n]+`", text)]
 
     def overlaps(s: int, e: int) -> bool:
         return any(not (e <= os_ or s >= oe_) for os_, oe_ in occupied)
@@ -155,10 +325,14 @@ def extract_citations_from_text(text: str, is_latex: bool = False) -> List[Dict[
 
     # 2. Footnotes [^id]
     for m in FOOTNOTE_RE.finditer(text):
+        if _in_spans(m.start(), m.end(), code_spans):
+            continue
         add_hit(m.start(), m.end(), m.group(0), "footnote", [m.group(1)])
 
     # 3. HTML superscript <sup>1</sup>
     for m in SUP_HTML_RE.finditer(text):
+        if _in_spans(m.start(), m.end(), code_spans):
+            continue
         nums = expand_numeric_spec(m.group(1))
         if nums:
             add_hit(m.start(), m.end(), m.group(0), "superscript_numeric", nums, {"spec": m.group(1)})
@@ -166,6 +340,13 @@ def extract_citations_from_text(text: str, is_latex: bool = False) -> List[Dict[
     # 4. Caret superscript ^1, ^[1-3], ^{1,2}
     if not is_latex:
         for m in SUP_CARET_RE.finditer(text):
+            if _in_spans(m.start(), m.end(), protected_spans):
+                continue
+            is_explicit_bracketed = m.group(2) is not None
+            if _is_non_citation_superscript_context(
+                text, m.start(), m.end(), m.group(0), is_explicit_bracketed=is_explicit_bracketed
+            ):
+                continue
             spec = m.group(1) or m.group(2) or m.group(3) or ""
             nums = expand_numeric_spec(spec)
             if nums:
@@ -173,18 +354,28 @@ def extract_citations_from_text(text: str, is_latex: bool = False) -> List[Dict[
 
     # 5. Unicode superscripts ¹⁻³
     for m in SUP_UNICODE_RE.finditer(text):
+        if _in_spans(m.start(), m.end(), protected_spans):
+            continue
+        if _is_non_citation_superscript_context(
+            text, m.start(), m.end(), m.group(1), is_explicit_bracketed=False
+        ):
+            continue
         nums = expand_numeric_spec(m.group(1))
         if nums:
             add_hit(m.start(), m.end(), m.group(0), "superscript_numeric", nums, {"spec": m.group(1)})
 
     # 5b. IEEE range syntax [1]-[3] or [1]–[3]
     for m in IEEE_RANGE_RE.finditer(text):
+        if _in_spans(m.start(), m.end(), code_spans):
+            continue
         a, b = int(m.group(1)), int(m.group(2))
         nums = list(range(a, b + 1)) if a <= b and (b - a) <= 50 else [a, b]
         add_hit(m.start(), m.end(), m.group(0), "bracket_numeric", nums, {"spec": f"{a}-{b}"})
 
     # 6. Bracket numeric [1], [1, 2], [1-3]
     for m in BRACKET_NUM_RE.finditer(text):
+        if _in_spans(m.start(), m.end(), code_spans):
+            continue
         # Skip if immediately inside a LaTeX \cite[...] option
         if is_latex and m.start() > 0 and text[max(0, m.start() - 12) : m.start()].endswith("cite"):
             continue
@@ -194,20 +385,24 @@ def extract_citations_from_text(text: str, is_latex: bool = False) -> List[Dict[
 
     # 7. Parenthetical Author-Year (Smith et al., 2020; Zhang, 2023)
     for m in PAREN_AY_RE.finditer(text):
+        if _in_spans(m.start(), m.end(), code_spans):
+            continue
         inner = m.group(2)
         clauses = [c.strip() for c in re.split(r"[;；]+", inner) if c.strip()]
         parsed_clauses = []
         for cl in clauses:
-            pcl = parse_author_year_clause(cl)
+            pcl = parse_author_year_clause(cl, is_narrative=False)
             if pcl:
                 parsed_clauses.append(pcl)
         if parsed_clauses and len(parsed_clauses) == len(clauses):
             add_hit(m.start(), m.end(), m.group(0), "author_year", parsed_clauses, {"form": "parenthetical"})
 
-    # 8. Narrative Author-Year: Smith et al. (2020) or 张伟等（2023）
+    # 8. Narrative Author-Year: Smith (2020), Smith et al. (2020), O'Brien (2021), or 张伟（2023）/ 张伟等（2023）
     for pat in (NARRATIVE_AY_EN_RE, NARRATIVE_AY_ZH_RE):
         for m in pat.finditer(text):
-            pcl = parse_author_year_clause(f"{m.group(1)}, {m.group(2)}")
+            if _in_spans(m.start(), m.end(), protected_spans):
+                continue
+            pcl = parse_author_year_clause(f"{m.group(1)}, {m.group(2)}", is_narrative=True)
             if pcl:
                 add_hit(m.start(), m.end(), m.group(0), "author_year", [pcl], {"form": "narrative"})
 
@@ -219,9 +414,13 @@ def split_sentences_with_spans(text: str) -> List[Dict[str, Any]]:
     """Split a paragraph into sentences while respecting academic abbreviations & Chinese punctuation."""
     if not text.strip():
         return []
-    # Protect common abbreviations
-    protected = text
     abbrevs = ("et al.", "Fig.", "Figs.", "Tab.", "Eq.", "Eqs.", "Dr.", "Prof.", "e.g.", "i.e.", "vs.", "No.", "Vol.", "pp.", "ref.", "Ref.")
+    trailing_sup_re = re.compile(
+        r"^(?:<sup>\s*\[?\d+(?:\s*[-–—]\s*\d+)?(?:\s*[,，]\s*\d+(?:\s*[-–—]\s*\d+)?)*\]?\s*</sup>"
+        r"|\^(?:\{[\d,\s\-–—]+\}|\[[\d,\s\-–—]+\]|\d+(?:[-–—]\d+)?(?:,\d+(?:[-–—]\d+)?)*)"
+        r"|[¹²³⁴⁵⁶⁷⁸⁹⁰]+(?:[⁻,][¹²³⁴⁵⁶⁷⁸⁹⁰]+)*)",
+        re.I,
+    )
     spans: List[Dict[str, Any]] = []
     n = len(text)
     start = 0
@@ -236,16 +435,19 @@ def split_sentences_with_spans(text: str) -> List[Dict[str, Any]]:
             # Check decimal number like 0.05
             if ch == "." and i > 0 and i + 1 < n and text[i - 1].isdigit() and text[i + 1].isdigit():
                 is_boundary = False
-            elif i + 1 == n or text[i + 1].isspace() or text[i + 1] in '"\')]】”’':
+            elif i + 1 == n or text[i + 1].isspace() or text[i + 1] in '"\')]】”’¹²³⁴⁵⁶⁷⁸⁹⁰^<':
                 # Check abbreviations
                 prefix = text[max(0, i - 10) : i + 1]
                 if not any(prefix.endswith(ab) for ab in abbrevs):
                     is_boundary = True
         if is_boundary:
             end = i + 1
-            # Consume trailing closing quotes/brackets or inline citation right after period? Keep standard end.
             while end < n and text[end] in '”’"\'':
                 end += 1
+            # Consume trailing superscript citation attached right after sentence-ending punctuation (e.g. results.² or results.^1)
+            m_sup = trailing_sup_re.match(text[end:])
+            if m_sup:
+                end += m_sup.end()
             seg = text[start:end].strip()
             if seg:
                 # Recompute exact start/end in original text
@@ -474,9 +676,21 @@ def load_manuscript_blocks(path: Path) -> Dict[str, Any]:
             parts: List[str] = []
             for run in para.runs:
                 rt = run.text or ""
-                if run.font.superscript and re.match(r"^\[?\d+(?:[-–—,\s]+\d+)*\]?$", rt.strip()):
-                    inner = rt.strip().strip("[]")
-                    parts.append(f"^[{inner}]")
+                rt_s = rt.strip()
+                if run.font.superscript and re.match(r"^\[?\d+(?:[-–—,\s]+\d+)*\]?$", rt_s):
+                    is_brack = rt_s.startswith("[") and rt_s.endswith("]")
+                    prefix_so_far = "".join(parts)
+                    if is_brack or not _is_non_citation_superscript_context(
+                        prefix_so_far + rt_s,
+                        len(prefix_so_far),
+                        len(prefix_so_far) + len(rt_s),
+                        rt_s,
+                        is_explicit_bracketed=False,
+                    ):
+                        inner = rt_s.strip("[]")
+                        parts.append(f"^[{inner}]")
+                    else:
+                        parts.append(rt)
                 else:
                     parts.append(rt)
             text = "".join(parts) if parts else para.text
@@ -629,26 +843,541 @@ def match_author_year_to_canonical(
 ) -> Optional[str]:
     first = ay_target.get("first_author") or ""
     year = ay_target.get("year")
+    author_display = ay_target.get("author_display") or ""
+    year_suffix = (ay_target.get("year_suffix") or "").lower()
     first_key = surname_to_latin_key({"family": first, "is_cjk": has_cjk(first)})
-    candidates: List[str] = []
-    for rec in canonical_records:
+    if not first_key:
+        return None
+
+    has_etal = bool(re.search(r"(?:\bet\s+al\.?|等)\s*$", author_display, re.I))
+    second_key = ""
+    if not has_etal:
+        parts_two = re.split(r"\s+(?:and|&)\s+|和|、", author_display, maxsplit=1, flags=re.I)
+        if len(parts_two) == 2 and parts_two[1].strip():
+            s_cand = parts_two[1].strip()
+            second_key = surname_to_latin_key({"family": s_cand, "is_cjk": has_cjk(s_cand)})
+
+    scored_candidates: List[Tuple[int, int, str]] = []
+    for idx, rec in enumerate(canonical_records):
         ry = rec.get("year")
         pre_y = (rec.get("preprint_provenance") or {}).get("preprint_year")
         if year is not None and ry != year and pre_y != year:
             continue
         author_lists = [rec.get("authors") or [], rec.get("authors_zh") or [], rec.get("authors_en") or []]
-        matched = False
+        best_author_score = -1
         for al in author_lists:
-            if al and surname_to_latin_key(al[0]) == first_key and first_key:
-                matched = True
-                break
-        if matched:
-            candidates.append(rec["canonical_id"])
-    return candidates[0] if len(candidates) == 1 else (candidates[0] if candidates else None)
+            if not (al and surname_to_latin_key(al[0]) == first_key):
+                continue
+            sc = 0
+            if has_etal:
+                sc = 3 if len(al) >= 3 else (1 if len(al) == 2 else 0)
+            elif second_key:
+                if len(al) == 2 and surname_to_latin_key(al[1]) == second_key:
+                    sc = 4
+                elif len(al) >= 2 and surname_to_latin_key(al[1]) == second_key:
+                    sc = 3
+                elif len(al) == 2:
+                    sc = 1
+            else:
+                # Single-author citation (e.g. Smith (2020)): strongly prefer 1-author record when disambiguating
+                sc = 3 if len(al) == 1 else (1 if len(al) == 2 else 0)
+            if sc > best_author_score:
+                best_author_score = sc
+        if best_author_score >= 0:
+            scored_candidates.append((best_author_score, idx, rec["canonical_id"]))
+
+    if not scored_candidates:
+        return None
+    max_sc = max(c[0] for c in scored_candidates)
+    top = [c[2] for c in scored_candidates if c[0] == max_sc]
+    if len(top) > 1 and len(year_suffix) == 1 and "a" <= year_suffix <= "z":
+        s_idx = ord(year_suffix) - ord("a")
+        if 0 <= s_idx < len(top):
+            return top[s_idx]
+    return top[0]
+
+
+# Polarity & directional contradiction cues for claim-to-abstract verification
+NEGATION_EN_RE = re.compile(
+    r"\b(?:"
+    r"did\s+not|does\s+not|do\s+not|didn't|doesn't|don't|"
+    r"was\s+not|were\s+not|is\s+not|are\s+not|wasn't|weren't|isn't|aren't|"
+    r"has\s+not|have\s+not|had\s+not|hasn't|haven't|hadn't|"
+    r"will\s+not|would\s+not|won't|wouldn't|"
+    r"cannot|can\s+not|can't|could\s+not|couldn't|"
+    r"fail(?:ed|s|ing)?\s+to|unable\s+to|"
+    r"no\s+significant(?:ly)?|not\s+significantly|"
+    r"no\s+(?:clear\s+|statistically\s+significant\s+|meaningful\s+|measurable\s+|detectable\s+|observable\s+)?"
+    r"(?:improvement|improvements|effect|effects|difference|differences|benefit|benefits|gain|gains|reduction|increase|evidence|impact|advantage|association|correlation)|"
+    r"without\s+(?:improving|significant|reducing|enhancing|increasing|any\s+(?:significant|measurable|clear)\s+(?:improvement|effect|benefit|gain))|"
+    r"neither|never|"
+    r"lack(?:ed|s|ing)?\s+(?:significant|any|clear|sufficient)|"
+    r"not\s+(?:improve|improved|enhance|enhanced|increase|increased|reduce|reduced|shorten|shortened|outperform|outperformed|effective|beneficial|associated|superior|better)"
+    r")\b",
+    re.I,
+)
+NEGATION_ZH_RE = re.compile(
+    r"(?:未显著|未改善|未提高|未提升|未降低|未减少|未缩短|未能|没能|并未|并没有|并无|"
+    r"没有(?:显著|明显|改善|提升|提高|降低|减少|缩短|带来(?:显著|明显)?)|"
+    r"无法(?:改善|提升|提高|降低|减少|缩短)|"
+    r"并无显著|无明显|无显著|不显著|无改善|无效果|无差异|无益|无效|"
+    r"未观察到(?:显著|明显)?|未发现(?:显著|明显)?|未见(?:显著|明显)?|不足以(?:改善|提升|提高|降低|减少|缩短)|"
+    r"并未带来(?:显著|明显)?)"
+)
+SELF_METHOD_NEG_RE = re.compile(
+    r"\b(?:we|our\s+(?:study|paper|work|model|method)|this\s+(?:study|paper|work))\s+"
+    r"(?:did\s+not|do\s+not|does\s+not|have\s+not|cannot)\s+"
+    r"(?:use|adopt|apply|include|consider|evaluate|implement|rely|follow|assume)\b"
+    r"|(?:本文|本研究|我们)(?:未|并未|没有)(?:采用|使用|考虑|包含|引入|假设|依赖)",
+    re.I,
+)
+DIR_INCREASE_RE = re.compile(
+    r"\b(?:increas(?:ed|es|ing)?|rais(?:ed|es|ing)?|elevat(?:ed|es|ing)?|rose|ris(?:en|es|ing)|grew|grow(?:s|ing)?|boost(?:ed|s|ing)?)\b"
+    r"|(?:增加|升高|上升|增高|提高)",
+    re.I,
+)
+DIR_DECREASE_RE = re.compile(
+    r"\b(?:decreas(?:ed|es|ing)?|reduc(?:ed|es|ing)?|lower(?:ed|s|ing)?|shorten(?:ed|s|ing)?|drop(?:ped|s|ping)?|declin(?:ed|es|ing)?|fell|fall(?:s|ing)?|diminish(?:ed|es|ing)?)\b"
+    r"|(?:减少|降低|缩短|下降|减弱)",
+    re.I,
+)
+DIR_IMPROVE_RE = re.compile(
+    r"\b(?:improv(?:ed|es|ing|ement)|enhanc(?:ed|es|ing|ement)|outperform(?:ed|s|ing)?|benefit(?:ed|s|ing)?|superior)\b"
+    r"|(?:改善|提升|优化|优于)",
+    re.I,
+)
+DIR_WORSEN_RE = re.compile(
+    r"\b(?:worsen(?:ed|s|ing)?|degrad(?:ed|es|ing|ation)|deteriorat(?:ed|es|ing|ion)|harm(?:ed|s|ing|ful)?|inferior|adverse)\b"
+    r"|(?:恶化|退化|劣于|损害)",
+    re.I,
+)
+INVERSE_METRICS_RE = re.compile(
+    r"\b(?:error|errors|loss|losses|latency|cost|costs|time|noise|risk|mortality|toxicity|complication|complications|failure|failures)\b"
+    r"|(?:误差|损失|延迟|耗时|成本|噪声|风险|死亡率|毒性|并发症|失败)",
+    re.I,
+)
+AFFIRMATIVE_OUTCOME_RE = re.compile(
+    r"\b(?:improv(?:ed|es|ing)|enhanc(?:ed|es|ing)|increas(?:ed|es|ing)|decreas(?:ed|es|ing)|reduc(?:ed|es|ing)|shorten(?:ed|s|ing)?|"
+    r"achiev(?:ed|es|ing)|outperform(?:ed|s|ing)|accelerat(?:ed|es|ing)|demonstrat(?:ed|es)|confirm(?:ed|s)|"
+    r"yield(?:ed|s)|significant(?:ly)?|effective(?:ly)?|superior|benefit(?:ed|s)?)\b"
+    r"|(?:改善|提升|提高|增加|降低|减少|缩短|实现|达到|加速|显著|有效|优于|证实|表明|显示)",
+    re.I,
+)
+
+# Clause splitters for multi-metric contrastive/coordinating sentences
+CONTRAST_CLAUSE_SPLIT_RE = re.compile(
+    r"(?:"
+    r";\s*(?:however,?\s*|nevertheless,?\s*|nonetheless,?\s*|yet\s+|while\s+|whereas\s+)?"
+    r"|,\s*(?:but|yet|whereas|while|although|though|however)\b\s*"
+    r"|\s+(?:but|whereas|yet)\s+"
+    r"|(?:\s*,\s*|\s+)and\s+(?=(?:did\s+not|does\s+not|do\s+not|didn't|doesn't|don't|was\s+not|were\s+not|is\s+not|are\s+not|has\s+not|have\s+not|cannot|can\s+not|could\s+not|fail(?:ed|s|ing)?\s+to|no\s+(?:significant|improvement|effect|difference|reduction)|not\s+|never\b))"
+    r"|(?:\s*,\s*|\s+)(?=without\s+(?:improving|reducing|increasing|decreasing|enhancing|significant|any\s+(?:significant|measurable|clear)))"
+    r"|[；]"
+    r"|[，,]?\s*(?:然而|但是|不过|可是|反而|而是|与此同时|另一方面)[，,\s]*"
+    r"|[，,]\s*(?:但|而|却)\s*"
+    r"|(?<=[\u4e00-\u9fff])(?:但|却|而)(?=(?:并未|并没有|未|没有|不能|无法|无))"
+    r")",
+    re.I,
+)
+CLAIM_COORD_PRED_SPLIT_RE = re.compile(
+    r"(?:\s*,\s*|\s+)and\s+(?=(?:improv(?:ed|es|ing)|enhanc(?:ed|es|ing)|increas(?:ed|es|ing)|boost(?:ed|s|ing)?|"
+    r"reduc(?:ed|es|ing)|decreas(?:ed|es|ing)|lower(?:ed|s|ing)?|shorten(?:ed|s|ing)?|"
+    r"worsen(?:ed|s|ing)?|degrad(?:ed|es|ing)|deteriorat(?:ed|es|ing)|accelerat(?:ed|es|ing))\b)"
+    r"|[，,]\s*(?:并|并且|同时|而且)\s*(?=(?:提高|提升|改善|增强|增加|降低|减少|缩短|恶化|退化|加速|未|并未|没有))",
+    re.I,
+)
+LEADING_CONCESSION_EN_RE = re.compile(r"^(?:although|though|while|whereas)\s+", re.I)
+LEADING_CONCESSION_ZH_RE = re.compile(r"^(?:虽然|尽管|虽)")
+
+# First-predicate finder for isolating shared subject prefixes (e.g. "Adaptive sampling" in "Adaptive sampling improved accuracy...")
+CLAUSE_PREDICATE_ANCHOR_RE = re.compile(
+    r"\b(?:did\s+not|does\s+not|do\s+not|didn't|doesn't|don't|was\s+not|were\s+not|is\s+not|are\s+not|"
+    r"has\s+not|have\s+not|had\s+not|cannot|can\s+not|could\s+not|fail(?:ed|s|ing)?\s+to|unable\s+to|"
+    r"significantly\s+(?:improv|enhanc|increas|reduc|decreas|lower|shorten|worsen|degrad|boost|accelerat)|"
+    r"improv(?:ed|es|ing)|enhanc(?:ed|es|ing)|increas(?:ed|es|ing)|boost(?:ed|s|ing)?|rais(?:ed|es|ing)?|"
+    r"reduc(?:ed|es|ing)|decreas(?:ed|es|ing)|lower(?:ed|s|ing)?|shorten(?:ed|s|ing)?|"
+    r"worsen(?:ed|s|ing)?|degrad(?:ed|es|ing)|deteriorat(?:ed|es|ing)|outperform(?:ed|s|ing)?|"
+    r"accelerat(?:ed|es|ing)|achiev(?:ed|es|ing)|yield(?:ed|s)|show(?:ed|s)|demonstrat(?:ed|es)|"
+    r"affect(?:ed|s|ing)?|impact(?:ed|s|ing)?|without\s+(?:improv|reduc|increas|decreas|enhanc))\b"
+    r"|(?:并未|并没有|未能|没能|无法|没有(?:显著|明显|改善|提升|提高|降低|减少|缩短)|"
+    r"未(?:显著|改善|提高|提升|降低|减少|缩短)|显著(?:提高|提升|改善|增加|降低|减少|缩短|加速)|"
+    r"提高|提升|改善|增强|增加|降低|减少|缩短|加速|恶化|退化|实现|达到)",
+    re.I,
+)
+
+# Tokens excluded from distinguishing clause-metric overlap (negation function words, discourse markers, generic verbs)
+CLAUSE_NEG_AND_FUNC_TOKENS: Set[str] = {
+    "did", "not", "does", "do", "didn", "doesn", "don", "was", "were", "is", "are",
+    "has", "have", "had", "will", "would", "can", "cannot", "could", "fail", "failed",
+    "fails", "failing", "unable", "no", "without", "neither", "nor", "never", "lack",
+    "lacked", "lacks", "significant", "significantly", "however", "but", "yet", "whereas",
+    "while", "although", "though", "still", "also", "even", "only", "compared", "than",
+    "both", "overall", "prior", "work", "showed", "shown", "demonstrated", "reported",
+    "found", "study", "studies", "paper", "results", "result", "method", "methods",
+    "model", "models", "approach", "system", "it", "they", "this", "that", "these", "those",
+    # Predicate verbs (scored separately via predicate concepts so metric/object tokens stay clean)
+    "improve", "improved", "improves", "improving", "improvement",
+    "enhance", "enhanced", "enhances", "enhancing", "enhancement",
+    "increase", "increased", "increases", "increasing",
+    "boost", "boosted", "boosts", "boosting",
+    "reduce", "reduced", "reduces", "reducing", "reduction",
+    "decrease", "decreased", "decreases", "decreasing",
+    "lower", "lowered", "lowers", "lowering",
+    "shorten", "shortened", "shortens", "shortening",
+    "worsen", "worsened", "worsens", "worsening",
+    "degrade", "degraded", "degrades", "degrading", "degradation",
+    "deteriorate", "deteriorated", "deteriorates", "deteriorating",
+    "accelerate", "accelerated", "accelerates", "accelerating",
+    "outperform", "outperformed", "outperforms", "achieve", "achieved", "achieves",
+    "affect", "affected", "affects", "impact", "impacted", "impacts", "effect", "effects",
+    # Chinese negation / generic discourse / predicate bigrams
+    "并未", "未能", "没有", "无法", "未改", "未提", "未降", "未减", "未缩", "显著", "明显",
+    "研究", "表明", "显示", "结果", "已有", "前期", "先前", "提高", "提升", "改善", "增强",
+    "增加", "降低", "减少", "缩短", "下降", "恶化", "退化", "加速", "但是", "然而", "不过",
+}
+
+# Bilingual EN<->ZH metric/object concept bridge (used for clause disambiguation & cross-lingual polarity verification)
+BILINGUAL_METRIC_CONCEPTS: Tuple[Tuple[str, re.Pattern[str]], ...] = (
+    ("c:accuracy", re.compile(r"\baccurac(?:y|ies)\b|准确率|精确度|正确率|精度", re.I)),
+    ("c:classification", re.compile(r"\bclassif(?:ication|ier|ying|y)\b|分类", re.I)),
+    ("c:training", re.compile(r"\btrain(?:ing)?\b|训练", re.I)),
+    ("c:time", re.compile(r"\b(?:time|runtime|duration|overhead)\b|时间|耗时|时长", re.I)),
+    ("c:latency", re.compile(r"\blatenc(?:y|ies)\b|延迟|时延", re.I)),
+    ("c:speed", re.compile(r"\b(?:speed|velocity)\b|速度|速率", re.I)),
+    ("c:throughput", re.compile(r"\bthroughput\b|吞吐量|吞吐率", re.I)),
+    ("c:efficiency", re.compile(r"\befficien(?:cy|t)\b|效率|效能", re.I)),
+    ("c:memory", re.compile(r"\b(?:memory|ram|vram|footprint)\b|内存|显存", re.I)),
+    ("c:cost", re.compile(r"\b(?:cost|costs|flops)\b|成本|计算开销|开销", re.I)),
+    ("c:error", re.compile(r"\b(?:error|errors|rmse|mae|mse)\b|误差|错误率", re.I)),
+    ("c:loss", re.compile(r"\bloss(?:es)?\b|损失", re.I)),
+    ("c:precision", re.compile(r"\bprecision\b|精确率|查准率", re.I)),
+    ("c:recall", re.compile(r"\brecall\b|召回率|查全率", re.I)),
+    ("c:f1", re.compile(r"\bf1(?:[- ]?score)?\b|f1值|f1分数", re.I)),
+    ("c:robustness", re.compile(r"\brobust(?:ness)?\b|鲁棒性|稳健性", re.I)),
+    ("c:generalization", re.compile(r"\bgenerali[sz](?:ation|e|ed|ing)\b|泛化", re.I)),
+    ("c:convergence", re.compile(r"\bconverg(?:ence|e|ed|ing)\b|收敛", re.I)),
+    ("c:stability", re.compile(r"\bstabilit(?:y|ies)|stable\b|稳定性|稳定", re.I)),
+    ("c:selectivity", re.compile(r"\bselectivit(?:y|ies)\b|选择性", re.I)),
+    ("c:survival", re.compile(r"\bsurvival\b|生存率|生存期|存活率", re.I)),
+    ("c:mortality", re.compile(r"\bmortalit(?:y|ies)\b|死亡率|病死率", re.I)),
+    ("c:recovery", re.compile(r"\brecover(?:y|ies|ed|ing)\b|康复|恢复", re.I)),
+    ("c:toxicity", re.compile(r"\btoxicit(?:y|ies)\b|毒性", re.I)),
+    ("c:energy", re.compile(r"\b(?:energy|power)\b|能耗|功耗|能量", re.I)),
+    ("c:sensitivity", re.compile(r"\bsensitivit(?:y|ies)\b|灵敏度|敏感性", re.I)),
+    ("c:specificity", re.compile(r"\bspecificit(?:y|ies)\b|特异性", re.I)),
+    ("c:quality", re.compile(r"\bqualit(?:y|ies)\b|质量", re.I)),
+    ("c:scalability", re.compile(r"\bscalab(?:ility|le)\b|可扩展性", re.I)),
+    ("c:variance", re.compile(r"\bvariance\b|方差", re.I)),
+)
+
+# Bilingual EN<->ZH method/subject concepts (kept separate from metrics so shared subjects never mask clause metrics)
+BILINGUAL_METHOD_CONCEPTS: Tuple[Tuple[str, re.Pattern[str]], ...] = (
+    ("m:adaptive", re.compile(r"\badaptive\b|自适应", re.I)),
+    ("m:sampling", re.compile(r"\bsampl(?:ing|e|ed|es)\b|采样|抽样", re.I)),
+    ("m:active_learning", re.compile(r"\bactive\s+learning\b|主动学习", re.I)),
+    ("m:diffusion", re.compile(r"\bdiffusion\b|扩散", re.I)),
+    ("m:graph_nn", re.compile(r"\bgraph\s+(?:neural|attention)\b|图神经网络|图注意力", re.I)),
+    ("m:quantization", re.compile(r"\bquantiz(?:ation|ed|e)\b|量化", re.I)),
+    ("m:vitamin_d", re.compile(r"\bvitamin\s*d\b|维生素\s*d", re.I)),
+)
+
+# Bilingual EN<->ZH predicate/effect concepts
+BILINGUAL_PREDICATE_CONCEPTS: Tuple[Tuple[str, re.Pattern[str]], ...] = (
+    ("p:improve", re.compile(r"\b(?:improv(?:ed|es|ing|ement)|enhanc(?:ed|es|ing|ement)|increas(?:ed|es|ing)|boost(?:ed|s|ing)?|rais(?:ed|es|ing)?|elevat(?:ed|es|ing)?|outperform(?:ed|s|ing)?)\b|提高|提升|改善|增强|增加|升高|上升|优化|优于", re.I)),
+    ("p:reduce", re.compile(r"\b(?:reduc(?:ed|es|ing|tion)|decreas(?:ed|es|ing)|lower(?:ed|s|ing)?|shorten(?:ed|s|ing)?|minimi[sz](?:ed|es|ing)|drop(?:ped|s|ping)?|declin(?:ed|es|ing)?)\b|减少|降低|缩短|下降|减小|减弱|削减", re.I)),
+    ("p:worsen", re.compile(r"\b(?:worsen(?:ed|s|ing)?|degrad(?:ed|es|ing|ation)|deteriorat(?:ed|es|ing|ion)|harm(?:ed|s|ing|ful)?)\b|恶化|退化|损害|劣于", re.I)),
+    ("p:accelerate", re.compile(r"\b(?:accelerat(?:ed|es|ing|ion)|speed(?:s|ing)?\s+up|sped\s+up)\b|加速|加快", re.I)),
+)
+
+
+def _find_negation_hit(text: str) -> str:
+    m_en = NEGATION_EN_RE.search(text or "")
+    if m_en:
+        return m_en.group(0)
+    m_zh = NEGATION_ZH_RE.search(text or "")
+    if m_zh:
+        return m_zh.group(0)
+    return ""
+
+
+def _extract_bilingual_concepts(text: str) -> Tuple[Set[str], Set[str], Set[str]]:
+    """Return (metric_concepts, predicate_concepts, method_concepts) bridged across EN and ZH."""
+    s = text or ""
+    metrics = {cid for cid, pat in BILINGUAL_METRIC_CONCEPTS if pat.search(s)}
+    preds = {cid for cid, pat in BILINGUAL_PREDICATE_CONCEPTS if pat.search(s)}
+    methods = {cid for cid, pat in BILINGUAL_METHOD_CONCEPTS if pat.search(s)}
+    return metrics, preds, methods
+
+
+def _split_polarity_clauses(text: str, split_coord_predicates: bool = False) -> List[str]:
+    """Split a sentence into contrastive or independently negated clauses without creating empty stubs."""
+    s = (text or "").strip()
+    if not s:
+        return []
+    parts = [p.strip(" ,;，；") for p in CONTRAST_CLAUSE_SPLIT_RE.split(s) if p and p.strip(" ,;，；")]
+    # Handle leading concession ("Although A, B" / "虽然A，B") when not already split by a conjunction
+    if len(parts) == 1:
+        only = parts[0]
+        if LEADING_CONCESSION_EN_RE.match(only) and "," in only:
+            left, right = only.split(",", 1)
+            if len(left.strip()) >= 8 and len(right.strip()) >= 6:
+                parts = [left.strip(), right.strip()]
+        elif LEADING_CONCESSION_ZH_RE.match(only) and "，" in only:
+            left, right = only.split("，", 1)
+            if len(left.strip()) >= 4 and len(right.strip()) >= 4:
+                parts = [left.strip(), right.strip()]
+
+    if split_coord_predicates:
+        expanded: List[str] = []
+        for p in parts:
+            sub = [sp.strip(" ,;，；") for sp in CLAIM_COORD_PRED_SPLIT_RE.split(p) if sp and sp.strip(" ,;，；")]
+            # Only accept coordinated split when the first half already contains a predicate/effect cue
+            if len(sub) >= 2 and CLAUSE_PREDICATE_ANCHOR_RE.search(sub[0]):
+                expanded.extend(sub)
+            else:
+                expanded.append(p)
+        parts = expanded
+
+    cleaned = [p for p in parts if len(p) >= 3]
+    return cleaned if cleaned else [s]
+
+
+def _fuzzy_token_overlap_count(toks_a: Set[str], toks_b: Set[str]) -> int:
+    exact = toks_a & toks_b
+    count = len(exact)
+    rem_a = [w for w in toks_a - exact if len(w) >= 5 and w.isascii() and w.isalpha()]
+    rem_b = [w for w in toks_b - exact if len(w) >= 5 and w.isascii() and w.isalpha()]
+    if rem_a and rem_b:
+        stems_b = {w[:5] for w in rem_b}
+        matched_stems = {w[:5] for w in rem_a if w[:5] in stems_b}
+        count += len(matched_stems)
+    return count
+
+
+def _extract_clause_profiles(clauses: Sequence[str]) -> List[Dict[str, Any]]:
+    """Build distinguishing metric/object and predicate profiles for each clause, stripping shared subjects."""
+    # Identify shared subject prefix from clause 0 ONLY when clause 0 has post-verb object content
+    # and the pre-verb prefix does not already carry a topic-fronted metric concept.
+    shared_subject_toks: Set[str] = set()
+    if len(clauses) >= 2:
+        c0 = clauses[0]
+        m_pred = CLAUSE_PREDICATE_ANCHOR_RE.search(c0)
+        if m_pred and m_pred.start() > 0:
+            pre_verb = c0[: m_pred.start()].strip()
+            post_verb = c0[m_pred.end() :].strip(" .,;，。；")
+            pre_metrics, _, _ = _extract_bilingual_concepts(pre_verb)
+            post_toks = title_tokens(post_verb) - CLAUSE_NEG_AND_FUNC_TOKENS
+            post_metrics, _, _ = _extract_bilingual_concepts(post_verb)
+            if pre_verb and not pre_metrics and (post_toks or post_metrics):
+                shared_subject_toks = title_tokens(pre_verb) - CLAUSE_NEG_AND_FUNC_TOKENS
+
+    raw_clause_toks: List[Set[str]] = [title_tokens(cl) - CLAUSE_NEG_AND_FUNC_TOKENS for cl in clauses]
+    all_common_toks: Set[str] = set.intersection(*raw_clause_toks) if len(raw_clause_toks) >= 2 else set()
+
+    profiles: List[Dict[str, Any]] = []
+    for idx, cl in enumerate(clauses):
+        metrics, preds, methods = _extract_bilingual_concepts(cl)
+        obj_toks = raw_clause_toks[idx] - all_common_toks
+        if idx == 0 and shared_subject_toks:
+            obj_toks = obj_toks - shared_subject_toks
+        neg_hit = _find_negation_hit(cl)
+        profiles.append({
+            "index": idx,
+            "text": cl,
+            "obj_toks": obj_toks,
+            "metric_concepts": metrics,
+            "pred_concepts": preds,
+            "method_concepts": methods,
+            "neg_hit": neg_hit,
+            "is_neg": bool(neg_hit),
+        })
+    return profiles
+
+
+def _evaluate_single_clause_against_profiles(
+    claim_clause: str,
+    abs_profiles: Sequence[Dict[str, Any]],
+    matched_sent: str,
+    matched_from_abstract: bool,
+) -> Dict[str, Any]:
+    """Align a single claim clause against multi-clause opposing-polarity abstract profiles.
+
+    Returns dict with keys:
+      outcome: 'matched_supported' | 'matched_mismatch' | 'ambiguous'
+      clause_text: matched clause text (or '')
+      basis: explanation string
+    """
+    claim_toks = title_tokens(claim_clause) - CLAUSE_NEG_AND_FUNC_TOKENS
+    c_metrics, c_preds, _ = _extract_bilingual_concepts(claim_clause)
+    claim_neg_hit = _find_negation_hit(claim_clause)
+    claim_neg = bool(claim_neg_hit)
+
+    scored: List[Dict[str, Any]] = []
+    for prof in abs_profiles:
+        raw_obj_hits = _fuzzy_token_overlap_count(claim_toks, prof["obj_toks"])
+        concept_metric_hits = len(c_metrics & prof["metric_concepts"])
+        metric_hits = max(raw_obj_hits, concept_metric_hits)
+        pred_hits = len(c_preds & prof["pred_concepts"])
+        total_score = 2 * metric_hits + pred_hits
+        scored.append({
+            "prof": prof,
+            "metric_hits": metric_hits,
+            "pred_hits": pred_hits,
+            "score": total_score,
+        })
+
+    scored.sort(key=lambda x: (x["score"], x["metric_hits"], x["pred_hits"]), reverse=True)
+    best = scored[0]
+    best_prof = best["prof"]
+    opp_candidates = [x for x in scored[1:] if x["prof"]["is_neg"] != best_prof["is_neg"]]
+    best_opp = opp_candidates[0] if opp_candidates else None
+
+    src_label = "abstract" if matched_from_abstract else "title"
+
+    # Require at least one distinguishing metric/object match AND clear separation from opposite-polarity clauses
+    is_clear = best["metric_hits"] >= 1 and best["score"] >= 2
+    if is_clear and best_opp and best_opp["metric_hits"] >= 1:
+        if best["metric_hits"] < best_opp["metric_hits"] * 2 and best["score"] < best_opp["score"] + 3:
+            is_clear = False
+
+    if not is_clear:
+        return {
+            "outcome": "ambiguous",
+            "clause_text": "",
+            "basis": (
+                f'Ambiguous clause-level polarity scope: matched library {src_label} sentence contains '
+                f'contrastive clauses with opposing polarities, and the claim does not unambiguously target '
+                f'a single clause/metric — verify manually against: "{matched_sent}"'
+            ),
+        }
+
+    abs_cl_text = best_prof["text"]
+    abs_neg = best_prof["is_neg"]
+    abs_neg_hit = best_prof["neg_hit"]
+
+    if abs_neg and not claim_neg:
+        return {
+            "outcome": "matched_mismatch",
+            "clause_text": abs_cl_text,
+            "basis": (
+                f'Polarity contradiction on matched clause ("{abs_cl_text}"): claim asserts an affirmative effect, '
+                f'whereas the aligned {src_label} clause reports a negative/null outcome ("{abs_neg_hit}") '
+                f'in: "{matched_sent}"'
+            ),
+        }
+    if claim_neg and not abs_neg and not SELF_METHOD_NEG_RE.search(claim_clause):
+        if AFFIRMATIVE_OUTCOME_RE.search(abs_cl_text) or best["metric_hits"] >= 1:
+            return {
+                "outcome": "matched_mismatch",
+                "clause_text": abs_cl_text,
+                "basis": (
+                    f'Polarity contradiction on matched clause ("{abs_cl_text}"): claim negates the finding '
+                    f'("{claim_neg_hit}"), whereas the aligned {src_label} clause reports an affirmative outcome '
+                    f'in: "{matched_sent}"'
+                ),
+            }
+    if not claim_neg and not abs_neg:
+        dir_conflict = _detect_directional_conflict(claim_clause, abs_cl_text)
+        if dir_conflict:
+            return {
+                "outcome": "matched_mismatch",
+                "clause_text": abs_cl_text,
+                "basis": (
+                    f'Polarity contradiction on matched clause ("{abs_cl_text}", {dir_conflict}) '
+                    f'in library {src_label}: "{matched_sent}"'
+                ),
+            }
+
+    pol_desc = "matching negative polarity" if (claim_neg and abs_neg) else "matching affirmative polarity"
+    return {
+        "outcome": "matched_supported",
+        "clause_text": abs_cl_text,
+        "basis": (
+            f'Clause-scoped alignment ({pol_desc}) verified against matched {src_label} clause '
+            f'"{abs_cl_text}" in: "{matched_sent}"'
+        ),
+    }
+
+
+def _select_best_evidence_sentence(
+    claim_sentence: str,
+    claim_toks: Set[str],
+    abstract_text: str,
+    title_text: str,
+) -> Tuple[str, int, bool]:
+    """Select the most relevant sentence from abstract_text (or title_text fallback).
+
+    Returns (matched_sentence, fuzzy_overlap_count, from_abstract).
+    """
+    from_abstract = bool(abstract_text and abstract_text.strip())
+    source_text = abstract_text.strip() if from_abstract else (title_text or "").strip()
+    if not source_text:
+        return "", 0, False
+
+    sent_objs = split_sentences_with_spans(source_text)
+    candidates = [s["text"] for s in sent_objs if s.get("text")] or [source_text]
+    c_metrics, c_preds, c_methods = _extract_bilingual_concepts(claim_sentence)
+    c_concepts = c_metrics | c_preds | c_methods
+
+    best_sent = candidates[0]
+    best_ov = 0
+    best_rank: Tuple[int, int, float] = (-1, -1, -1.0)
+    for cs in candidates:
+        cs_toks = title_tokens(cs)
+        raw_ov = _fuzzy_token_overlap_count(claim_toks, cs_toks)
+        cs_metrics, cs_preds, cs_methods = _extract_bilingual_concepts(cs)
+        concept_ov = len(c_concepts & (cs_metrics | cs_preds | cs_methods))
+        ov_count = max(raw_ov, concept_ov)
+        has_cue = bool(
+            _find_negation_hit(cs)
+            or DIR_INCREASE_RE.search(cs)
+            or DIR_DECREASE_RE.search(cs)
+            or DIR_IMPROVE_RE.search(cs)
+            or DIR_WORSEN_RE.search(cs)
+        )
+        density = round(ov_count / max(1, len(cs_toks)), 4)
+        rank = (ov_count, 1 if has_cue else 0, density)
+        if rank > best_rank:
+            best_rank = rank
+            best_sent = cs
+            best_ov = ov_count
+    return best_sent, best_ov, from_abstract
+
+
+def _detect_directional_conflict(claim_sentence: str, matched_sent: str) -> str:
+    """Detect clear directional antonym conflicts between two non-negated sentences."""
+    def _axes(txt: str) -> Tuple[Optional[str], Optional[str]]:
+        has_inc = bool(DIR_INCREASE_RE.search(txt))
+        has_dec = bool(DIR_DECREASE_RE.search(txt))
+        has_imp = bool(DIR_IMPROVE_RE.search(txt))
+        has_wor = bool(DIR_WORSEN_RE.search(txt))
+        quant = "increase" if (has_inc and not has_dec and not has_wor) else ("decrease" if (has_dec and not has_inc and not has_imp) else None)
+        val = "improve" if (has_imp and not has_wor and not has_dec) else ("worsen" if (has_wor and not has_imp and not has_inc) else None)
+        return quant, val
+
+    c_q, c_v = _axes(claim_sentence)
+    a_q, a_v = _axes(matched_sent)
+
+    if (c_q == "increase" and a_q == "decrease") or (c_q == "decrease" and a_q == "increase"):
+        return f"directional conflict: claim asserts {c_q} whereas abstract reports {a_q}"
+    if (c_v == "improve" and a_v == "worsen") or (c_v == "worsen" and a_v == "improve"):
+        return f"directional conflict: claim asserts {c_v} whereas abstract reports {a_v}"
+
+    # Cross-axis (improve vs decrease / increase vs worsen) only when neither sentence discusses an inverse metric like error/latency/mortality
+    if not INVERSE_METRICS_RE.search(claim_sentence) and not INVERSE_METRICS_RE.search(matched_sent):
+        if c_v == "improve" and a_q == "decrease":
+            return "directional conflict: claim asserts improvement whereas abstract reports a decrease"
+        if c_q == "increase" and a_v == "worsen":
+            return "directional conflict: claim asserts an increase whereas abstract reports worsening"
+        if c_v == "worsen" and a_q == "increase":
+            return "directional conflict: claim asserts worsening whereas abstract reports an increase"
+        if c_q == "decrease" and a_v == "improve":
+            return "directional conflict: claim asserts a decrease whereas abstract reports improvement"
+    return ""
 
 
 def score_claim_alignment(sentence: str, rec: Dict[str, Any]) -> Dict[str, Any]:
-    """Compute conservative lexical evidence alignment between a claim sentence and library metadata/abstract."""
+    """Compute conservative lexical & clause-scoped polarity alignment between a claim sentence and library metadata/abstract."""
     sent_toks = title_tokens(sentence)
     title_text = " ".join(filter(None, [rec.get("title"), rec.get("alt_title"), rec.get("title_zh"), rec.get("title_en")]))
     abstract_text = rec.get("abstract") or ""
@@ -660,10 +1389,18 @@ def score_claim_alignment(sentence: str, rec: Dict[str, Any]) -> Dict[str, Any]:
     denom = max(1, min(len(sent_toks), 12))
     ratio = round(len(overlap) / denom, 3)
 
-    has_abstract = len(abstract_text.strip()) >= 40
+    abs_stripped = abstract_text.strip()
+    has_abstract = len(abs_stripped) >= (12 if has_cjk(abs_stripped) else 25)
+
+    matched_sent, matched_ov_count, matched_from_abstract = _select_best_evidence_sentence(
+        sentence, sent_toks, abstract_text, title_text
+    )
+
     excerpt = f"Title: {rec.get('title', '')}"
-    if abstract_text:
-        excerpt += f" | Abstract: {abstract_text[:240]}{'...' if len(abstract_text) > 240 else ''}"
+    if matched_sent and matched_from_abstract:
+        excerpt += f' | Abstract: "{matched_sent}"'
+    elif abs_stripped:
+        excerpt += f" | Abstract: {abs_stripped[:240]}{'...' if len(abs_stripped) > 240 else ''}"
     elif rec.get("keywords"):
         excerpt += f" | Keywords: {', '.join(rec['keywords'][:8])}"
 
@@ -671,27 +1408,112 @@ def score_claim_alignment(sentence: str, rec: Dict[str, Any]) -> Dict[str, Any]:
     ref_has_cjk = has_cjk(f"{title_text} {abstract_text}")
     is_cross_lingual = sent_has_cjk != ref_has_cjk
 
+    # Bilingual concept overlap for cross-lingual and clause-scoped polarity verification
+    c_metrics, c_preds, c_methods = _extract_bilingual_concepts(sentence)
+    r_metrics, r_preds, r_methods = _extract_bilingual_concepts(matched_sent or f"{title_text} {abstract_text}")
+    concept_overlap_count = len((c_metrics | c_preds | c_methods) & (r_metrics | r_preds | r_methods))
+    has_topic_link = (matched_ov_count >= 2) or (len(overlap) >= 2 and matched_ov_count >= 1) or (concept_overlap_count >= 2)
+
+    # Polarity & directional contradiction audit (clause-scoped when matched_sent has opposing-polarity clauses)
+    claim_neg_hit = _find_negation_hit(sentence)
+    abs_neg_hit = _find_negation_hit(matched_sent) if matched_sent else ""
+    claim_neg = bool(claim_neg_hit)
+    abs_neg = bool(abs_neg_hit)
+
+    polarity_mismatch_basis = ""
+    polarity_ambiguous_basis = ""
+    clause_verified_supported_basis = ""
+
+    abs_clauses = _split_polarity_clauses(matched_sent, split_coord_predicates=False) if matched_sent else []
+    abs_profiles = _extract_clause_profiles(abs_clauses) if len(abs_clauses) >= 2 else []
+    has_opposing_abs_clauses = (
+        len(abs_profiles) >= 2
+        and any(p["is_neg"] for p in abs_profiles)
+        and any(not p["is_neg"] for p in abs_profiles)
+    )
+
+    if matched_sent and has_opposing_abs_clauses:
+        claim_clauses = _split_polarity_clauses(sentence, split_coord_predicates=True)
+        evals = [
+            _evaluate_single_clause_against_profiles(cc, abs_profiles, matched_sent, matched_from_abstract)
+            for cc in claim_clauses
+        ]
+        mismatches = [ev for ev in evals if ev["outcome"] == "matched_mismatch"]
+        ambiguous = [ev for ev in evals if ev["outcome"] == "ambiguous"]
+        supported_evs = [ev for ev in evals if ev["outcome"] == "matched_supported"]
+        if mismatches:
+            polarity_mismatch_basis = mismatches[0]["basis"]
+        elif ambiguous or not supported_evs:
+            polarity_ambiguous_basis = (ambiguous[0] if ambiguous else evals[0])["basis"]
+        else:
+            clause_verified_supported_basis = "; ".join(ev["basis"] for ev in supported_evs)
+    elif matched_sent and has_topic_link:
+        if abs_neg and not claim_neg:
+            polarity_mismatch_basis = (
+                f'Polarity contradiction: claim asserts an affirmative effect, whereas the matched library '
+                f'{"abstract" if matched_from_abstract else "title"} sentence reports a negative/null result '
+                f'("{abs_neg_hit}"): "{matched_sent}"'
+            )
+        elif claim_neg and not abs_neg and not SELF_METHOD_NEG_RE.search(sentence):
+            if AFFIRMATIVE_OUTCOME_RE.search(matched_sent) or matched_ov_count >= 3:
+                polarity_mismatch_basis = (
+                    f'Polarity contradiction: claim negates the finding ("{claim_neg_hit}"), whereas the matched library '
+                    f'{"abstract" if matched_from_abstract else "title"} sentence reports an affirmative outcome: "{matched_sent}"'
+                )
+        elif not claim_neg and not abs_neg:
+            dir_conflict = _detect_directional_conflict(sentence, matched_sent)
+            if dir_conflict:
+                polarity_mismatch_basis = (
+                    f'Polarity contradiction ({dir_conflict}); matched library '
+                    f'{"abstract" if matched_from_abstract else "title"} sentence states: "{matched_sent}"'
+                )
+
     if rec.get("verification_status") == "suspected_fabricated":
         status = "mismatch"
         basis = "Cited entry flagged as suspected_fabricated in metadata audit; cannot substantiate claim."
+    elif polarity_mismatch_basis:
+        status = "mismatch"
+        basis = polarity_mismatch_basis
+    elif polarity_ambiguous_basis:
+        status = "partial_support" if has_topic_link else "insufficient_library_evidence"
+        basis = polarity_ambiguous_basis
+    elif clause_verified_supported_basis:
+        status = "supported"
+        basis = clause_verified_supported_basis
     elif len(overlap) >= 4 or (has_abstract and ratio >= 0.25):
         status = "supported"
-        basis = f"Strong topic/terminology alignment ({len(overlap)} shared domain tokens: {', '.join(overlap[:8])}) backed by library {'title+abstract' if has_abstract else 'title/keywords'}."
+        if matched_sent and matched_from_abstract:
+            pol_note = " and matching negative polarity" if (claim_neg and abs_neg) else ""
+            basis = (
+                f'Strong topic/terminology{pol_note} alignment ({len(overlap)} shared domain tokens: '
+                f'{", ".join(overlap[:8])}) backed by library abstract: "{matched_sent}"'
+            )
+        else:
+            basis = f"Strong topic/terminology alignment ({len(overlap)} shared domain tokens: {', '.join(overlap[:8])}) backed by library {'title+abstract' if has_abstract else 'title/keywords'}."
     elif len(overlap) >= 2 or ratio >= 0.12:
         status = "partial_support"
-        basis = (
-            f"Moderate lexical alignment ({len(overlap)} shared tokens: {', '.join(overlap[:6])}). "
-            + ("Abstract present; verify exact quantitative claim manually if needed." if has_abstract else "Library record lacks full abstract; confirmed topic relevance from title/metadata only.")
-        )
+        if matched_sent and matched_from_abstract:
+            basis = (
+                f'Moderate lexical alignment ({len(overlap)} shared tokens: {", ".join(overlap[:6])}). '
+                f'Matched library abstract sentence: "{matched_sent}" (verify exact quantitative claim manually if needed).'
+            )
+        else:
+            basis = (
+                f"Moderate lexical alignment ({len(overlap)} shared tokens: {', '.join(overlap[:6])}). "
+                + ("Abstract present; verify exact quantitative claim manually if needed." if has_abstract else "Library record lacks full abstract; confirmed topic relevance from title/metadata only.")
+            )
     elif is_cross_lingual:
         # Cross-lingual citation (e.g., Chinese manuscript citing an English journal paper):
-        # lexical overlap across scripts cannot diagnose a semantic mismatch.
+        # lexical overlap across scripts cannot diagnose a semantic mismatch unless bridged concepts confirm alignment.
         num_sent = set(re.findall(r"\b\d+(?:\.\d+)?%?\b", sentence))
         num_ref = set(re.findall(r"\b\d+(?:\.\d+)?%?\b", f"{title_text} {abstract_text}"))
         shared_anchors = sorted((num_sent & num_ref) | set(overlap))
         if shared_anchors:
             status = "partial_support"
             basis = f"Cross-lingual citation with shared quantitative/symbol anchors ({', '.join(shared_anchors[:6])}); review semantic alignment against library abstract."
+        elif concept_overlap_count >= 2:
+            status = "partial_support"
+            basis = f'Cross-lingual citation with shared bridged domain concepts ({concept_overlap_count}); review semantic alignment against library abstract: "{matched_sent}"'
         else:
             status = "insufficient_library_evidence"
             basis = "Cross-lingual citation (manuscript and library metadata use different scripts); automated lexical overlap cannot judge semantic equivalence — confirm against library abstract."
@@ -709,6 +1531,7 @@ def score_claim_alignment(sentence: str, rec: Dict[str, Any]) -> Dict[str, Any]:
         "alignment_status": status,
         "lexical_overlap_count": len(overlap),
         "lexical_overlap_tokens": overlap[:10],
+        "matched_abstract_sentence": matched_sent if matched_from_abstract else "",
         "evidence_basis": basis,
         "library_excerpt": excerpt,
     }

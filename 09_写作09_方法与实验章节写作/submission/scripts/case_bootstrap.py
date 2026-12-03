@@ -253,6 +253,7 @@ def run_bootstrap(input_dir: Path, work_dir: Path, output_dir: Path) -> dict[str
         readable = True
         encoding_used = "binary_container"
         note = None
+        line_count: int | None = None
 
         if file_path.suffix.lower() not in (".pdf", ".docx", ".png", ".jpg", ".jpeg"):
             decoded, encoding_used, warn = read_text_resilient(file_path, max_bytes=512 * 1024)
@@ -262,6 +263,8 @@ def run_bootstrap(input_dir: Path, work_dir: Path, output_dir: Path) -> dict[str
                 note = warn
                 bootstrap_warnings.append({"file": rel, "reason": warn or "Unreadable file"})
             else:
+                if not warn or "Truncated" not in warn:
+                    line_count = len(decoded.splitlines())
                 if warn:
                     note = warn
                 if cat != "meta_contract":
@@ -269,8 +272,10 @@ def run_bootstrap(input_dir: Path, work_dir: Path, output_dir: Path) -> dict[str
 
         inventory.append({
             "relative_path": rel,
+            "source_path": str(file_path.resolve()),
             "category": cat,
             "size_bytes": size_bytes,
+            "line_count": line_count,
             "readable": readable,
             "encoding": encoding_used,
             "note": note,
@@ -293,6 +298,7 @@ def run_bootstrap(input_dir: Path, work_dir: Path, output_dir: Path) -> dict[str
         "schema_version": "1.0.0",
         "generated_at": utc_now_iso(),
         "case_id": case_id,
+        "input_dir": str(input_dir),
         "domain_profile": domain_profile,
         "language": language,
         "requested_formats": formats,

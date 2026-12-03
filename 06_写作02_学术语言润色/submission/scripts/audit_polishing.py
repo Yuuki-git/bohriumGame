@@ -1,15 +1,16 @@
 #!/usr/bin/env python3
-"""Stage 4: Deterministic 8-Axis Academic Polishing Auditor.
+"""Stage 4: Deterministic 9-Axis Academic Polishing Auditor.
 
 Audits polished batches against baseline manuscript units, locked terminology, and target register:
   1. STRUCTURE           - Sentence bijection, non-empty outputs, LaTeX brace balance & macros
-  2. INVARIANT           - 100% conservation of numbers, units, ±, %, p-values, citations, cross-refs, math
-  3. HEDGING             - 5-tier epistemic/hedging strength conservation
-  4. CAUSALITY           - Correlation vs. causation conservation
-  5. POLARITY_SCOPE      - Negation, null significance, restrictive scope & condition conservation
-  6. TERMINOLOGY         - Full-manuscript locked glossary, acronym first-mention lifecycle, spelling standard
-  7. REGISTER_HYPE       - Residual promotional hype, colloquialisms, inappropriate contractions
-  8. MINIMAL_EDIT_LEDGER - Edit ratio guard, controlled edit_types, and concrete rationale verification
+  2. GRAMMAR_CORRECTNESS - Unambiguous English academic grammar defects (agreement, existential, doubled words, articles)
+  3. INVARIANT           - 100% conservation of numbers, units, ±, %, p-values, citations, cross-refs, math
+  4. HEDGING             - 5-tier epistemic/hedging strength conservation
+  5. CAUSALITY           - Correlation vs. causation conservation
+  6. POLARITY_SCOPE      - Negation, null significance, restrictive scope & condition conservation
+  7. TERMINOLOGY         - Full-manuscript locked glossary, acronym first-mention lifecycle, spelling standard
+  8. REGISTER_HYPE       - Residual promotional hype, colloquialisms, inappropriate contractions
+  9. MINIMAL_EDIT_LEDGER - Edit ratio guard, controlled edit_types, and concrete rationale verification
 """
 
 from __future__ import annotations
@@ -32,6 +33,7 @@ from common import (
     classify_causality,
     classify_epistemic_strength,
     compute_edit_ratio,
+    detect_grammar_defects,
     detect_hype_phrases,
     extract_acronyms,
     extract_invariants,
@@ -142,6 +144,7 @@ def audit_polishing(work_dir: Path, polished_file: Optional[Path] = None) -> Dic
     defects: List[Dict[str, Any]] = []
     axis_counts: Dict[str, int] = {
         "STRUCTURE": 0,
+        "GRAMMAR_CORRECTNESS": 0,
         "INVARIANT": 0,
         "HEDGING": 0,
         "CAUSALITY": 0,
@@ -315,6 +318,25 @@ def audit_polishing(work_dir: Path, polished_file: Optional[Path] = None) -> Dic
                 f"Protected LaTeX command(s) dropped in '{sid}': {miss_macros}.",
                 {"missing_macros": miss_macros, "original": orig, "polished": pol},
                 "Restore all protected LaTeX macros (\\cite, \\ref, \\label, etc.) verbatim.",
+            )
+
+        # --- AXIS 1c: Deterministic Grammatical Correctness Guard ---
+        grammar_hits = detect_grammar_defects(pol)
+        for g in grammar_hits:
+            add_defect(
+                "GRAMMAR_CORRECTNESS",
+                "UNRESOLVED_GRAMMAR_ERROR",
+                "ERROR",
+                sid,
+                f"Unresolved grammatical defect ({g['rule']}) in '{sid}': '{g['matched']}' — {g['explanation']}",
+                {
+                    "rule": g["rule"],
+                    "matched": g["matched"],
+                    "explanation": g["explanation"],
+                    "suggested_fix": g["suggested_fix"],
+                    "polished": pol,
+                },
+                f"Fix '{g['matched']}' -> '{g['suggested_fix']}' via minimal grammar edit while preserving all invariants.",
             )
 
         # --- AXIS 2: Protected Invariant Conservation ---
@@ -654,7 +676,7 @@ def audit_polishing(work_dir: Path, polished_file: Optional[Path] = None) -> Dic
     mean_ratio = round(sum(edit_ratios) / len(edit_ratios), 4) if edit_ratios else 0.0
 
     pillar_axes = [
-        ("改得对", "True Correction & Structural Fidelity", ("STRUCTURE",)),
+        ("改得对", "True Correction & Structural Fidelity", ("STRUCTURE", "GRAMMAR_CORRECTNESS")),
         ("说得像", "Register & Full-Manuscript Consistency", ("TERMINOLOGY", "REGISTER_HYPE")),
         ("没改坏", "Zero Semantic Drift & Invariant Protection", ("INVARIANT", "HEDGING", "CAUSALITY", "POLARITY_SCOPE")),
         ("讲得清", "Auditable Minimal-Edit Ledger", ("MINIMAL_EDIT_LEDGER",)),
@@ -708,7 +730,7 @@ def render_audit_markdown(report: Dict[str, Any]) -> str:
     s = report["summary"]
     status_str = "PASS" if report["passed"] else "FAIL"
     lines: List[str] = [
-        f"# 8-Axis Deterministic Polishing Audit Report — {status_str}",
+        f"# 9-Axis Deterministic Polishing Audit Report — {status_str}",
         "",
         f"- **Case ID**: `{report['case_id']}`",
         f"- **Target Genre**: `{report['target_genre']}` | **Mode**: `{report['polishing_mode']}`",
@@ -728,7 +750,7 @@ def render_audit_markdown(report: Dict[str, Any]) -> str:
         # Backwards-compatible fallback if rendering an older audit_report dict
         defects = report.get("defects", [])
         for zh_name, en_name, axes in (
-            ("改得对", "True Correction & Structural Fidelity", ("STRUCTURE",)),
+            ("改得对", "True Correction & Structural Fidelity", ("STRUCTURE", "GRAMMAR_CORRECTNESS")),
             ("说得像", "Register & Full-Manuscript Consistency", ("TERMINOLOGY", "REGISTER_HYPE")),
             ("没改坏", "Zero Semantic Drift & Invariant Protection", ("INVARIANT", "HEDGING", "CAUSALITY", "POLARITY_SCOPE")),
             ("讲得清", "Auditable Minimal-Edit Ledger", ("MINIMAL_EDIT_LEDGER",)),
@@ -774,13 +796,13 @@ def render_audit_markdown(report: Dict[str, Any]) -> str:
     else:
         lines.append("## Result")
         lines.append("")
-        lines.append("All 8 deterministic audit axes passed with zero critical or error defects.")
+        lines.append("All 9 deterministic audit axes passed with zero critical or error defects.")
         lines.append("")
     return "\n".join(lines)
 
 
 def main(argv: Optional[List[str]] = None) -> int:
-    parser = argparse.ArgumentParser(description="Run 8-axis deterministic polishing audit.")
+    parser = argparse.ArgumentParser(description="Run 9-axis deterministic polishing audit.")
     parser.add_argument("--work-dir", default="/app/work", type=Path)
     parser.add_argument("--polished-file", default=None, type=Path)
     parser.add_argument("--strict", action="store_true", help="Exit 1 if any CRITICAL or ERROR defect exists.")
