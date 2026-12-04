@@ -9,20 +9,112 @@ sys.dont_write_bytecode = True
 
 import copy
 import datetime as dt
+import importlib
 import importlib.util
 import json
 import math
 import os
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 import re
 import shutil
 import tempfile
 from typing import Any
 
+try:
+    import tomllib
+except ImportError:  # Python 3.10
+    try:
+        import tomli as tomllib
+    except ImportError:
+        tomllib = None
+
 SKILL_ROOT = Path(__file__).resolve().parent.parent
 SCRIPTS_DIR = SKILL_ROOT / "scripts"
 SCHEMAS_DIR = SKILL_ROOT / "schemas"
 REFERENCES_DIR = SKILL_ROOT / "references"
+
+SCAFFOLD_SENTINELS = (
+    "DRAFT_PLACEHOLDER",
+    "REPLACE_WITH_",
+    "Populate grounded ",
+    "Populate step-by-step ",
+    "Populate exact ",
+    "Verify shape/convergence/quality check from source",
+    "待根据原始材料",
+    "待补充中间产物",
+    "待补充终点判据",
+)
+BINARY_CONTAINER_SUFFIXES = frozenset({
+    ".pdf", ".docx", ".png", ".jpg", ".jpeg", ".pt", ".npz", ".xlsx", ".tiff", ".zip",
+})
+INLINE_BODY_KEYS = ("inline_materials", "passages", "paragraphs", "documents", "protocol_text")
+AXIS_NAMES = (
+    "SIX_PILLAR_COMPLETENESS",
+    "ZERO_FABRICATED_PARAMETERS_AND_PROVENANCE",
+    "PROSE_TO_TABLE_NUMERIC_ALIGNMENT",
+    "METHOD_STEP_EXECUTABILITY",
+    "REGIME_ISOLATION_TRAIN_VAL_TEST",
+    "CROSS_ARTIFACT_CONFLICT_DISCLOSURE",
+    "BASELINE_PARITY_AND_STATISTICAL_RIGOR",
+    "CONCRETE_FAILURE_LIMITATIONS",
+)
+
+
+def build_verification(
+    audit_report: dict[str, Any] | None = None,
+    contract_leaks: list[str] | None = None,
+) -> dict[str, Any]:
+    """Build the nine-item verification ledger from the current audit and contract."""
+    status = "pending"
+    if audit_report is not None:
+        status = "pass" if audit_report["passed"] and not contract_leaks else "fail"
+    ledger: dict[str, Any] = {"status": status}
+    axes = (audit_report or {}).get("axes", {})
+    for name in AXIS_NAMES:
+        axis = axes.get(name)
+        if axis is None:
+            ledger[name.lower()] = {"status": "pending"}
+        else:
+            ledger[name.lower()] = {
+                "status": "pass" if axis["passed"] else "fail",
+                "error_count": axis["errors"],
+                "warning_count": axis["warnings"],
+            }
+    ledger["output_contract_integrity"] = {
+        "status": status,
+        "leak_count": len(contract_leaks or []),
+        "unresolved_placeholders": contract_leaks or [],
+        "hard_audit_error_count": (audit_report or {}).get("error_count", 0),
+    }
+    return ledger
+
+
+def build_document_structure(
+    indexed_source_artifacts: list[str],
+    *,
+    sections: list[dict[str, Any]] | None = None,
+    aligned_hyperparameter_count: int = 0,
+    conflict_count: int = 0,
+    gap_count: int = 0,
+) -> dict[str, Any]:
+    sections = sections or []
+    item_counts = {section["section_id"]: section["item_count"] for section in sections}
+    return {
+        "sections": sections,
+        "parameter_table_rows": item_counts.get("sec3", 0),
+        "dataset_table_rows": item_counts.get("sec4", 0),
+        "baseline_table_rows": item_counts.get("sec5", 0),
+        "aligned_hyperparameter_count": aligned_hyperparameter_count,
+        "conflict_count": conflict_count,
+        "gap_count": gap_count,
+        "indexed_source_artifacts": indexed_source_artifacts,
+    }
+
+
+def input_parse_status(has_material: bool, warnings: list[dict[str, Any]]) -> str:
+    if not has_material:
+        return "failed"
+    return "partial" if warnings else "ok"
 
 
 def utc_now_iso() -> str:
@@ -63,6 +155,14 @@ def load_json(path: Path) -> Any:
     """Load JSON file using UTF-8 (with BOM tolerance)."""
     text = path.read_text(encoding="utf-8-sig")
     return json.loads(text)
+
+
+def import_pymupdf_safe() -> Any:
+    """Import PyMuPDF under its current name or its legacy name."""
+    try:
+        return importlib.import_module("pymupdf")
+    except ImportError:
+        return importlib.import_module("fitz")
 
 
 def read_text_resilient(path: Path, max_bytes: int = 4 * 1024 * 1024) -> tuple[str | None, str, str | None]:
@@ -126,7 +226,7 @@ CANONICAL_PARAM_SPECS: dict[str, dict[str, Any]] = {
     "learning_rate": {
         "aliases": [
             "lr", "learning_rate", "base_lr", "init_lr", "initial_lr", "max_lr",
-            "peak_lr", "eta", "step_size", "学习率", "初始学习率",
+            "peak_lr", "eta", "学习率", "初始学习率",
         ],
         "name_en": "Learning rate",
         "name_zh": "学习率",
@@ -181,11 +281,25 @@ CANONICAL_PARAM_SPECS: dict[str, dict[str, Any]] = {
         "default_unit": "dimensionless",
     },
     "warmup_steps": {
-        "aliases": ["warmup_steps", "num_warmup_steps", "warmup_epochs", "warmup_ratio", "预热步数"],
-        "name_en": "Warmup schedule",
-        "name_zh": "学习率预热",
+        "aliases": ["num_warmup_steps", "预热步数"],
+        "name_en": "Warmup steps",
+        "name_zh": "预热步数",
         "symbol": "T_{\\text{warm}}",
         "default_unit": "steps",
+    },
+    "warmup_epochs": {
+        "aliases": ["num_warmup_epochs", "预热轮数"],
+        "name_en": "Warmup epochs",
+        "name_zh": "预热轮数",
+        "symbol": "E_{\\text{warm}}",
+        "default_unit": "epochs",
+    },
+    "warmup_ratio": {
+        "aliases": ["预热比例"],
+        "name_en": "Warmup ratio",
+        "name_zh": "预热比例",
+        "symbol": "r_{\\text{warm}}",
+        "default_unit": "ratio",
     },
     "dropout": {
         "aliases": ["dropout", "dropout_rate", "drop_prob", "p_drop", "attn_dropout", "丢弃率"],
@@ -254,7 +368,7 @@ CANONICAL_PARAM_SPECS: dict[str, dict[str, Any]] = {
         "default_unit": "-",
     },
     "split_ratio": {
-        "aliases": ["split_ratio", "train_val_test_split", "data_split", "split", "划分比例"],
+        "aliases": ["split_ratio", "train_val_test_split", "data_split", "划分比例"],
         "name_en": "Dataset split ratio",
         "name_zh": "数据集划分比例",
         "symbol": "r_{\\text{split}}",
@@ -262,7 +376,7 @@ CANONICAL_PARAM_SPECS: dict[str, dict[str, Any]] = {
     },
     "temperature": {
         "aliases": [
-            "temperature", "temp", "reaction_temp", "calcination_temp", "incubation_temp",
+            "temperature", "reaction_temp", "calcination_temp", "incubation_temp",
             "sintering_temp", "反应温度", "煅烧温度", "培养温度", "孵育温度", "水热温度", "干燥温度",
         ],
         "name_en": "Temperature",
@@ -355,6 +469,23 @@ def get_param_display_meta(canonical_key: str, language: str = "en") -> tuple[st
 # Scientific Numeric & Unit Equivalence Parser
 # ---------------------------------------------------------------------------
 
+_CASE_SENSITIVE_UNITS: dict[str, tuple[str, float, float]] = {
+    "M": ("molar", 1.0, 0.0),
+    "mM": ("molar", 1e-3, 0.0),
+    "uM": ("molar", 1e-6, 0.0),
+    "μM": ("molar", 1e-6, 0.0),
+    "nM": ("molar", 1e-9, 0.0),
+    "m": ("length", 1.0, 0.0),
+    "cm": ("length", 1e-2, 0.0),
+    "mm": ("length", 1e-3, 0.0),
+    "um": ("length", 1e-6, 0.0),
+    "μm": ("length", 1e-6, 0.0),
+    "nm": ("length", 1e-9, 0.0),
+    "K": ("temp_c", 1.0, -273.15),
+    "k": ("count", 1000.0, 0.0),
+    "d": ("time", 86400.0, 0.0),
+}
+
 _UNIT_CONVERSIONS: dict[str, tuple[str, float, float]] = {
     # unit_token_lower: (dimension, scale, offset) -> base = (val + offset) * scale
     "s": ("time", 1.0, 0.0),
@@ -376,7 +507,6 @@ _UNIT_CONVERSIONS: dict[str, tuple[str, float, float]] = {
     "hour": ("time", 3600.0, 0.0),
     "hours": ("time", 3600.0, 0.0),
     "小时": ("time", 3600.0, 0.0),
-    "d": ("time", 86400.0, 0.0),
     "day": ("time", 86400.0, 0.0),
     "days": ("time", 86400.0, 0.0),
     "天": ("time", 86400.0, 0.0),
@@ -384,18 +514,16 @@ _UNIT_CONVERSIONS: dict[str, tuple[str, float, float]] = {
     "℃": ("temp_c", 1.0, 0.0),
     "degc": ("temp_c", 1.0, 0.0),
     "celsius": ("temp_c", 1.0, 0.0),
-    "k": ("temp_c", 1.0, -273.15),
     "kelvin": ("temp_c", 1.0, -273.15),
-    "m": ("molar", 1.0, 0.0),
     "mol/l": ("molar", 1.0, 0.0),
     "mol·l^-1": ("molar", 1.0, 0.0),
-    "mm": ("molar", 1e-3, 0.0),
     "mmol/l": ("molar", 1e-3, 0.0),
-    "um": ("molar", 1e-6, 0.0),
-    "μm": ("molar", 1e-6, 0.0),
-    "µm": ("molar", 1e-6, 0.0),
     "umol/l": ("molar", 1e-6, 0.0),
-    "nm": ("molar", 1e-9, 0.0),
+    "μmol/l": ("molar", 1e-6, 0.0),
+    "nmol/l": ("molar", 1e-9, 0.0),
+    "wt%": ("mass_fraction", 0.01, 0.0),
+    "g/l": ("mass_concentration", 1.0, 0.0),
+    "mg/ml": ("mass_concentration", 1.0, 0.0),
     "l": ("volume", 1.0, 0.0),
     "ml": ("volume", 1e-3, 0.0),
     "ul": ("volume", 1e-6, 0.0),
@@ -415,12 +543,27 @@ _UNIT_CONVERSIONS: dict[str, tuple[str, float, float]] = {
     "mb": ("memory_gb", 1e-3, 0.0),
 }
 
-_SCI_LATEX_RE = re.compile(
-    r"^\s*([+-]?\d+(?:\.\d+)?)\s*(?:[×xX\*]|\\times|\\cdot)?\s*10\s*\^\s*\{?\s*([+-]?\d+)\s*\}?\s*(.*)$"
+_SIGNED_DECIMAL = r"[+\-−]?(?:\d+(?:\.\d+)?|\.\d+)"
+_POWER_MANTISSA = rf"{_SIGNED_DECIMAL}\s*(?:[×xX*]|\\times|\\cdot)\s*"
+_POWER_EXPONENT = r"[+\-−]?\d+"
+_POWER_OF_TEN = r"10\s*\^\s*"
+SCIENTIFIC_NUMBER_PATTERN = (
+    rf"(?:(?:{_POWER_MANTISSA})?{_POWER_OF_TEN}(?:\{{\s*{_POWER_EXPONENT}\s*\}}|{_POWER_EXPONENT})"
+    rf"|{_SIGNED_DECIMAL}(?:[eE]{_POWER_EXPONENT})?)"
 )
-_POW10_ONLY_RE = re.compile(r"^\s*10\s*\^\s*\{?\s*([+-]?\d+)\s*\}?\s*(.*)$")
-_NUM_WITH_UNIT_RE = re.compile(
-    r"^\s*([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)\s*(%|°[cC]|℃|[A-Za-zμµ·/\^\-0-9\u4e00-\u9fff]{0,16})\s*$"
+_PERCENT_TOKEN = r"\\?%"
+SCIENTIFIC_VALUE_PATTERN = (
+    rf"{SCIENTIFIC_NUMBER_PATTERN}(?:(?:{_PERCENT_TOKEN})?\s*[-–—]\s*{SCIENTIFIC_NUMBER_PATTERN})?(?:{_PERCENT_TOKEN})?"
+)
+SCIENTIFIC_TOKEN_END = r"(?![A-Za-z0-9_^%]|[.,]\d)"
+_UNIT_TOKEN = rf"(?:{_PERCENT_TOKEN}|°[cC]|℃|[A-Za-zμµ\u4e00-\u9fff][A-Za-zμµ·/^\-0-9\u4e00-\u9fff]{{0,15}}%?)?"
+_POWER_NUMBER_RE = re.compile(
+    rf"^(?:({_SIGNED_DECIMAL})\s*(?:[×xX*]|\\times|\\cdot)\s*)?{_POWER_OF_TEN}\{{?\s*({_POWER_EXPONENT})\s*\}}?$"
+)
+_NUM_WITH_UNIT_RE = re.compile(rf"^({SCIENTIFIC_NUMBER_PATTERN})\s*({_UNIT_TOKEN})$")
+_NUMBER_RANGE_RE = re.compile(
+    rf"^({SCIENTIFIC_NUMBER_PATTERN})((?:{_PERCENT_TOKEN})?)\s*[-–—]\s*"
+    rf"({SCIENTIFIC_NUMBER_PATTERN})\s*({_UNIT_TOKEN})$"
 )
 _RATIO_SPLIT_RE = re.compile(
     r"^\s*(\d+(?:\.\d+)?)\s*%?\s*(?:/|:)\s*(\d+(?:\.\d+)?)\s*%?(?:\s*(?:/|:)\s*(\d+(?:\.\d+)?)\s*%?)?\s*$"
@@ -431,26 +574,34 @@ _INT_LIST_RE = re.compile(r"^\s*[\[\(]?\s*(\d+(?:\s*,\s*\d+)+)\s*[\]\)]?\s*$")
 def _normalize_unit_token(unit: str) -> tuple[str | None, float, float]:
     if not unit:
         return None, 1.0, 0.0
-    raw = unit.strip()
+    raw = unit.strip().replace("µ", "μ")
     if raw in ("-", "dimensionless", "none", "n/a", "samples", "epochs", "steps", "layers", "heads", "channels", "ratio", "replicates"):
         return None, 1.0, 0.0
-    # Preserve case distinction between M (mol/L) and mM (mmol/L)
-    if raw == "M":
-        return "molar", 1.0, 0.0
-    if raw == "mM":
-        return "molar", 1e-3, 0.0
+    if raw in _CASE_SENSITIVE_UNITS:
+        return _CASE_SENSITIVE_UNITS[raw]
     key = raw.lower().replace(" ", "")
     if key in _UNIT_CONVERSIONS:
         return _UNIT_CONVERSIONS[key]
     return raw.lower(), 1.0, 0.0
 
 
+def _numeric_value(token: str) -> float:
+    token = token.replace("−", "-")
+    power = _POWER_NUMBER_RE.fullmatch(token)
+    if power:
+        mantissa, exponent = power.groups()
+        return float(f"{mantissa or '1'}e{exponent}")
+    return float(token)
+
+
 def parse_scientific_value(raw: Any, explicit_unit: str = "") -> dict[str, Any]:
-    """Parse scalar numbers, scientific LaTeX, split ratios, seed lists, booleans, or strings."""
+    """Parse scalar numbers, ranges, split ratios, seed lists, booleans, or strings."""
     if isinstance(raw, bool):
         return {"kind": "bool", "value": raw, "raw": str(raw)}
     if isinstance(raw, (int, float)) and not isinstance(raw, bool):
         fval = float(raw)
+        if explicit_unit.strip() in ("%", r"\%"):
+            return {"kind": "percentage", "value": fval, "fraction": fval / 100.0, "raw": str(raw)}
         dim, scale, offset = _normalize_unit_token(explicit_unit)
         return {
             "kind": "number",
@@ -485,56 +636,44 @@ def parse_scientific_value(raw: Any, explicit_unit: str = "") -> dict[str, Any]:
         return {"kind": "ratio", "parts": parts, "normalized": norm, "raw": text}
 
     # Clean LaTeX math wrappers $...$
-    stripped = text.strip("$").strip()
-    if stripped.lower().startswith("ph ") or stripped.lower().startswith("ph="):
-        ph_tail = re.sub(r"^(?i)ph[\s=:]+", "", stripped)
+    stripped = text.strip("$").strip().replace("−", "-")
+    if re.match(r"^ph[\s=:]", stripped, re.IGNORECASE):
+        ph_tail = re.sub(r"^ph[\s=:]+", "", stripped, flags=re.IGNORECASE)
         try:
             fval = float(ph_tail)
             return {"kind": "number", "value": fval, "unit_dim": "ph", "base_value": fval, "raw": text}
         except ValueError:
             pass
 
-    m_pow = _POW10_ONLY_RE.match(stripped)
-    if m_pow:
-        exp = int(m_pow.group(1))
-        tail_unit = m_pow.group(2).strip() or explicit_unit
-        fval = 10.0 ** exp
-        dim, scale, offset = _normalize_unit_token(tail_unit)
+    m_range = _NUMBER_RANGE_RE.fullmatch(stripped)
+    if m_range:
+        low, first_percent, high, last_unit = m_range.groups()
+        values = [_numeric_value(low), _numeric_value(high)]
+        unit = last_unit or first_percent or explicit_unit
+        if unit in ("%", r"\%"):
+            dim, scale, offset = "fraction", 0.01, 0.0
+        else:
+            dim, scale, offset = _normalize_unit_token(unit)
         return {
-            "kind": "number",
-            "value": fval,
+            "kind": "range",
+            "values": values,
             "unit_dim": dim,
-            "base_value": (fval + offset) * scale if dim else fval,
+            "base_values": [(value + offset) * scale for value in values],
             "raw": text,
         }
 
-    m_sci = _SCI_LATEX_RE.match(stripped)
-    if m_sci:
-        mantissa = float(m_sci.group(1))
-        exp = int(m_sci.group(2))
-        tail_unit = m_sci.group(3).strip() or explicit_unit
-        fval = mantissa * (10.0 ** exp)
-        dim, scale, offset = _normalize_unit_token(tail_unit)
-        return {
-            "kind": "number",
-            "value": fval,
-            "unit_dim": dim,
-            "base_value": (fval + offset) * scale if dim else fval,
-            "raw": text,
-        }
-
-    m_num = _NUM_WITH_UNIT_RE.match(stripped)
+    # Uppercase D in dimensional labels (e.g. 3D) is distinct from days.
+    m_num = None if re.fullmatch(r"\d+D", stripped) else _NUM_WITH_UNIT_RE.fullmatch(stripped)
     if m_num:
-        fval = float(m_num.group(1))
-        inline_u = m_num.group(2).strip()
-        if inline_u == "%":
+        fval = _numeric_value(m_num.group(1))
+        unit_tok = m_num.group(2) or explicit_unit.strip()
+        if unit_tok in ("%", r"\%"):
             return {
                 "kind": "percentage",
                 "value": fval,
                 "fraction": fval / 100.0,
                 "raw": text,
             }
-        unit_tok = inline_u or explicit_unit
         dim, scale, offset = _normalize_unit_token(unit_tok)
         return {
             "kind": "number",
@@ -544,7 +683,7 @@ def parse_scientific_value(raw: Any, explicit_unit: str = "") -> dict[str, Any]:
             "raw": text,
         }
 
-    norm_str = re.sub(r"\s+", " ", text).strip().lower()
+    norm_str = re.sub(r"\s+", " ", stripped).strip().lower()
     return {"kind": "string", "value": norm_str, "raw": text}
 
 
@@ -592,14 +731,24 @@ def values_scientifically_equal(
             return False
         return all(math.isclose(a, b, rel_tol=rel_tol, abs_tol=1e-9) for a, b in zip(p1["values"], p2["values"]))
 
+    if "range" in (p1["kind"], p2["kind"]):
+        if p1["kind"] != p2["kind"]:
+            return False
+        d1, d2 = p1["unit_dim"], p2["unit_dim"]
+        if d1 and d2 and d1 != d2:
+            return False
+        scaled = (d1 and d2) or (d1 or d2) in ("fraction", "count")
+        key = "base_values" if scaled else "values"
+        return all(math.isclose(a, b, rel_tol=rel_tol, abs_tol=1e-12) for a, b in zip(p1[key], p2[key]))
+
     # Percentage vs number (e.g., 10% dropout vs 0.1 dropout)
     if p1["kind"] == "percentage" and p2["kind"] == "percentage":
         return math.isclose(p1["value"], p2["value"], rel_tol=rel_tol, abs_tol=1e-9)
-    if p1["kind"] == "percentage" and p2["kind"] == "number":
+    if p1["kind"] == "percentage" and p2["kind"] == "number" and p2["unit_dim"] is None:
         return math.isclose(p1["fraction"], p2["value"], rel_tol=rel_tol, abs_tol=1e-9) or math.isclose(
             p1["value"], p2["value"], rel_tol=rel_tol, abs_tol=1e-9
         )
-    if p2["kind"] == "percentage" and p1["kind"] == "number":
+    if p2["kind"] == "percentage" and p1["kind"] == "number" and p1["unit_dim"] is None:
         return math.isclose(p2["fraction"], p1["value"], rel_tol=rel_tol, abs_tol=1e-9) or math.isclose(
             p2["value"], p1["value"], rel_tol=rel_tol, abs_tol=1e-9
         )
@@ -609,6 +758,8 @@ def values_scientifically_equal(
         if d1 and d2:
             if d1 != d2:
                 return False
+            return math.isclose(p1["base_value"], p2["base_value"], rel_tol=rel_tol, abs_tol=1e-12)
+        if (d1 or d2) == "count":
             return math.isclose(p1["base_value"], p2["base_value"], rel_tol=rel_tol, abs_tol=1e-12)
         return math.isclose(p1["value"], p2["value"], rel_tol=rel_tol, abs_tol=1e-12)
 
@@ -627,9 +778,8 @@ _META_CONTRACT_KEYS: frozenset[str] = frozenset({
     "$schema", "$id", "title", "description", "type", "properties", "schema",
     "fields", "required", "required_fields", "required_top_level_fields",
     "additionalProperties", "definitions", "$defs", "format", "formats",
-    "language", "lang", "primary_output", "manuscript_path", "target_file",
-    "filename", "output_file", "output_files", "deliverable_files",
-    "expected_outputs", "venue_track", "journal_style", "style", "audience",
+    "language", "lang", "manuscript_path", "target_file",
+    "filename", "output_file", "venue_track", "journal_style", "style", "audience",
     "require_provenance_table", "require_reproducibility_checklist", "_notice",
 })
 
@@ -753,12 +903,6 @@ _NON_COLLECTION_SUFFIXES: tuple[str, ...] = (
     "_version", "_tag", "_marker", "_id", "_flag", "_mode", "_style", "_track", "_code", "_key",
 )
 
-_SCALAR_OR_BOOL_KEY_RE = re.compile(
-    r"(?:^(?:is|has|can|should|was|were|are|num|count|total)_"
-    r"|_(?:score|ratio|rate|flag|passed|valid|count|free|corrupted|errors)$)",
-    re.IGNORECASE,
-)
-
 _PIPE_ENUM_PLACEHOLDER_RE = re.compile(
     r"^[a-zA-Z0-9_-]+(?:\s*\|\s*[a-zA-Z0-9_-]+)+$"
 )
@@ -785,6 +929,11 @@ _PLACEHOLDER_PREFIX_RE = re.compile(
 
 _GENERIC_PLACEHOLDER_RE = re.compile(
     r"^(?:<[^>]{1,60}>|\{\{[^}]{1,60}\}\}|TODO\b.*|TBD\b.*|placeholder\b.*|fill[\s_-]*in\b.*|DRAFT_PLACEHOLDER.*|REPLACE_WITH_.*)$",
+    re.IGNORECASE,
+)
+_STRICT_PLACEHOLDER_RE = re.compile(
+    r"(?<![A-Za-z0-9_])(?:TBD|TODO)(?![A-Za-z0-9_])|"
+    + "|".join(re.escape(marker) for marker in SCAFFOLD_SENTINELS),
     re.IGNORECASE,
 )
 
@@ -815,6 +964,7 @@ _EN_PROSE_SENTENCE_CUE_RE = re.compile(
     r"\b(?:we|our|this\s+study|the\s+model|the\s+method|exported|verified\s+via|confirmed|achieved|overrides|completed)\b",
     re.IGNORECASE,
 )
+_ZH_PROSE_SENTENCE_CUE_RE = re.compile(r"^(?:未发现|未检出|未检测到|没有发现|没有检测到)(?!的)")
 
 _EN_SCHEMA_PHRASE_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(
@@ -865,6 +1015,12 @@ _EN_SCHEMA_HEAD_NOUNS: frozenset[str] = frozenset({
     "log", "details", "info", "information", "artifacts", "deliverables", "outputs",
     "findings", "issues", "warnings", "errors", "uncertainties", "uncertainty", "structure",
     "outline", "commands", "actions", "values", "numbers",
+})
+
+AUDIT_BOOL_ALIASES = ("audit_passed", "verification_passed", "verified", "passed", "audit_clean", "audit_ok")
+_RESULT_STATE_KEYS = frozenset({
+    "case_id", "output_contract", "status", "parse_status", "case_status", "missing_information",
+    "verification", "document_structure", "audit_summary", "audit_passed",
 })
 
 _SEMANTIC_ALIAS_TO_CANON: dict[str, str] = {
@@ -952,16 +1108,20 @@ _SEMANTIC_ALIAS_TO_CANON: dict[str, str] = {
     "audit_summary": "audit_summary",
     "audit": "audit_summary",
     "audit_report": "audit_summary",
-    "audit_passed": "audit_passed",
+    **{alias: "audit_passed" for alias in AUDIT_BOOL_ALIASES},
     "verdict": "verdict",
     "overall_verdict": "verdict",
     "audit_verdict": "verdict",
-    "verification": "audit_summary",
-    "verification_summary": "audit_summary",
+    "verification": "verification",
+    "verification_summary": "verification",
+    "verification_report": "verification",
     "quality_audit": "audit_summary",
     "deliverables": "deliverables",
     "artifacts": "deliverables",
-    "output_files": "deliverables",
+    "output_files": "output_files",
+    "deliverable_files": "output_files",
+    "expected_outputs": "output_files",
+    "primary_output": "primary_output",
     "outputs": "deliverables",
     "files": "deliverables",
     "summary": "summary",
@@ -1045,7 +1205,7 @@ def is_placeholder_descriptor(
     *,
     treat_empty_containers_as_placeholder: bool = True,
 ) -> bool:
-    """Detect whether a contract value is a schema/type placeholder rather than literal runtime data.
+    """Classify a descriptor in the input contract.
 
     Recognizes all 5 Harbor flat-contract placeholder classes:
     (a) pipe enums ('pass|partial|fail', 'supported|unsupported|uncertain'),
@@ -1054,7 +1214,7 @@ def is_placeholder_descriptor(
     (d) short descriptive English/Chinese schema phrases ('methods section with steps', 'missing items', ...),
     (e) array/object templates ([], ['string'], [{'item': 'string', 'source': 'string'}]).
 
-    Never falsely classifies real status/verdict values, literal tags/format keys, numbers, or booleans.
+    For runtime values, use the strict sentinels and compare to the matching input template.
     """
     if val is None:
         return True
@@ -1112,6 +1272,8 @@ def is_placeholder_descriptor(
     if _is_plus_joined_field_spec(s):
         return True
     # Class (d): short descriptive English / Chinese schema phrases
+    if _CONCRETE_VALUE_CUE_RE.search(s) or _EN_PROSE_SENTENCE_CUE_RE.search(s) or _ZH_PROSE_SENTENCE_CUE_RE.search(s):
+        return False
     if _EN_SCHEMA_DESC_RE.match(s) or _is_short_en_schema_phrase(s):
         return True
     if len(s) <= 60 and "。" not in s and any(cue in s for cue in _ZH_SCHEMA_DESC_CUES):
@@ -1120,11 +1282,52 @@ def is_placeholder_descriptor(
     return False
 
 
-def _is_payload_placeholder(val: Any, field_name: str = "") -> bool:
-    """Check whether an already-populated result_payload value is null or a leaked placeholder."""
-    if val is None:
-        return True
-    return is_placeholder_descriptor(val, field_name, treat_empty_containers_as_placeholder=False)
+def _is_payload_placeholder(val: Any) -> bool:
+    """Check for an empty top-level answer or a sentinel anywhere in its contents."""
+    return val is None or (isinstance(val, str) and not val.strip()) or _contains_placeholder_sentinel(val)
+
+
+def _contains_placeholder_sentinel(val: Any) -> bool:
+    if isinstance(val, str):
+        return bool(_STRICT_PLACEHOLDER_RE.search(val))
+    if isinstance(val, list):
+        return any(_contains_placeholder_sentinel(item) for item in val)
+    if isinstance(val, dict):
+        return any(
+            _contains_placeholder_sentinel(key) or _contains_placeholder_sentinel(item)
+            for key, item in val.items()
+        )
+    return False
+
+
+def _contains_template_text(val: Any, text: str) -> bool:
+    if isinstance(val, list):
+        return any(_contains_template_text(item, text) for item in val)
+    return isinstance(val, str) and val.strip() == text.strip()
+
+
+def _matches_contract_template(val: Any, template: Any, field_name: str) -> bool:
+    """Find unchanged descriptors at the corresponding paths in the input contract."""
+    if isinstance(template, str):
+        return is_placeholder_descriptor(template, field_name) and _contains_template_text(val, template)
+    if isinstance(template, list) and isinstance(val, list):
+        return any(_matches_contract_template(item, spec, field_name) for item in val for spec in template)
+    if isinstance(template, dict):
+        if set(template).issubset(_JSON_SCHEMA_PROPERTY_KEYS | {"name", "key", "field"}):
+            description = template.get("description")
+            if isinstance(description, str) and description.strip() and _contains_template_text(val, description):
+                return True
+            if "default" in template and _matches_contract_template(val, template["default"], field_name):
+                return True
+            if isinstance(val, list) and "items" in template:
+                return any(_matches_contract_template(item, template["items"], field_name) for item in val)
+            template = template.get("properties") or template
+        if isinstance(val, dict) and isinstance(template, dict):
+            return any(
+                _matches_contract_template(val[key], spec, str(key))
+                for key, spec in template.items() if key in val
+            )
+    return False
 
 
 def _infer_expected_type(field_name: str, raw_spec: Any) -> str:
@@ -1193,6 +1396,15 @@ def _infer_expected_type(field_name: str, raw_spec: Any) -> str:
 
     # Fallback inference from field name (check scalar/bool keys BEFORE collection substrings!)
     k = _normalize_contract_key(field_name)
+    canon = _SEMANTIC_ALIAS_TO_CANON.get(k, k)
+    if canon in ("verification", "document_structure", "audit_summary"):
+        return "object"
+    if canon in ("output_files", "missing_information"):
+        return "array"
+    if canon == "primary_output":
+        return "string"
+    if canon == "audit_passed":
+        return "boolean"
     if k.endswith("_count") or k.startswith(("num_", "total_", "count_")):
         return "integer"
     if k.endswith(("_score", "_ratio", "_rate")):
@@ -1224,7 +1436,7 @@ def _extract_contract_field_specs(original_contract: Any) -> dict[str, dict[str,
                 fname = item.strip()
                 if fname and fname not in ("case_id", "output_contract"):
                     specs.setdefault(fname, {
-                        "expected_type": "any",
+                        "expected_type": _infer_expected_type(fname, None),
                         "raw_spec": None,
                         "is_explicit_required": True,
                     })
@@ -1309,39 +1521,27 @@ def _extract_contract_field_specs(original_contract: Any) -> dict[str, dict[str,
         for k, v in original_contract.items()
         if isinstance(k, str) and k not in _META_CONTRACT_KEYS and k not in ("case_id", "output_contract")
     ]
-    looks_like_flat_schema = (not isinstance(props, dict)) and any(
-        is_placeholder_descriptor(v, k) or _normalize_contract_key(k) in _SEMANTIC_ALIAS_TO_CANON
-        for k, v in non_meta_items
-    )
     for fname, raw_v in non_meta_items:
         if fname in specs:
             continue
-        norm_k = _normalize_contract_key(fname)
-        if is_placeholder_descriptor(raw_v, fname) or norm_k in _SEMANTIC_ALIAS_TO_CANON or looks_like_flat_schema:
-            specs[fname] = {
-                "expected_type": _infer_expected_type(fname, raw_v),
-                "raw_spec": raw_v,
-                "is_explicit_required": is_placeholder_descriptor(raw_v, fname) or looks_like_flat_schema,
-            }
+        specs[fname] = {
+            "expected_type": _infer_expected_type(fname, raw_v),
+            "raw_spec": raw_v,
+            "is_explicit_required": True,
+        }
 
     return specs
 
 
 def _normalize_contract_key(key: str) -> str:
-    return re.sub(r"[^a-z0-9]+", "_", key.strip().lower()).strip("_")
+    return re.sub(r"[\W_]+", "_", key.strip().lower()).strip("_")
 
 
 def _lookup_semantic_value(
     field_name: str,
     semantic_pool: dict[str, Any],
-    expected_type: str = "any",
 ) -> tuple[bool, Any]:
-    """Resolve a contract key against exact/alias/fuzzy semantic pool entries.
-
-    Strict scalar/boolean guard: fuzzy substring matching is banned whenever expected_type
-    is boolean/integer/number OR field_name matches _SCALAR_OR_BOOL_KEY_RE, preventing
-    collection coercion pollution or boolean semantic inversion (e.g. is_conflict_free).
-    """
+    """Resolve only exact keys and explicitly registered aliases."""
     if field_name in semantic_pool:
         return True, semantic_pool[field_name]
     norm = _normalize_contract_key(field_name)
@@ -1350,59 +1550,10 @@ def _lookup_semantic_value(
     canon = _SEMANTIC_ALIAS_TO_CANON.get(norm)
     if canon and canon in semantic_pool:
         return True, semantic_pool[canon]
-
-    # Do not fuzzily map metadata tags/versions/flags or scalar/boolean keys into domain collections
-    if norm.endswith(_NON_COLLECTION_SUFFIXES):
-        return False, None
-    if expected_type in ("boolean", "integer", "number") or _SCALAR_OR_BOOL_KEY_RE.search(norm):
-        return False, None
-
-    # Fuzzy token resolution for bespoke naming variations (collections/prose/objects only)
-    fuzzy_rules: tuple[tuple[tuple[str, ...], str], ...] = (
-        (("method", "draft"), "methods_draft"),
-        (("experiment", "draft"), "experiments_draft"),
-        (("manuscript",), "manuscript"),
-        (("section", "markdown"), "manuscript"),
-        (("method", "step"), "method_steps"),
-        (("experimental", "setup"), "experimental_setup"),
-        (("experiment", "setup"), "experimental_setup"),
-        (("param",), "parameter_table"),
-        (("dataset",), "datasets"),
-        (("material",), "datasets"),
-        (("baseline",), "baselines"),
-        (("control",), "baselines"),
-        (("reproduc",), "reproducibility_checklist"),
-        (("limit",), "limitations"),
-        (("manual", "review"), "manual_review_items"),
-        (("inquir",), "gap_inquiries"),
-        (("confirm",), "gap_inquiries"),
-        (("unreport",), "unreported"),
-        (("missing",), "gap_inquiries"),
-        (("gap",), "gap_inquiries"),
-        (("conflict",), "conflicts"),
-        (("verdict",), "verdict"),
-        (("audit",), "audit_summary"),
-        (("verif",), "audit_summary"),
-        (("deliver",), "deliverables"),
-        (("artifact",), "deliverables"),
-        (("evidence",), "evidence_locations"),
-        (("locator",), "evidence_locations"),
-        (("quote",), "evidence_locations"),
-        (("citation",), "evidence_locations"),
-        (("source",), "sources"),
-        (("provenance",), "sources"),
-        (("uncertain",), "uncertainty"),
-        (("change",), "change_records"),
-        (("summary",), "summary"),
-        (("section",), "sections"),
-    )
-    for tokens, target_canon in fuzzy_rules:
-        if all(tok in norm for tok in tokens) and target_canon in semantic_pool:
-            return True, semantic_pool[target_canon]
     return False, None
 
 
-def _coerce_to_contract_type(value: Any, expected_type: str, field_name: str = "") -> Any:
+def _coerce_to_contract_type(value: Any, expected_type: str) -> Any:
     """Coerce a resolved domain value into the exact JSON type expected by output_contract."""
     if expected_type in ("any", ""):
         return value
@@ -1470,10 +1621,9 @@ def _coerce_to_contract_type(value: Any, expected_type: str, field_name: str = "
             sl = value.strip().lower()
             if sl in ("true", "1", "yes", "on", "pass", "passed"):
                 return True
-            if sl in ("false", "0", "no", "off", "", "fail", "failed"):
+            if sl in ("false", "0", "no", "off", "fail", "failed"):
                 return False
-            return False
-        return bool(value)
+        return None
 
     if expected_type == "integer":
         if isinstance(value, bool):
@@ -1486,8 +1636,8 @@ def _coerce_to_contract_type(value: Any, expected_type: str, field_name: str = "
             return len(value)
         try:
             return int(float(str(value).strip()))
-        except Exception:
-            return 0
+        except (ValueError, OverflowError):
+            return None
 
     if expected_type == "number":
         if isinstance(value, bool):
@@ -1498,26 +1648,10 @@ def _coerce_to_contract_type(value: Any, expected_type: str, field_name: str = "
             return float(len(value))
         try:
             return float(str(value).strip())
-        except Exception:
-            return 0.0
+        except (ValueError, OverflowError):
+            return None
 
     return value
-
-
-def _default_for_type(expected_type: str, fallback_summary: str = "") -> Any:
-    if expected_type == "array":
-        return []
-    if expected_type == "object":
-        return {}
-    if expected_type == "boolean":
-        return False
-    if expected_type == "integer":
-        return 0
-    if expected_type == "number":
-        return 0.0
-    if expected_type == "string":
-        return fallback_summary
-    return fallback_summary
 
 
 def _trim_nested_strings(obj: Any, cap: int) -> Any:
@@ -1531,20 +1665,30 @@ def _trim_nested_strings(obj: Any, cap: int) -> Any:
 
 
 def _enforce_compact_result_json(merged: dict[str, Any], max_bytes: int = 58 * 1024) -> dict[str, Any]:
-    """Keep /app/output/result.json compact (< 60 KB) while preserving all contract keys and valid JSON."""
+    """Compact optional data up to the budget allowed by the contract and result state."""
     def _byte_len(obj: Any) -> int:
         return len((json.dumps(obj, ensure_ascii=False, indent=2) + "\n").encode("utf-8"))
 
     if _byte_len(merged) <= max_bytes:
         return merged
 
+    original_contract = merged.get("output_contract")
+    protected = _RESULT_STATE_KEYS | {"deliverables"} | _extract_contract_field_specs(original_contract).keys()
+    if isinstance(original_contract, dict):
+        protected |= original_contract.keys()
+    protected_size = _byte_len({key: value for key, value in merged.items() if key in protected})
+    if protected_size >= max_bytes:
+        # When protected fields exceed the target on their own, budget the remaining data separately.
+        max_bytes += protected_size
+        if _byte_len(merged) <= max_bytes:
+            return merged
     out = copy.deepcopy(merged)
     # Pass 1: cap long top-level string fields (> 4000 chars) with clean pointer to sibling manuscript file
     for cap in (4000, 1800, 800, 320):
         if _byte_len(out) <= max_bytes:
             return out
         for k, v in list(out.items()):
-            if k in ("case_id", "status", "output_contract"):
+            if k in protected:
                 continue
             if isinstance(v, str) and len(v) > cap:
                 out[k] = v[:cap].rstrip() + "\n\n[Compacted in result.json; see sibling deliverable files in /app/output/]"
@@ -1554,7 +1698,7 @@ def _enforce_compact_result_json(merged: dict[str, Any], max_bytes: int = 58 * 1
         if _byte_len(out) <= max_bytes:
             return out
         for k, v in list(out.items()):
-            if k in ("case_id", "status", "output_contract", "deliverables"):
+            if k in protected:
                 continue
             if isinstance(v, list) and len(v) > max_items:
                 out[k] = v[:max_items]
@@ -1564,7 +1708,7 @@ def _enforce_compact_result_json(merged: dict[str, Any], max_bytes: int = 58 * 1
         if _byte_len(out) <= max_bytes:
             return out
         for k, v in list(out.items()):
-            if k in ("case_id", "status", "output_contract", "deliverables"):
+            if k in protected:
                 continue
             if isinstance(v, (dict, list)):
                 out[k] = _trim_nested_strings(v, nested_cap)
@@ -1574,7 +1718,7 @@ def _enforce_compact_result_json(merged: dict[str, Any], max_bytes: int = 58 * 1
         if _byte_len(out) <= max_bytes:
             return out
         for k, v in list(out.items()):
-            if k in ("case_id", "status", "output_contract", "deliverables"):
+            if k in protected:
                 continue
             if isinstance(v, list) and len(v) > max_items:
                 out[k] = v[:max_items]
@@ -1584,7 +1728,7 @@ def _enforce_compact_result_json(merged: dict[str, Any], max_bytes: int = 58 * 1
         if _byte_len(out) <= max_bytes:
             return out
         for k, v in list(out.items()):
-            if k in ("case_id", "status", "output_contract"):
+            if k in protected:
                 continue
             if isinstance(v, str) and len(v) > tight_cap:
                 out[k] = v[:tight_cap].rstrip() + "..."
@@ -1625,12 +1769,7 @@ def preserve_output_contract(
     semantic_pool: dict[str, Any] | None = None,
     max_result_bytes: int = 58 * 1024,
 ) -> dict[str, Any]:
-    """Ensure result.json retains case_id and populates 100% of output_contract fields without null/placeholder leaks.
-
-    Supports list contracts, flat description dicts, required_fields / required_top_level_fields / required lists,
-    and JSON Schema properties / fields with semantic alias auto-mapping, scalar/boolean fuzzy-match guards,
-    --contract-values override, type-aware coercion, and compact (< 60 KB) JSON budgeting.
-    """
+    """Preserve the input contract and mark fields that still need grounded answers."""
     merged: dict[str, Any] = {}
     case_data = case_data if isinstance(case_data, dict) else {}
     case_id = str(case_data.get("case_id") or result_payload.get("case_id") or "unknown_case")
@@ -1676,6 +1815,7 @@ def preserve_output_contract(
     if isinstance(semantic_pool, dict):
         for sk, sv in semantic_pool.items():
             pool[sk] = copy.deepcopy(sv)
+    pool.update({key: merged[key] for key in _RESULT_STATE_KEYS if key in merged})
 
     # Ensure evidence_locations has a clean grounded fallback if not explicitly passed in semantic_pool
     if "evidence_locations" not in pool:
@@ -1697,62 +1837,68 @@ def preserve_output_contract(
 
     override_map = contract_values if isinstance(contract_values, dict) else {}
     field_specs = _extract_contract_field_specs(original_contract)
-    pending_fields: list[str] = []
-
     for fname, spec in field_specs.items():
+        if fname in _RESULT_STATE_KEYS and fname in merged:
+            continue
         expected_type = spec["expected_type"]
         raw_spec = spec["raw_spec"]
 
         # Priority 1: Explicit --contract-values override
-        if fname in override_map and override_map[fname] is not None:
-            merged[fname] = _coerce_to_contract_type(copy.deepcopy(override_map[fname]), expected_type, fname)
+        if fname in override_map:
+            override = copy.deepcopy(override_map[fname])
+            merged[fname] = override if _is_payload_placeholder(override) else _coerce_to_contract_type(override, expected_type)
             continue
 
         # Priority 2: Already populated cleanly in result_payload (non-null, non-placeholder)
-        if fname in result_payload and not _is_payload_placeholder(result_payload[fname], fname):
-            merged[fname] = _coerce_to_contract_type(copy.deepcopy(result_payload[fname]), expected_type, fname)
+        if (
+            fname in result_payload
+            and not _is_payload_placeholder(result_payload[fname])
+            and not _matches_contract_template(result_payload[fname], raw_spec, fname)
+        ):
+            merged[fname] = _coerce_to_contract_type(merged[fname], expected_type)
             continue
 
-        # Priority 3A: Strict literal constant BEFORE semantic lookup ONLY for known literal tag keys,
-        # non-placeholder scalars (bool/int/float/real status), or concrete non-empty structured list literals.
-        is_ph_spec = is_placeholder_descriptor(raw_spec, fname)
-        if raw_spec is not None and not isinstance(raw_spec, dict) and not is_ph_spec:
+        # Stable tags and concrete literal defaults precede automatic mapping.
+        is_ph_spec = is_placeholder_descriptor(raw_spec, fname) or _contains_placeholder_sentinel(raw_spec)
+        canon = _SEMANTIC_ALIAS_TO_CANON.get(_normalize_contract_key(fname))
+        if not is_ph_spec:
             is_strict_literal = (
                 _is_literal_tag_key(fname)
                 or isinstance(raw_spec, (bool, int, float))
                 or (isinstance(raw_spec, str) and raw_spec.strip().lower() in _REAL_STATUS_VALUES)
-                or (isinstance(raw_spec, list) and len(raw_spec) > 0)
+                or (isinstance(raw_spec, list) and canon != "output_files")
             )
             if is_strict_literal:
                 merged[fname] = copy.deepcopy(raw_spec)
                 continue
 
-        # Priority 3B: Semantic alias / fuzzy lookup from domain pool (with scalar/bool fuzzy ban)
-        found, sem_val = _lookup_semantic_value(fname, pool, expected_type=expected_type)
+        found, sem_val = _lookup_semantic_value(fname, pool)
         if found and sem_val is not None:
             if _normalize_contract_key(fname) in ("verdict", "overall_verdict", "audit_verdict") and isinstance(sem_val, str):
                 sem_val = _align_verdict_to_pipe_enum(sem_val, raw_spec)
-            merged[fname] = _coerce_to_contract_type(copy.deepcopy(sem_val), expected_type, fname)
+            merged[fname] = _coerce_to_contract_type(copy.deepcopy(sem_val), expected_type)
             continue
 
-        # Priority 3C: Fallback non-placeholder literal constant for unknown non-domain keys
+        # Retain literal strings supplied in flat contracts.
         if raw_spec is not None and not isinstance(raw_spec, dict) and not is_ph_spec:
             merged[fname] = copy.deepcopy(raw_spec)
             continue
 
-        # Priority 4: Type-safe non-null, non-placeholder default
-        pending_fields.append(fname)
-        merged[fname] = _default_for_type(expected_type, fallback_summary=str(merged.get("summary") or ""))
+        # An unanswered field stays visible as null until it has a grounded value.
+        merged.setdefault(fname, None)
 
     # Apply any additional keys provided via --contract-values even if not listed in output_contract
     for ok, ov in override_map.items():
-        if ok in ("case_id", "output_contract") or ok in field_specs or ov is None:
+        if ok in _RESULT_STATE_KEYS or ok in field_specs or ov is None:
             continue
         merged[ok] = copy.deepcopy(ov)
 
+    pending_fields = sorted(fname for fname in field_specs if merged.get(fname) is None)
+    if pending_fields and "audit_summary" not in merged:
+        merged["audit_summary"] = {}
     if isinstance(merged.get("audit_summary"), dict):
         if pending_fields:
-            merged["audit_summary"]["pending_contract_fields"] = sorted(set(pending_fields))
+            merged["audit_summary"]["pending_contract_fields"] = pending_fields
         else:
             merged["audit_summary"].pop("pending_contract_fields", None)
 
@@ -1763,11 +1909,7 @@ def find_contract_placeholder_leaks(
     case_data: dict[str, Any] | None,
     result_dict: dict[str, Any],
 ) -> list[str]:
-    """Detect any top-level output_contract field missing, null, or still holding a placeholder descriptor.
-
-    Shares `is_placeholder_descriptor` and `_extract_contract_field_specs` with `preserve_output_contract`
-    so merger and validator maintain 100% identical placeholder detection semantics.
-    """
+    """Locate missing answers, strict sentinels, and unchanged templates in contract fields."""
     leaks: list[str] = []
     if not isinstance(case_data, dict) or not isinstance(result_dict, dict):
         return leaks
@@ -1777,32 +1919,39 @@ def find_contract_placeholder_leaks(
 
     field_specs = _extract_contract_field_specs(orig_contract)
     for fname, spec in field_specs.items():
-        if fname in ("case_id", "output_contract"):
-            continue
-        raw_spec = spec.get("raw_spec")
-        spec_is_placeholder = (
-            raw_spec is None
-            or isinstance(raw_spec, dict)
-            or is_placeholder_descriptor(raw_spec, fname)
-        )
-        if not spec_is_placeholder and _is_literal_tag_key(fname):
-            continue
         if fname not in result_dict:
             leaks.append(f"Missing contract field: {fname}")
             continue
         val = result_dict[fname]
         if val is None:
-            leaks.append(f"Contract field '{fname}' is null")
-            continue
-        if spec_is_placeholder and isinstance(raw_spec, str) and isinstance(val, str):
-            if val.strip() == raw_spec.strip() and raw_spec.strip():
-                leaks.append(f"Contract field '{fname}' leaked raw placeholder string: {val!r}")
-                continue
-        if spec_is_placeholder and is_placeholder_descriptor(
-            val, fname, treat_empty_containers_as_placeholder=False
-        ):
-            leaks.append(f"Contract field '{fname}' leaked placeholder descriptor: {val!r}")
+            leaks.append(f"Contract field '{fname}' is unanswered")
+        elif _is_payload_placeholder(val):
+            leaks.append(f"Contract field '{fname}' is blank or contains a placeholder sentinel")
+        elif _matches_contract_template(val, spec["raw_spec"], fname):
+            leaks.append(f"Contract field '{fname}' still contains an input template")
     return leaks
+
+
+def synchronize_audit_aliases(case_data: dict[str, Any], result: dict[str, Any]) -> None:
+    """Keep requested audit aliases consistent with the final verification result."""
+    specs = _extract_contract_field_specs(case_data.get("output_contract"))
+    values = {
+        "audit_passed": result["audit_summary"]["passed"],
+        "audit_summary": result["audit_summary"],
+        "verification": result["verification"],
+        "output_contract_integrity": result["verification"]["output_contract_integrity"],
+        "verification_status": result["verification"]["status"],
+    }
+    for field in result:
+        norm = _normalize_contract_key(field)
+        canon = _SEMANTIC_ALIAS_TO_CANON.get(norm, norm)
+        spec = specs.get(field, {})
+        if norm in AUDIT_BOOL_ALIASES:
+            result[field] = values["audit_passed"]
+        elif field not in _RESULT_STATE_KEYS and canon in values:
+            result[field] = _coerce_to_contract_type(values[canon], spec.get("expected_type", "any"))
+        elif canon == "verdict" and not values["audit_passed"]:
+            result[field] = _align_verdict_to_pipe_enum("fail", spec.get("raw_spec"))
 
 
 _OUTPUT_FILE_EXTS = (".md", ".tex", ".docx", ".csv", ".json")
@@ -1813,14 +1962,31 @@ _IGNORED_FILENAMES = frozenset({
     "methods_experiments_draft.json", "contract_values.json",
 })
 _TASK_FILENAME_RE = re.compile(
-    r"(?:/app/output/|output/)([A-Za-z0-9_\-\u4e00-\u9fff\.]+(?:\.md|\.tex|\.docx|\.csv|\.json))"
-    r"|[`\"'「《]([A-Za-z0-9_\-\u4e00-\u9fff\.]+(?:\.md|\.tex|\.docx|\.csv|\.json))[`\"'」》]",
+    r"(?<![A-Za-z0-9_./-])(?:/app/output/|output/)([A-Za-z0-9_\-\u4e00-\u9fff./\\]+?\.(?:md|tex|docx|csv|json))(?![A-Za-z0-9_./\\-])"
+    r"|[`\"'「《]([^`\"'「《」》\r\n]+?\.(?:md|tex|docx|csv|json))[`\"'」》]",
     re.IGNORECASE,
 )
 _TASK_OUTPUT_INTENT_RE = re.compile(
     r"(output|save|write|export|deliver|generate|create|produce|target|file|输出|保存|写入|生成|交付|产出|导出|文件)",
     re.IGNORECASE,
 )
+
+
+def normalize_output_path(candidate: str) -> str | None:
+    """Return a portable, relative deliverable path rooted under the output directory."""
+    raw = candidate.strip().strip("`\"'()[]").replace("\\", "/").removeprefix("/app/output/")
+    if not raw or len(raw) > 120 or re.search(r'[\x00-\x1f:<>|*?"]', raw):
+        return None
+    parts = raw.removeprefix("./").split("/")
+    if any(
+        not part or part.startswith(".") or part.endswith((" ", ".")) or PureWindowsPath(part).is_reserved()
+        for part in parts
+    ):
+        return None
+    normalized = "/".join(parts)
+    if Path(normalized).suffix.lower() not in _OUTPUT_FILE_EXTS:
+        return None
+    return normalized
 
 
 def extract_explicit_output_filenames(
@@ -1831,23 +1997,13 @@ def extract_explicit_output_filenames(
     """Discover explicit deliverable filenames declared in case.json or task.md."""
     excluded = {n.lower() for n in _IGNORED_FILENAMES}
     if excluded_names:
-        excluded.update(Path(n).name.lower() for n in excluded_names)
+        excluded.update(n.lower() for n in excluded_names)
 
     found: list[str] = []
 
     def _register(candidate: str) -> None:
-        raw = candidate.strip().strip("`\"'()[]")
-        if not raw or len(raw) > 120 or "\n" in raw or "://" in raw:
-            return
-        if " " in raw and not re.search(r"[\u4e00-\u9fff]", raw):
-            return
-        name = Path(raw).name
-        low = name.lower()
-        if not any(low.endswith(ext) for ext in _OUTPUT_FILE_EXTS):
-            return
-        if low in excluded or name.startswith("."):
-            return
-        if name not in found:
+        name = normalize_output_path(candidate)
+        if name and name.lower() not in excluded and name not in found:
             found.append(name)
 
     def _walk_case(obj: Any, key_hint: str = "") -> None:
@@ -1866,11 +2022,9 @@ def extract_explicit_output_filenames(
                     _register(obj)
 
     contract = case_data.get("output_contract")
-    if isinstance(contract, dict):
-        for ckey in ("primary_output", "manuscript_path", "target_file", "filename", "output_file", "output_files", "deliverables", "expected_outputs"):
-            _walk_case(contract.get(ckey), ckey)
-        _walk_case(contract, "output")
-    for top_k in ("primary_output", "manuscript_path", "target_file", "filename", "output_file", "output_files", "expected_outputs"):
+    _walk_case(contract, "output")
+    for top_k in ("primary_output", "manuscript_path", "target_file", "filename", "output_file", "output_files",
+                  "deliverable_files", "expected_outputs"):
         _walk_case(case_data.get(top_k), top_k)
 
     # Scan task.md lines with explicit /app/output/ path or output-intent cues

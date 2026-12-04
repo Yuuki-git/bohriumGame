@@ -13,8 +13,13 @@ import re
 from typing import Any
 
 from common import (
+    BINARY_CONTAINER_SUFFIXES,
+    INLINE_BODY_KEYS,
     atomic_write_json,
+    build_document_structure,
+    build_verification,
     extract_explicit_output_filenames,
+    input_parse_status,
     load_json,
     preserve_output_contract,
     probe_runtime_environment,
@@ -153,23 +158,24 @@ def _detect_formats(case_data: dict[str, Any], task_text: str, explicit_files: l
     return formats
 
 
-def _collect_inline_case_text(case_data: dict[str, Any]) -> str:
+def _collect_inline_case_text(case_data: dict[str, Any], has_source_files: bool) -> str:
     """Gather inline text passages/protocols/materials embedded directly inside case.json."""
     chunks: list[str] = []
-    skip_keys = {"case_id", "output_contract", "language", "lang", "domain", "domain_profile", "format", "formats"}
+    skip_keys = {"case_id", "output_contract", "language", "lang", "domain", "domain_profile",
+                 "format", "formats", "title", "description"}
 
     def _walk(obj: Any, depth: int = 0) -> None:
         if depth > 6 or len(chunks) > 80:
             return
         if isinstance(obj, str):
-            if len(obj.strip()) >= 12:
+            if obj.strip():
                 chunks.append(obj.strip()[:2000])
         elif isinstance(obj, list):
             for item in obj[:40]:
                 _walk(item, depth + 1)
         elif isinstance(obj, dict):
             for k, v in obj.items():
-                if depth == 0 and str(k) in skip_keys:
+                if depth == 0 and (k in skip_keys or (has_source_files and k not in INLINE_BODY_KEYS)):
                     continue
                 _walk(v, depth + 1)
 
@@ -214,7 +220,8 @@ def run_bootstrap(input_dir: Path, work_dir: Path, output_dir: Path) -> dict[str
         try:
             case_data = load_json(case_path)
             if not isinstance(case_data, dict):
-                case_data = {"raw_case": case_data}
+                case_data = {}
+                bootstrap_warnings.append({"file": "case.json", "reason": "Expected a JSON object."})
         except Exception as exc:
             bootstrap_warnings.append({
                 "file": "case.json",
@@ -255,7 +262,7 @@ def run_bootstrap(input_dir: Path, work_dir: Path, output_dir: Path) -> dict[str
         note = None
         line_count: int | None = None
 
-        if file_path.suffix.lower() not in (".pdf", ".docx", ".png", ".jpg", ".jpeg"):
+        if file_path.suffix.lower() not in BINARY_CONTAINER_SUFFIXES:
             decoded, encoding_used, warn = read_text_resilient(file_path, max_bytes=512 * 1024)
             if decoded is None:
                 readable = False
@@ -281,23 +288,37 @@ def run_bootstrap(input_dir: Path, work_dir: Path, output_dir: Path) -> dict[str
             "note": note,
         })
 
-    inline_case_txt = _collect_inline_case_text(case_data)
+    has_source_files = any(item["category"] != "meta_contract" for item in inventory)
+    inline_case_txt = _collect_inline_case_text(case_data, has_source_files)
     if inline_case_txt:
         corpus_chunks.append(inline_case_txt)
 
     combined_corpus = "\n".join(corpus_chunks)
     case_id = str(case_data.get("case_id") or input_dir.name or "case_001")
-    input_names = {Path(f["relative_path"]).name for f in inventory}
+    input_names = {f["relative_path"] for f in inventory}
     explicit_output_files = extract_explicit_output_filenames(case_data, task_text, excluded_names=input_names)
     language = _detect_language(case_data, task_text, combined_corpus)
     formats = _detect_formats(case_data, task_text, explicit_output_files)
     domain_profile = _detect_domain_profile(case_data, inventory, combined_corpus)
     runtime_env = probe_runtime_environment()
+    indexed_sources = [
+        f["relative_path"] for f in inventory if f["readable"] and f["category"] != "meta_contract"
+    ]
+    if inline_case_txt:
+        indexed_sources.append("case.json")
+    if not has_source_files and task_text.strip():
+        indexed_sources.append("task.md")
+    parse_status = input_parse_status(bool(indexed_sources), bootstrap_warnings)
+    case_status = "partial" if parse_status != "failed" else "blocked"
+    missing_information = [f"{item['file']}: {item['reason']}" for item in bootstrap_warnings]
+    if not indexed_sources:
+        missing_information.append("No readable source materials or inline material were available.")
 
     manifest = {
         "schema_version": "1.0.0",
         "generated_at": utc_now_iso(),
         "case_id": case_id,
+        "parse_status": parse_status,
         "input_dir": str(input_dir),
         "domain_profile": domain_profile,
         "language": language,
@@ -315,16 +336,20 @@ def run_bootstrap(input_dir: Path, work_dir: Path, output_dir: Path) -> dict[str
     partial_result = preserve_output_contract(
         case_data,
         {
-            "status": "partial",
+            "case_id": case_id,
+            "status": case_status,
+            "case_status": case_status,
+            "parse_status": parse_status,
+            "missing_information": missing_information,
+            "document_structure": build_document_structure(indexed_sources),
+            "verification": build_verification(),
             "summary": (
                 "Stage 1 bootstrap completed: inventoried input files and initialized workspace. "
                 "Fact extraction, 6-pillar authoring, and verification pending."
             ),
             "deliverables": [],
             "sources_and_provenance": {
-                "input_files_read": [
-                    f["relative_path"] for f in inventory if f["readable"] and f["category"] != "meta_contract"
-                ],
+                "input_files_read": indexed_sources,
                 "total_extracted_facts": 0,
                 "ledger_path": "",
             },
@@ -340,6 +365,7 @@ def run_bootstrap(input_dir: Path, work_dir: Path, output_dir: Path) -> dict[str
                 }
             ],
             "audit_summary": {"passed": False, "stage": "bootstrap_partial_checkpoint"},
+            "audit_passed": False,
         },
     )
     atomic_write_json(output_dir / "result.json", partial_result)

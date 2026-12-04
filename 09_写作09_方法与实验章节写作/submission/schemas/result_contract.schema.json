@@ -7,6 +7,11 @@
   "required": [
     "case_id",
     "status",
+    "parse_status",
+    "case_status",
+    "missing_information",
+    "verification",
+    "document_structure",
     "output_contract",
     "summary",
     "deliverables",
@@ -20,7 +25,83 @@
     "case_id": { "type": "string" },
     "status": {
       "type": "string",
-      "enum": ["completed", "completed_with_author_confirmations", "partial", "failed"]
+      "enum": ["completed", "completed_with_author_confirmations", "partial", "blocked", "failed"]
+    },
+    "case_status": { "$ref": "#/properties/status" },
+    "parse_status": { "enum": ["ok", "partial", "failed"] },
+    "missing_information": { "type": "array", "items": { "type": "string" } },
+    "verification": {
+      "type": "object",
+      "required": [
+        "status",
+        "six_pillar_completeness",
+        "zero_fabricated_parameters_and_provenance",
+        "prose_to_table_numeric_alignment",
+        "method_step_executability",
+        "regime_isolation_train_val_test",
+        "cross_artifact_conflict_disclosure",
+        "baseline_parity_and_statistical_rigor",
+        "concrete_failure_limitations",
+        "output_contract_integrity"
+      ],
+      "properties": {
+        "status": { "$ref": "#/$defs/verification_status" },
+        "six_pillar_completeness": { "$ref": "#/$defs/audit_axis" },
+        "zero_fabricated_parameters_and_provenance": { "$ref": "#/$defs/audit_axis" },
+        "prose_to_table_numeric_alignment": { "$ref": "#/$defs/audit_axis" },
+        "method_step_executability": { "$ref": "#/$defs/audit_axis" },
+        "regime_isolation_train_val_test": { "$ref": "#/$defs/audit_axis" },
+        "cross_artifact_conflict_disclosure": { "$ref": "#/$defs/audit_axis" },
+        "baseline_parity_and_statistical_rigor": { "$ref": "#/$defs/audit_axis" },
+        "concrete_failure_limitations": { "$ref": "#/$defs/audit_axis" },
+        "output_contract_integrity": {
+          "type": "object",
+          "required": ["status", "leak_count", "unresolved_placeholders", "hard_audit_error_count"],
+          "properties": {
+            "status": { "$ref": "#/$defs/verification_status" },
+            "leak_count": { "$ref": "#/$defs/count" },
+            "unresolved_placeholders": { "type": "array", "items": { "type": "string" } },
+            "hard_audit_error_count": { "$ref": "#/$defs/count" }
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "document_structure": {
+      "type": "object",
+      "required": [
+        "sections",
+        "parameter_table_rows",
+        "dataset_table_rows",
+        "baseline_table_rows",
+        "aligned_hyperparameter_count",
+        "conflict_count",
+        "gap_count",
+        "indexed_source_artifacts"
+      ],
+      "properties": {
+        "sections": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["section_id", "title", "item_count", "word_count", "char_count"],
+            "properties": {
+              "section_id": { "type": "string" },
+              "title": { "type": "string" },
+              "item_count": { "$ref": "#/$defs/count" },
+              "word_count": { "$ref": "#/$defs/count" },
+              "char_count": { "$ref": "#/$defs/count" }
+            }
+          }
+        },
+        "parameter_table_rows": { "$ref": "#/$defs/count" },
+        "dataset_table_rows": { "$ref": "#/$defs/count" },
+        "baseline_table_rows": { "$ref": "#/$defs/count" },
+        "aligned_hyperparameter_count": { "$ref": "#/$defs/count" },
+        "conflict_count": { "$ref": "#/$defs/count" },
+        "gap_count": { "$ref": "#/$defs/count" },
+        "indexed_source_artifacts": { "type": "array", "items": { "type": "string" } }
+      }
     },
     "output_contract": { "type": ["object", "array"] },
     "summary": { "type": "string" },
@@ -64,7 +145,21 @@
       "type": "array",
       "items": { "type": "object" }
     },
-    "audit_summary": { "type": "object" }
+    "audit_summary": { "type": "object" },
+    "audit_passed": { "type": "boolean" }
+  },
+  "$defs": {
+    "count": { "type": "integer", "minimum": 0 },
+    "verification_status": { "enum": ["pending", "pass", "fail"] },
+    "audit_axis": {
+      "type": "object",
+      "required": ["status"],
+      "properties": {
+        "status": { "$ref": "#/$defs/verification_status" },
+        "error_count": { "$ref": "#/$defs/count" },
+        "warning_count": { "$ref": "#/$defs/count" }
+      }
+    }
   },
   "additionalProperties": true
 }

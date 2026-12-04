@@ -1,86 +1,115 @@
 ---
 name: methods-experiments-writer
 description: >
-  Source-grounded authoring, incremental section patching, 8-axis deterministic auditing, and
-  contract-preserving export for scientific Methods and Experiments sections (方法与实验章节写作).
-  Ingests code (.py/.sh/.R), configs (.yaml/.json/.toml/.ini/.env), logs/tables (.log/.csv/.tsv/.jsonl),
-  PDFs, JATS XML (.xml/.nxml), material.json, corpus-manifest.json, HTML/DOCX/LaTeX/Markdown protocols,
-  and inline case.json payloads without fabricating parameters or fake page numbers; reconciles
-  cross-artifact conflicts; verifies 4 core pillars (写得全/写得准/做得着/说得住); and exports
-  editable .md/.tex/.docx manuscripts with PDF/PNG previews, parameter provenance tables,
-  reproducibility checklists, audit_report.md, and compact contract-valid result.json.
+  Write, revise, or audit source-grounded Methods and Experiments sections
+  (方法与实验章节写作) from research code, configs, logs, tables, PDFs, or
+  experimental protocols. Use for executable steps, parameter reconciliation,
+  separated evaluation regimes, baseline parity, reproducibility, and concrete
+  limitations, with editable manuscripts and a verified result contract.
+  Do NOT trigger for standalone literature search, citation formatting, generic
+  language polishing, LaTeX build troubleshooting, or statistical analysis
+  without a Methods or Experiments writing deliverable.
 ---
 
-# Methods & Experiments Section Writer (`methods-experiments-writer`)
+# Methods & Experiments Section Writer
 
-## Core Non-Negotiable Rules
-1. **Task-First Priority (Turn 1)**: Read `/input/task.md` and `/input/case.json` FIRST. Record every explicit question, requested deliverable filename/format (`.md`/`.tex`/`.docx`), target language (`en`/`zh`/`bilingual`), and every key in `output_contract`.
-2. **Zero Fabrication (`绝不编造`)**: NEVER invent unprovided defaults (`seed=42`, `lr=1e-4`, `80/10/10`, GPU model, reagent purity/lot, `n=3`) or fake `p.1` page citations on non-PDF sources (`page: null` + real `location_type`). Mark missing facts `[AUTHOR_CONFIRM: <specific question>]`.
-3. **Conflict Transparency (`冲突披露`)**: When files disagree (e.g., `config.yaml` vs `run.log`), apply runtime precedence (`execution_log > cli_script > config_file > code_default > prose_note`) AND keep every unresolved conflict in `author_inquiry_items` + `parameter_table`.
-4. **Prose-to-Table Sync & Concrete Boundaries**: Match all numbers in prose and tables (scientific equivalence `1e-4 == 0.0001 == 10^{-4}` supported). Reject generic "future work on more datasets" limitations; state concrete failure scenarios, thresholds/assumptions, and mitigations.
-5. **Anti-Truncation Discipline (64 Reqs / 900s / 16,384 Tok)**: NEVER rewrite the full `methods_experiments_draft.json` in one turn. Use bounded `patch` calls per section/subsection; target **6–10 turns total**.
+## Workflow
 
----
+### Step 1 — Read the task and prepare the workspace
 
-## Lean V3 Workflow (`prepare` -> `patch` -> `audit` -> `export`)
+Read `/input/task.md` and the `output_contract` in `/input/case.json` line by line. Record the case ID, language, source materials, requested paths and formats, contract fields and types, and literal tags. Identify the evidence needed for each custom answer.
 
-Set `CLI=/skills/weekly-skill/scripts/methods_workflow.py` (or local path relative to this `SKILL.md`).
-
-### Step 1: Turn-1 Read Task & Run `prepare`
-After reading `/input/task.md` and `/input/case.json`, run:
 ```bash
-python3 -B $CLI prepare --input-dir /input --work-dir /app/work --output-dir /app/output
-```
-This inventories all inputs (PDFs, JATS `.xml`/`.nxml`, `material.json`, `corpus-manifest.json`, code AST, configs, logs, CSV/TSV, DOCX/HTML/TeX/MD, inline `case.json`), writes `/app/work/{manifest,extracted_facts,conflicts_and_gaps,methods_experiments_draft}.json`, and saves an immediate honest `partial` `/app/output/result.json`.
-
-Inspect `/app/work/conflicts_and_gaps.json` and `/app/work/extracted_facts.json` (plus targeted raw code/protocol slices via `file:line` or `#id` locators — do not dump huge raw logs).
-
-### Step 2: Author Incrementally via `patch` (Avoid Monolithic Rewrites)
-Update `/app/work/methods_experiments_draft.json` in small, bounded chunks (1–2 subsections per call) covering all **6 canonical pillars** (`schemas/methods_experiments_draft.schema.json`):
-- **`method_steps`**: Ordered executable steps (`S1..Sn`) with `inputs`, `operation` (include grounded equations), `outputs`, `criterion_or_check`, `source_refs`.
-- **`experimental_setup`**: Strictly isolated `training_or_preparation_regime`, `validation_or_calibration_regime`, `testing_or_evaluation_regime` (each with `isolation_guarantee`), plus grounded compute/instruments, software/reagents, and `random_seeds_and_repeats`.
-- **`parameter_table`**: Every active parameter with `value`, `unit`, `target_scope`, `source_locator`, `conflict_id`, `status`.
-- **`datasets_or_materials`**: Name, version/lot, scale, preprocessing/prep, splits/groups, split method/seed, subset roles.
-- **`baselines_and_controls`**: Version/source, `budget_parity_status` (`matched_budget` | `cited_reported` | `control_condition` | `unverified_requires_confirm`), comparison protocol, metrics, statistical aggregation.
-- **`reproducibility_and_limitations`**: Actionable `reproducibility_checklist` + concrete failure-scenario `concrete_limitations`.
-- **`prose_sections`**: Cohesive academic prose for all 5 subsections (`methods_overview_and_steps`, `experimental_setup_and_regimes`, `datasets_or_materials_description`, `baselines_metrics_and_protocol`, `reproducibility_and_limitations_prose`) with inline `[AUTHOR_CONFIRM: ...]` tags where needed.
-- **`author_inquiry_items`**: Retain 100% of unresolved high/critical `conflict_id` and `gap_id` entries.
-
-Use `patch` (aliases: `patch-section`, `patch-draft`) with `--patch-file`, `--text-file`, `--json`, or `--upsert-id`:
-```bash
-# Patch a structured pillar from a small JSON file
-python3 -B $CLI patch --work-dir /app/work --section method_steps --patch-file /app/work/steps.json
-# Patch one prose subsection directly from Markdown (no JSON escaping)
-python3 -B $CLI patch --work-dir /app/work --section prose_sections.methods_overview_and_steps --text-file /app/work/sec1.md
-# Upsert a single parameter or baseline row by ID
-python3 -B $CLI patch --work-dir /app/work --section parameter_table --upsert-id P01 --json '{"notes":"Confirmed vs CONF_001 [AUTHOR_CONFIRM: CONF_001]"}'
+CLI=/skills/weekly-skill/scripts/methods_workflow.py
+PYTHONDONTWRITEBYTECODE=1 python3 -B "$CLI" prepare \
+  --input-dir /input --work-dir /app/work --output-dir /app/output
 ```
 
-### Step 3: Run Prioritized `audit` & Non-Blocking `export`
-Run the 8-axis deterministic auditor (`写得全 / 写得准 / 做得着 / 说得住`):
+`prepare` writes `manifest.json`, `extracted_facts.json`, `conflicts_and_gaps.json`, and `methods_experiments_draft.json` to `/app/work`. The early `/app/output/result.json` records `case_status` as `partial` or `blocked`. Inspect the inventory and gaps, then read the cited source lines or blocks. Sample long logs around startup configuration and evaluation.
+
+### Step 2 — Reconcile source evidence
+
+Follow the active run from command line to config and code. The default precedence is execution log > CLI override > config > code default > prose note. Apply it within the same run and parameter scope. Keep baseline, scheduler, main training, and separate wet-lab stages distinct. Use the runtime winner provisionally when material disagrees and retain the alternative values, locators and conflict IDs for author confirmation. Compare values in context, including dimension, unit, and ranges. `10^{−4}` equals `0.0001`. Keep dimensions and case-sensitive symbols intact.
+
+Use real PDF pages, file lines or structured keys for configs and code, JATS paragraph IDs, and HTML/DOCX block IDs. Use `case.json#<key>` for explicit inline body containers. Keep `page: null` for non-PDF evidence. Report unreadable inputs and preserve the verified material.
+
+Use `[AUTHOR_CONFIRM: GAP_ID - targeted question]` or `[AUTHOR_CONFIRM: CONF_ID - targeted question]` where evidence is missing or disagrees. Ask for a specific release, condition or record. Keep corresponding `author_inquiry_items` and cite their IDs from affected prose and rows.
+
+### Step 3 — Draft and patch by section
+
+Complete the six pillars in `schemas/methods_experiments_draft.schema.json` and author the five `prose_sections`. Draft in the requested language. Ground equations and quantities in the sources and assign each table row a scope and locator.
+
+| Draft field | Evidence and content |
+| --- | --- |
+| `method_steps` | Order steps as S1 through Sn. Include inputs, operation, outputs, a quality or termination check, and source refs. |
+| `experimental_setup` | Separate training or preparation, validation or calibration, and testing or evaluation. Give data or sample scopes, procedures, and isolation guarantees. Record grounded hardware, software or reagent versions, random seeds and repeat counts. |
+| `parameter_table` | Include value, unit, symbol when given, target scope, source locator, status, and conflict ID when applicable. Keep warmup steps, epochs and ratios in distinct rows. |
+| `datasets_or_materials` | Include identity, exact version or lot, source, scale, preprocessing or prep, split or control groups, split method and seed, and the role of each subset. |
+| `baselines_and_controls` | Identify baseline versions, cited results and controls. Give split and tuning budget evidence, metric direction, and aggregation across independent runs or samples. |
+| `reproducibility_and_limitations` | Record acquisition, versions, execution order, exact supported commands, and expected outputs. Give a failure scenario, the boundary or assumption that causes it, its impact, and a mitigation or practical check. |
+
+Write `methods_overview_and_steps`, `experimental_setup_and_regimes`, `datasets_or_materials_description`, `baselines_metrics_and_protocol`, and `reproducibility_and_limitations_prose`. For an absent regime, explain the evidence or add an author confirmation. Set `budget_parity_status` to `matched_budget`, `cited_reported`, `control_condition`, or `unverified_requires_confirm` from the evidence.
+
+Patch one or two sections per call. Use Markdown for prose and JSON for structured fields. Upsert by row ID and check the remaining scaffold count.
+
 ```bash
-python3 -B $CLI audit --work-dir /app/work
+PYTHONDONTWRITEBYTECODE=1 python3 -B "$CLI" patch --work-dir /app/work \
+  --section method_steps --patch-file /app/work/steps.json
+PYTHONDONTWRITEBYTECODE=1 python3 -B "$CLI" patch --work-dir /app/work \
+  --section prose_sections.methods_overview_and_steps --text-file /app/work/methods.md
+PYTHONDONTWRITEBYTECODE=1 python3 -B "$CLI" patch --work-dir /app/work \
+  --section parameter_table --upsert-id P01 --patch-file /app/work/P01.json
 ```
-- **HARD findings (`CRITICAL` / `ERROR`)**: Fabricated values/seeds, invalid locators, prose-table numeric mismatch, train/test conflation, undisclosed conflicts/critical gaps, boilerplate limitations, or leftover placeholders -> fix in **1 targeted `patch` turn** and re-run `audit`.
-- **SOFT findings (`WARNING`)**: Optional advisories — do NOT waste turns chasing zero warnings.
 
-If `/input/case.json` defines bespoke `output_contract` questions/keys not auto-mapped from the 6 pillars, save them to `/app/work/contract_values.json` and pass `--contract-values`:
+## Validation
+
+Run `audit`, reopen cited sources for CRITICAL or ERROR findings, and patch the affected rows or sections. Check each remaining author confirmation against its ID. Review advisory warnings in context.
+
 ```bash
-python3 -B $CLI export \
-  --input-dir /input --work-dir /app/work --output-dir /app/output \
-  --contract-values /app/work/contract_values.json
+PYTHONDONTWRITEBYTECODE=1 python3 -B "$CLI" audit --work-dir /app/work
 ```
-*(Omit `--contract-values` if not needed; `--formats md,tex,docx` overrides auto-detected formats.)*
 
-`export` is **always non-blocking** and guarantees `/app/output/` contains:
-- Primary editable manuscript (`methods_and_experiments.{md,tex,docx}` + automatic mirrors of any filenames requested in `case.json`/`task.md`);
-- Real rendered `.pdf` & `.png` visual previews (`*_preview.pdf`, `*_preview_page1.png`) whenever `.docx` or `.tex` is generated (inspect previews for layout defects);
-- `parameter_provenance_table.{md,csv}`, `reproducibility_checklist.md`, `gap_inquiry_checklist.md`, `audit_report.md`, `fact_traceability_ledger.json`;
-- Compact (`< 60 KB`) `result.json` preserving `case_id`, 100% of `output_contract` keys (zero `null`, zero leaked placeholder descriptors), honest `status`, `uncertainty`, and `manual_review_items`.
+| Audit axis | Evidence to check |
+| --- | --- |
+| Six-pillar completeness | Required sections, rows and assigned reproducibility slots are filled or have author confirmations. |
+| Zero fabricated parameters and provenance | Parameter values, units, and seeds ground to the exact named source and location. |
+| Prose-to-table numeric alignment | Main numeric claims agree with authoritative table rows. Attribute baseline, warmup and overridden values to their contexts. |
+| Method step executability | Steps provide ordered inputs, operations, outputs, checks and evidence. |
+| Regime isolation | Tuning and calibration use their assigned data only. Held-out data support evaluation and explanatory negations are read in context. |
+| Conflict disclosure | Alternative values and unresolved high-priority gaps remain traceable and are disclosed. |
+| Baseline parity and statistical rigor | Comparable budgets and settings are supported. The unit of replication and aggregation method are documented. |
+| Concrete failure limitations | Discuss specific failure regimes and actionable boundaries and mitigations. |
 
----
+Write bespoke answers under exact keys in `/app/work/contract_values.json`, using the required types and evidence. Resolve template text and sentinels in prose, arrays and objects. Unanswered fields are reported during validation.
 
-## Reference Guides (Read Only When Needed)
-- `references/edge_cases.md`: Wet-lab protocols, corrupted files, non-PDF locators, CJK formatting.
-- `references/parameter_reconciliation_rules.md`: Runtime authority hierarchy & scientific equivalence.
-- `references/reproducibility_standards.md` & `references/limitation_antipatterns.json`: Mandatory slots & boilerplate filter.
+```bash
+PYTHONDONTWRITEBYTECODE=1 python3 -B "$CLI" export --strict \
+  --input-dir /input --work-dir /app/work --output-dir /app/output
+```
+
+Export reads `/app/work/contract_values.json` when present. Use `--contract-values` for a different file. Confirm `result.json` retains `case_id`, the original `output_contract`, and requested top-level answers. The `verification` ledger has the eight audit axes above plus `output_contract_integrity`. A contract leak or hard audit finding sets the ledger to `fail` and records `status` and `case_status` as `partial`. Strict export writes recoverable artifacts and then exits 1.
+
+Read `parse_status` as input processing coverage (`ok`, `partial`, or `failed`) and `case_status` as completion. Check `missing_information`, `manual_review_items`, and the fact traceability ledger. The `document_structure` records per-section words and characters, table row counts, aligned hyperparameters, conflicts, gaps, and indexed source paths. The size target for optional result data is under 60 KB. Preserve the full contract answers and state even when they require more space.
+
+Confirm the requested manuscript paths, parameter provenance tables, checklists, and audit report. Inspect the PDF/PNG previews for Office and LaTeX output, including equations, table boundaries and CJK glyphs.
+
+## Failure Modes & 900s Degradation Order
+
+| Symptom | Action |
+| --- | --- |
+| An artifact cannot be parsed or a source locator is ambiguous | Check the actual file or binding. Use an available reader and record any remaining gap with its path in `missing_information`. Keep the verified evidence and draft editable. |
+| Two active artifacts disagree | Keep both locators. Apply run precedence within scope, tag the provisional choice with its conflict ID, and ask which setting governed the reported results. |
+| `export --strict` reports contract leaks | Read `verification.output_contract_integrity.unresolved_placeholders`. Fill the exact keys from evidence, remove nested template values, and repeat strict export. |
+| Audit reports a hard source, isolation, or alignment defect | Patch the smallest affected passage or row and rerun audit. Keep unresolved facts flagged and export with the actual verification status. |
+| Requested preview or format is unavailable | Check the rendering tools listed in the manifest. Preserve editable text, disclose the affected format or preview, and deliver the partial result. |
+
+1. **Under 180 seconds or 8 requests left.** Freeze stylistic edits. Finish the requested content from indexed material, preserve source locators, and record missing values.
+2. **Before reaching 60 seconds.** Fill custom contract answers, run strict export once, and patch the highest-impact hard finding while time permits.
+3. **Under 60 seconds or 3 requests left.** Save the editable draft and inventories with an honest result. When issues remain, export and verify the files in `/app/output`.
+
+```bash
+PYTHONDONTWRITEBYTECODE=1 python3 -B "$CLI" export --strict --allow-partial \
+  --input-dir /input --work-dir /app/work --output-dir /app/output
+```
+
+Read [parameter reconciliation](references/parameter_reconciliation_rules.md) for difficult conflicts and [edge cases](references/edge_cases.md) for format-specific ingestion. Use the [reproducibility rules](references/reproducibility_standards.md) for procedures and [limitation patterns](references/limitation_antipatterns.json) to diagnose boilerplate.

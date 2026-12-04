@@ -12,7 +12,7 @@ from pathlib import Path
 
 from audit_methods_experiments import run_audit
 from case_bootstrap import run_bootstrap
-from export_sections import run_export
+from export_sections import add_export_validation_args, export_exit_code, run_export
 from extract_artifacts import run_extraction
 from init_section_scaffold import build_scaffold
 from patch_draft import apply_draft_patch, load_patch_payload
@@ -102,7 +102,7 @@ def cmd_export(args: argparse.Namespace) -> int:
         f"[export] status={result['status']} | deliverables={len(result['deliverables'])} | "
         f"audit_passed={result['audit_summary']['passed']} | case_id={result['case_id']}"
     )
-    return 0
+    return export_exit_code(result, args)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -165,6 +165,7 @@ def build_parser() -> argparse.ArgumentParser:
         type=Path,
         help="Optional JSON file overriding bespoke output_contract top-level fields",
     )
+    add_export_validation_args(p_exp)
     p_exp.set_defaults(func=cmd_export)
 
     return parser

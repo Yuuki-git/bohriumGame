@@ -20,13 +20,20 @@ from typing import Any
 
 from audit_methods_experiments import render_audit_report_markdown, run_audit
 from common import (
+    _enforce_compact_result_json,
     atomic_write_json,
     atomic_write_text,
+    build_document_structure,
+    build_verification,
     extract_explicit_output_filenames,
     find_contract_placeholder_leaks,
+    import_pymupdf_safe,
+    input_parse_status,
     load_json,
+    normalize_output_path,
     preserve_output_contract,
     read_text_resilient,
+    synchronize_audit_aliases,
     utc_now_iso,
 )
 
@@ -542,7 +549,7 @@ def export_docx_manuscript(draft: dict[str, Any], docx_path: Path) -> None:
     normal_style = doc.styles["Normal"]
     normal_style.font.name = "Times New Roman"
     normal_style.font.size = Pt(10.5)
-    normal_style._element.rPr.rFonts.set(qn("w:eastAsia"), "SimSun")
+    normal_style._element.get_or_add_rPr().get_or_add_rFonts().set(qn("w:eastAsia"), "SimSun")
 
     doc.add_heading(str(draft.get("title", "Methods and Experimental Setup")), level=0)
 
@@ -736,15 +743,12 @@ def _build_academic_html_for_preview(draft: dict[str, Any]) -> str:
 
 def _rasterize_pdf_first_page(pdf_path: Path, png_path: Path) -> bool:
     try:
-        import pymupdf  # type: ignore
-
-        doc = pymupdf.open(str(pdf_path))
-        if len(doc) == 0:
-            doc.close()
-            return False
-        pix = doc[0].get_pixmap(dpi=150)
-        pix.save(str(png_path))
-        doc.close()
+        pymupdf = import_pymupdf_safe()
+        with pymupdf.open(str(pdf_path)) as doc:
+            if not doc:
+                return False
+            pix = doc[0].get_pixmap(dpi=150)
+            pix.save(str(png_path))
         return png_path.exists() and png_path.stat().st_size > 0
     except Exception:
         return False
@@ -752,7 +756,7 @@ def _rasterize_pdf_first_page(pdf_path: Path, png_path: Path) -> bool:
 
 def _render_pdf_via_pymupdf_story(draft: dict[str, Any], pdf_path: Path) -> bool:
     try:
-        import pymupdf  # type: ignore
+        pymupdf = import_pymupdf_safe()
 
         html_doc = _build_academic_html_for_preview(draft)
         bio = io.BytesIO()
@@ -770,11 +774,10 @@ def _render_pdf_via_pymupdf_story(draft: dict[str, Any], pdf_path: Path) -> bool
             writer.end_page()
         writer.close()
 
-        doc = pymupdf.open("pdf", bio.getvalue())
-        if hasattr(doc, "subset_fonts"):
-            doc.subset_fonts()
-        doc.save(str(pdf_path), deflate=True)
-        doc.close()
+        with pymupdf.open("pdf", bio.getvalue()) as doc:
+            if hasattr(doc, "subset_fonts"):
+                doc.subset_fonts()
+            doc.save(str(pdf_path), deflate=True)
         return pdf_path.exists() and pdf_path.stat().st_size > 0
     except Exception:
         return False
@@ -928,50 +931,33 @@ def _build_methods_and_experiments_slices(draft: dict[str, Any], full_md: str) -
     ]
     experiments_draft = "\n\n".join(p for p in e_parts if p).strip()
 
-    sections = [
-        {
-            "section_id": "sec1",
-            "title": L["sec1"],
-            "prose_key": "methods_overview_and_steps",
-            "item_count": len(draft.get("method_steps", [])),
-            "char_count": len(str(prose.get("methods_overview_and_steps") or "")),
-        },
-        {
-            "section_id": "sec2",
-            "title": L["sec2"],
-            "prose_key": "experimental_setup_and_regimes",
-            "item_count": 3,
-            "char_count": len(str(prose.get("experimental_setup_and_regimes") or "")),
-        },
-        {
-            "section_id": "sec3",
-            "title": L["sec3"],
-            "prose_key": "parameter_table",
-            "item_count": len(draft.get("parameter_table", [])),
-            "char_count": len(full_md),
-        },
-        {
-            "section_id": "sec4",
-            "title": L["sec4"],
-            "prose_key": "datasets_or_materials_description",
-            "item_count": len(draft.get("datasets_or_materials", [])),
-            "char_count": len(str(prose.get("datasets_or_materials_description") or "")),
-        },
-        {
-            "section_id": "sec5",
-            "title": L["sec5"],
-            "prose_key": "baselines_metrics_and_protocol",
-            "item_count": len(draft.get("baselines_and_controls", [])),
-            "char_count": len(str(prose.get("baselines_metrics_and_protocol") or "")),
-        },
-        {
-            "section_id": "sec6",
-            "title": L["sec6"],
-            "prose_key": "reproducibility_and_limitations_prose",
-            "item_count": len(((draft.get("reproducibility_and_limitations") or {}).get("concrete_limitations") or [])),
-            "char_count": len(str(prose.get("reproducibility_and_limitations_prose") or "")),
-        },
-    ]
+    section_inputs = (
+        ("sec1", "methods_overview_and_steps", len(draft.get("method_steps", []))),
+        ("sec2", "experimental_setup_and_regimes", 3),
+        ("sec3", "parameter_table", len(draft.get("parameter_table", []))),
+        ("sec4", "datasets_or_materials_description", len(draft.get("datasets_or_materials", []))),
+        ("sec5", "baselines_metrics_and_protocol", len(draft.get("baselines_and_controls", []))),
+        ("sec6", "reproducibility_and_limitations_prose",
+         len((draft.get("reproducibility_and_limitations") or {}).get("concrete_limitations") or [])),
+        ("sec7", "author_inquiry_items", len(draft.get("author_inquiry_items", []))),
+    )
+    headings = {L[section_id]: (section_id, key, count) for section_id, key, count in section_inputs}
+    heading_re = re.compile(r"^## (" + "|".join(map(re.escape, headings)) + r")[ \t]*$", re.MULTILINE)
+    positions = list(heading_re.finditer(full_md))
+    sections = []
+    for index, match in enumerate(positions):
+        title = match.group(1)
+        section_id, prose_key, item_count = headings[title]
+        end = positions[index + 1].start() if index + 1 < len(positions) else len(full_md)
+        body = full_md[match.end():end].strip()
+        sections.append({
+            "section_id": section_id,
+            "title": title,
+            "prose_key": prose_key,
+            "item_count": item_count,
+            "char_count": len(body),
+            "word_count": len(re.findall(r"[\u4e00-\u9fff]|[A-Za-z0-9]+(?:[-'][A-Za-z0-9]+)*", body)),
+        })
     return methods_draft, experiments_draft, sections
 
 
@@ -1001,16 +987,15 @@ def run_export(
     extracted = _load_optional_json(work_dir / "extracted_facts.json", {"total_facts": 0, "facts": []})
     cg = _load_optional_json(work_dir / "conflicts_and_gaps.json", {"conflicts": [], "missing_gaps": [], "conflict_count": 0, "gap_count": 0})
     draft = load_json(work_dir / "methods_experiments_draft.json")
-    audit_report = run_audit(work_dir, strict=False)
+    audit_report = run_audit(work_dir, strict=False, input_dir=input_dir)
 
     case_data: dict[str, Any] = manifest.get("case_metadata") or {}
     task_text: str = str(manifest.get("task_instructions") or "")
     if input_dir is not None:
         if (input_dir / "case.json").exists():
-            try:
-                case_data = load_json(input_dir / "case.json")
-            except Exception:
-                pass
+            current_case = _load_optional_json(input_dir / "case.json", None)
+            if isinstance(current_case, dict):
+                case_data = current_case
         if (input_dir / "task.md").exists():
             decoded_task, _, _ = read_text_resilient(input_dir / "task.md")
             if decoded_task:
@@ -1024,7 +1009,7 @@ def run_export(
         if isinstance(loaded_cv, dict):
             contract_values = loaded_cv
 
-    input_file_names = {Path(f["relative_path"]).name for f in manifest.get("files", [])}
+    input_file_names = {f["relative_path"] for f in manifest.get("files", [])}
     explicit_filenames = extract_explicit_output_filenames(case_data, task_text, excluded_names=input_file_names)
 
     target_formats = list(formats_override or manifest.get("requested_formats") or ["md"])
@@ -1099,10 +1084,15 @@ def run_export(
 
     # Mirror EVERY explicit deliverable filename requested in case.json or task.md
     for req_name in explicit_filenames:
-        clean_rel = Path(req_name).name
-        low = clean_rel.lower()
+        clean_rel = normalize_output_path(req_name)
+        if clean_rel is None or clean_rel in registered_paths:
+            continue
+        low = Path(clean_rel).stem.lower()
         ext = Path(clean_rel).suffix.lower().lstrip(".")
         dst = output_dir / clean_rel
+        if not dst.resolve().is_relative_to(output_dir):
+            export_warnings.append({"file": clean_rel, "reason": "Requested mirror resolves outside the output directory."})
+            continue
         src_path: Path | None = None
         previews_for_mirror: list[str] = []
 
@@ -1111,7 +1101,13 @@ def run_export(
                 src_path = repro_md
             elif any(k in low for k in ("gap", "inquir", "confirm", "缺口", "追问", "确认")):
                 src_path = gap_md
-            elif any(k in low for k in ("param", "hyperparam", "参数")):
+            elif (
+                any(k in low for k in ("param", "参数"))
+                and (
+                    any(k in low for k in ("table", "provenance", "表"))
+                    or not re.search(r"(?:^|[^a-z])(?:methods?|experiments?)(?:[^a-z]|$)|方法|实验", low)
+                )
+            ):
                 src_path = p_md
             elif any(k in low for k in ("audit", "审计", "核验")):
                 src_path = audit_md_out
@@ -1129,16 +1125,30 @@ def run_export(
                 src_path = ledger_path
 
         if src_path is not None and src_path.exists():
-            if src_path.resolve() != dst.resolve():
-                shutil.copyfile(str(src_path), str(dst))
-            _register_deliverable(f"requested_target_{ext}", dst.name, ext, previews_for_mirror)
+            try:
+                if src_path.resolve() != dst.resolve():
+                    dst.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copyfile(src_path, dst)
+            except OSError as exc:
+                export_warnings.append({"file": clean_rel, "reason": f"Requested mirror could not be written: {exc}"})
+            else:
+                _register_deliverable(f"requested_target_{ext}", clean_rel, ext, previews_for_mirror)
 
     inquiries = draft.get("author_inquiry_items") or []
     hard_findings = [f for f in audit_report.get("findings", []) if f.get("severity") in ("CRITICAL", "ERROR")]
+    input_files_read = list(dict.fromkeys([
+        f["relative_path"] for f in manifest.get("files", [])
+        if f.get("readable") and f.get("category") != "meta_contract"
+    ] + [f["source_file"] for f in extracted.get("facts", []) if f.get("source_file")]))
+    parse_status = extracted.get("parse_status") or input_parse_status(
+        bool(input_files_read), cg.get("extraction_warnings", []),
+    )
 
     if not audit_report["passed"]:
         status = "partial"
-    elif inquiries:
+    elif parse_status == "failed":
+        status = "blocked"
+    elif inquiries or cg.get("missing_gaps") or export_warnings:
         status = "completed_with_author_confirmations"
     else:
         status = "completed"
@@ -1155,17 +1165,11 @@ def run_export(
         })
     manual_review_items.extend(export_warnings)
 
-    input_files_read = [
-        f["relative_path"]
-        for f in manifest.get("files", [])
-        if f.get("readable") and f.get("category") != "meta_contract"
-    ]
-
     summary_text = (
         f"Exported 6-pillar Methods & Experiments deliverables in {target_formats} "
         f"from {len(input_files_read)} source artifacts ({extracted.get('total_facts', 0)} extracted facts, "
         f"{len(cg.get('conflicts', []))} reconciled conflicts, {len(inquiries)} author confirmation items; "
-        f"audit_passed={audit_report['passed']}, hard_errors={audit_report['error_count']}, warnings={audit_report['warning_count']})."
+        f"audit errors={audit_report['error_count']}, warnings={audit_report['warning_count']})."
     )
     audit_summary_obj = {
         "passed": audit_report["passed"],
@@ -1183,7 +1187,27 @@ def run_export(
 
     methods_draft, experiments_draft, sections_meta = _build_methods_and_experiments_slices(draft, full_md_text)
     rl_block = draft.get("reproducibility_and_limitations") or {}
-    verdict_val = "pass" if audit_report["passed"] else ("fail" if status == "failed" else "partial")
+    verdict_val = "pass" if audit_report["passed"] else "fail"
+    document_structure = build_document_structure(
+        input_files_read,
+        sections=sections_meta,
+        aligned_hyperparameter_count=audit_report["aligned_hyperparameter_count"],
+        conflict_count=len(cg.get("conflicts", [])),
+        gap_count=len(cg.get("missing_gaps", [])),
+    )
+    missing_information = [
+        f"{gap['gap_id']}: {gap['description']}" for gap in cg.get("missing_gaps", [])
+    ] + [item["description"] for item in manual_review_items if item.get("description")]
+    missing_information.extend(f"{item['file']}: {item['reason']}" for item in export_warnings)
+    if parse_status == "failed":
+        missing_information.append("No source material could be parsed.")
+
+    contract = case_data.get("output_contract")
+    primary_hint = (contract.get("primary_output") if isinstance(contract, dict) else None) or case_data.get("primary_output")
+    primary_name = normalize_output_path(primary_hint) if isinstance(primary_hint, str) else None
+    if primary_name not in registered_paths:
+        primary_name = next(d["path"] for d in deliverables if d["role"].startswith("primary_manuscript"))
+    verification = build_verification(audit_report)
 
     evidence_locations: list[dict[str, Any]] = []
     seen_ev_locs: set[str] = set()
@@ -1243,6 +1267,10 @@ def run_export(
         "verdict": verdict_val,
         "deliverables": deliverables,
         "artifacts": deliverables,
+        "output_files": [d["path"] for d in deliverables],
+        "primary_output": primary_name,
+        "output_contract_integrity": verification["output_contract_integrity"],
+        "verification_status": verification["status"],
         "evidence_locations": evidence_locations,
         "sources": sources_obj,
         "change_records": draft.get("change_log", []),
@@ -1252,7 +1280,13 @@ def run_export(
     result_payload = preserve_output_contract(
         case_data,
         {
+            "case_id": manifest["case_id"],
             "status": status,
+            "case_status": status,
+            "parse_status": parse_status,
+            "missing_information": list(dict.fromkeys(missing_information)),
+            "verification": verification,
+            "document_structure": document_structure,
             "summary": summary_text,
             "deliverables": deliverables,
             "sources_and_provenance": sources_obj,
@@ -1262,15 +1296,35 @@ def run_export(
             "conflicts": cg.get("conflicts", []),
             "change_records": draft.get("change_log", []),
             "audit_summary": audit_summary_obj,
+            "audit_passed": audit_report["passed"],
         },
         contract_values=contract_values,
         semantic_pool=semantic_pool,
     )
-    leaks = find_contract_placeholder_leaks(case_data, result_payload)
-    if isinstance(result_payload.get("audit_summary"), dict):
-        result_payload["audit_summary"]["contract_placeholder_leaks"] = leaks
+    contract_leaks = find_contract_placeholder_leaks(case_data, result_payload)
+    contract_leaks.extend(
+        f"Requested deliverable was not exported: {name}" for name in explicit_filenames if name not in registered_paths
+    )
+    verification = build_verification(audit_report, contract_leaks)
+    result_payload["verification"] = verification
+    result_payload["audit_summary"]["contract_placeholder_leaks"] = contract_leaks
+    result_payload["missing_information"].extend(contract_leaks)
+    if verification["status"] == "fail":
+        result_payload.update(status="partial", case_status="partial")
+        result_payload["audit_summary"]["passed"] = False
+    synchronize_audit_aliases(case_data, result_payload)
+    result_payload = _enforce_compact_result_json(result_payload)
     atomic_write_json(output_dir / "result.json", result_payload)
     return result_payload
+
+
+def add_export_validation_args(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--strict", action="store_true", help="Exit 1 on hard audit or output contract failure")
+    parser.add_argument("--allow-partial", action="store_true", help="Keep exit 0 for a partial export")
+
+
+def export_exit_code(result: dict[str, Any], args: argparse.Namespace) -> int:
+    return int(args.strict and not args.allow_partial and result["verification"]["status"] == "fail")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -1286,6 +1340,7 @@ def main(argv: list[str] | None = None) -> int:
         type=Path,
         help="Optional JSON file overriding bespoke output_contract top-level fields",
     )
+    add_export_validation_args(parser)
     args = parser.parse_args(argv)
 
     fmts = [t.strip().lower().lstrip(".") for t in args.formats.split(",") if t.strip()] if args.formats else None
@@ -1300,7 +1355,7 @@ def main(argv: list[str] | None = None) -> int:
         f"[export] status={result['status']} deliverables={len(result['deliverables'])} "
         f"audit_passed={result['audit_summary']['passed']}"
     )
-    return 0
+    return export_exit_code(result, args)
 
 
 if __name__ == "__main__":

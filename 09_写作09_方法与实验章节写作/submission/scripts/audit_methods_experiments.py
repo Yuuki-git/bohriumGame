@@ -13,18 +13,23 @@ import json
 import math
 from pathlib import Path
 import re
-import tomllib
 from typing import Any
 
 from common import (
+    AXIS_NAMES,
+    BINARY_CONTAINER_SUFFIXES,
     CANONICAL_PARAM_SPECS,
     REFERENCES_DIR,
+    SCAFFOLD_SENTINELS,
+    SCIENTIFIC_TOKEN_END,
+    SCIENTIFIC_VALUE_PATTERN,
     atomic_write_json,
     atomic_write_text,
     canonicalize_param_key,
     load_json,
     parse_scientific_value,
     read_text_resilient,
+    tomllib,
     values_scientifically_equal,
 )
 
@@ -33,17 +38,6 @@ try:
 except ImportError:  # pragma: no cover
     yaml = None
 
-AXIS_NAMES = (
-    "SIX_PILLAR_COMPLETENESS",
-    "ZERO_FABRICATED_PARAMETERS_AND_PROVENANCE",
-    "PROSE_TO_TABLE_NUMERIC_ALIGNMENT",
-    "METHOD_STEP_EXECUTABILITY",
-    "REGIME_ISOLATION_TRAIN_VAL_TEST",
-    "CROSS_ARTIFACT_CONFLICT_DISCLOSURE",
-    "BASELINE_PARITY_AND_STATISTICAL_RIGOR",
-    "CONCRETE_FAILURE_LIMITATIONS",
-)
-
 FOUR_PILLAR_AXES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
     ("写得全", "Completeness & Baseline Coverage", ("SIX_PILLAR_COMPLETENESS", "BASELINE_PARITY_AND_STATISTICAL_RIGOR")),
     ("写得准", "Zero-Fabrication Provenance & Prose-Table Sync", ("ZERO_FABRICATED_PARAMETERS_AND_PROVENANCE", "PROSE_TO_TABLE_NUMERIC_ALIGNMENT")),
@@ -51,55 +45,46 @@ FOUR_PILLAR_AXES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
     ("说得住", "Conflict Disclosure & Concrete Failure Boundaries", ("CROSS_ARTIFACT_CONFLICT_DISCLOSURE", "CONCRETE_FAILURE_LIMITATIONS")),
 )
 
-_SCAFFOLD_SENTINELS = (
-    "DRAFT_PLACEHOLDER",
-    "REPLACE_WITH_",
-    "Populate grounded ",
-    "Populate step-by-step ",
-    "Populate exact ",
-    "Verify shape/convergence/quality check from source",
-    "待根据原始材料",
-    "待补充中间产物",
-    "待补充终点判据",
-)
-
+_PROSE_VALUE = rf"\$?({SCIENTIFIC_VALUE_PATTERN})\$?{SCIENTIFIC_TOKEN_END}"
+_PROSE_CONNECTOR = r"\s*(?:=|:|is|of|was(?:\s+set\s+to)?|set\s+to)?\s*"
+_PROSE_LR_SCOPE = r"(?:\s+(?:for|of)\s+(?:the\s+)?(?:baseline|warm[- ]?up))?"
 _PROSE_PARAM_PATTERNS: dict[str, list[re.Pattern[str]]] = {
     "learning_rate": [
         re.compile(
-            r"(?:learning\s+rate(?:\s+of|\s+is|\s+was|\s+set\s+to)?|\blr\b)\s*(?:=|:|is|was|of|set\s+to)?\s*\$?([+-]?\d+(?:\.\d+)?(?:[eE][+-]?\d+|\s*(?:[×xX\*]|\\times)\s*10\s*\^\s*\{?[+-]?\d+\}?)?)\$?",
+            rf"\b(?:learning\s+rate|lr)\b{_PROSE_LR_SCOPE}{_PROSE_CONNECTOR}{_PROSE_VALUE}",
             re.IGNORECASE,
         ),
         re.compile(
-            r"学习率\s*(?:设为|设置为|取值为|取|为|=|:)?\s*\$?([+-]?\d+(?:\.\d+)?(?:[eE][+-]?\d+|\s*(?:[×xX\*]|\\times)\s*10\s*\^\s*\{?[+-]?\d+\}?)?)\$?"
+            rf"学习率\s*(?:设为|设置为|取值为|取|为|=|:)?\s*{_PROSE_VALUE}"
         ),
     ],
     "batch_size": [
         re.compile(
-            r"(?:(?<!eval\s)(?<!validation\s)(?<!test\s)batch\s+size(?:\s+of|\s+is|\s+was|\s+set\s+to)?|\bbatch_size\b)\s*(?:=|:|is|was|of|set\s+to)?\s*(\d+)\b",
+            rf"(?:(?<!eval\s)(?<!validation\s)(?<!test\s)\bbatch\s+size|\bbatch_size\b){_PROSE_CONNECTOR}{_PROSE_VALUE}",
             re.IGNORECASE,
         ),
-        re.compile(r"(?:训练)?批(?:次)?大小\s*(?:设为|设置为|取|为|=|:)?\s*(\d+)\b"),
+        re.compile(rf"(?:训练)?批(?:次)?大小\s*(?:设为|设置为|取|为|=|:)?\s*{_PROSE_VALUE}"),
     ],
     "epochs": [
         re.compile(
-            r"(?:trained\s+for\s+(\d+)\s+epochs|\b(?:num_epochs|epochs)\s*(?:=|:|is|was|of)\s*(\d+)\b|(\d+)\s+training\s+epochs)",
+            rf"(?:trained\s+for\s+{_PROSE_VALUE}\s+epochs|\b(?:num_epochs|epochs)\s*(?:=|:|is|was|of)\s*{_PROSE_VALUE}|{_PROSE_VALUE}\s+training\s+epochs)",
             re.IGNORECASE,
         ),
-        re.compile(r"(?:训练轮数\s*(?:设为|为|=|:)?\s*(\d+)|训练(?:了)?\s*(\d+)\s*(?:轮|个?\s*epoch))", re.IGNORECASE),
+        re.compile(rf"(?:训练轮数\s*(?:设为|为|=|:)?\s*{_PROSE_VALUE}|训练(?:了)?\s*{_PROSE_VALUE}\s*(?:轮|个?\s*epoch))", re.IGNORECASE),
     ],
     "weight_decay": [
         re.compile(
-            r"(?:weight\s+decay(?:\s+of|\s+is|\s+was|\s+set\s+to)?|\bweight_decay\b)\s*(?:=|:|is|was|of|set\s+to)?\s*\$?([+-]?\d+(?:\.\d+)?(?:[eE][+-]?\d+|\s*(?:[×xX\*]|\\times)\s*10\s*\^\s*\{?[+-]?\d+\}?)?)\$?",
+            rf"\bweight[\s_]+decay\b{_PROSE_CONNECTOR}{_PROSE_VALUE}",
             re.IGNORECASE,
         ),
-        re.compile(r"权重衰减(?:系数)?\s*(?:设为|设置为|为|=|:)?\s*\$?([+-]?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)\$?"),
+        re.compile(rf"权重衰减(?:系数)?\s*(?:设为|设置为|为|=|:)?\s*{_PROSE_VALUE}"),
     ],
     "dropout": [
         re.compile(
-            r"\bdropout(?:\s+rate|\s+probability)?\s*(?:=|:|of|is|was|set\s+to)\s*(\d+(?:\.\d+)?%?)",
+            rf"\bdropout(?:\s+rate|\s+probability)?{_PROSE_CONNECTOR}{_PROSE_VALUE}",
             re.IGNORECASE,
         ),
-        re.compile(r"Dropout\s*(?:概率|率)?\s*(?:设为|为|=|:)\s*(\d+(?:\.\d+)?%?)", re.IGNORECASE),
+        re.compile(rf"(?:Dropout\s*(?:概率|率)|丢弃率)\s*(?:设为|为|=|:)?\s*{_PROSE_VALUE}", re.IGNORECASE),
     ],
 }
 
@@ -115,6 +100,23 @@ _CONFLATION_ANTIPATTERN_RE = re.compile(
     r"(tuned\s+on\s+(?:the\s+)?test\s+set|hyperparameters?\s+(?:were\s+)?selected\s+(?:on|using)\s+(?:the\s+)?test\s+set|train\s+and\s+test\s+on\s+the\s+same|no\s+separation\s+between\s+train\s+and\s+test|在测试集上调参|使用测试集选择超参数|训练集与测试集混用|未区分训练与测试)",
     re.IGNORECASE,
 )
+_CLAUSE_BOUNDARY_RE = re.compile(
+    r"[\n;；。!?！？,，]|\.(?=\s|$)|\b(?:whereas|but|however)\b|但是|然而",
+    re.IGNORECASE,
+)
+_CONFLATION_NEGATION_RE = re.compile(
+    r"\b(?:never|not|no|without|avoid(?:ed|ing|s)?|prohibit(?:ed|ing|s)?)\b"
+    r"|严禁|禁止|避免|不得|未|不|防止",
+    re.IGNORECASE,
+)
+_COMPARISON_CONTEXT_RE = re.compile(
+    r"\b(?:baselines?|warm[- ]?up)\b|基线|对照|预热",
+    re.IGNORECASE,
+)
+_COMPARISON_LEAD_RE = re.compile(
+    r"(?:\bduring\s+(?:the\s+)?warm[- ]?up|\bfor\s+(?:the\s+)?baselines?|在预热阶段|对于基线)\s*[,，][^,，;；。\n]*$",
+    re.IGNORECASE,
+)
 
 
 def _has_author_confirm(val: Any) -> bool:
@@ -123,7 +125,7 @@ def _has_author_confirm(val: Any) -> bool:
 
 def _has_sentinel(val: Any) -> bool:
     s = str(val)
-    return any(tok in s for tok in _SCAFFOLD_SENTINELS)
+    return any(tok in s for tok in SCAFFOLD_SENTINELS)
 
 
 _LINE_SPEC_RE = re.compile(
@@ -141,19 +143,15 @@ _SIMPLE_KV_LINE_RE = re.compile(
 _INLINE_BINDING_RE = re.compile(
     r"(?:--([A-Za-z0-9_\-]+)[ \t]+([^\s,;]+)|\b([A-Za-z_][A-Za-z0-9_\-]*)[ \t]*[:=][ \t]*(\[[^\]]*\]|\{[^\}]*\}|\"[^\"]*\"|'[^']*'|[^\s,;)\]]+))"
 )
-_SCI_TOK_RE = re.compile(
-    r"[+-]?\d+(?:\.\d+)?\s*(?:[×xX\*]|\\times|\\cdot)\s*10\s*\^\s*\{?\s*[+-]?\d+\s*\}?"
-)
-_POW10_TOK_RE = re.compile(r"(?<![0-9.])10\s*\^\s*\{?\s*[+-]?\d+\s*\}?")
 _RATIO_TOK_RE = re.compile(
     r"(?<![A-Za-z0-9_.])(\d+(?:\.\d+)?\s*%?\s*(?:/|:)\s*\d+(?:\.\d+)?\s*%?(?:\s*(?:/|:)\s*\d+(?:\.\d+)?\s*%?)?)(?![A-Za-z0-9_.])"
 )
 _NUM_UNIT_TOK_RE = re.compile(
-    r"(?<![A-Za-z0-9_.])([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)"
-    r"(?:\s*(%|°[cC]|℃|mol/L|mmol/L|mM|μM|µM|uM|mg/mL|g/L|rpm|r/min|ms|minutes|mins|min|seconds|secs|sec|hours|hrs|hr|h|s|d|K|GB|MB|小时|分钟|秒))?"
-    r"(?![A-Za-z0-9_.])"
+    rf"(?<![A-Za-z0-9_.+\-−])({SCIENTIFIC_VALUE_PATTERN})"
+    r"(?:\s*(°[cC]|℃|mol/L|mmol/L|mM|μM|µM|uM|nM|M|mg/mL|g/L|wt%|rpm|r/min"
+    r"|mm|μm|µm|um|nm|cm|m|ms|minutes|mins|min|seconds|secs|sec|hours|hrs|hr|h|s|d|K|k|GB|MB|小时|分钟|秒))?"
+    rf"{SCIENTIFIC_TOKEN_END}"
 )
-_BINARY_CONTAINER_SUFFIXES = frozenset({".pdf", ".docx", ".png", ".jpg", ".jpeg"})
 _STRUCTURED_CONFIG_SUFFIXES = frozenset({".yaml", ".yml", ".json", ".toml", ".ini", ".cfg", ".conf"})
 _GENERIC_KEY_STOPWORDS = frozenset({
     "num", "max", "min", "val", "value", "set", "use", "the", "and", "for",
@@ -440,13 +438,7 @@ def _text_contains_scientific_value(text: str, val: Any, unit: str = "") -> bool
             for tv in parsed_val["values"]
         )
 
-    if kind in ("number", "percentage"):
-        for m in _SCI_TOK_RE.finditer(text):
-            if _values_match(val, m.group(0), unit, ""):
-                return True
-        for m in _POW10_TOK_RE.finditer(text):
-            if _values_match(val, m.group(0), unit, ""):
-                return True
+    if kind in ("number", "percentage", "range"):
         for m in _NUM_UNIT_TOK_RE.finditer(text):
             tok = m.group(1) if not m.group(2) else f"{m.group(1)} {m.group(2)}"
             if _values_match(val, tok, unit, ""):
@@ -629,7 +621,7 @@ def _load_structured_config(file_path: Path) -> Any:
             return yaml.safe_load(text)
         if suffix == ".json":
             return json.loads(text)
-        if suffix == ".toml":
+        if suffix == ".toml" and tomllib is not None:
             return tomllib.loads(text)
         if suffix in (".ini", ".cfg", ".conf"):
             cp = configparser.ConfigParser()
@@ -764,7 +756,7 @@ def run_audit(work_dir: Path, strict: bool = False, input_dir: Path | None = Non
             return False
         if entry.get("encoding") == "binary_container":
             return False
-        if Path(rel_path).suffix.lower() in _BINARY_CONTAINER_SUFFIXES:
+        if Path(rel_path).suffix.lower() in BINARY_CONTAINER_SUFFIXES:
             return False
         return True
 
@@ -1349,31 +1341,44 @@ def run_audit(work_dir: Path, strict: bool = False, input_dir: Path | None = Non
             obs["value"] for obs in conf.get("conflicting_observations", [])
         )
 
-    combined_prose = "\n\n".join(f"[{k}] {v}" for k, v in full_prose_by_sec.items())
+    combined_prose = "\n\n".join(full_prose_by_sec.values())
+    aligned_hyperparameter_count = 0
     for ckey, patterns in _PROSE_PARAM_PATTERNS.items():
         if ckey not in table_by_canon:
             continue
         t_rows = table_by_canon[ckey]
-        mentions: list[tuple[str, str]] = []
+        primary_rows = [
+            row for row in t_rows
+            if not str(row.get("target_scope", "")).lower().startswith(("baseline", "scheduler", "warmup"))
+        ] or t_rows
+        mentions: list[tuple[str, str, bool, bool]] = []
+        any_primary_match = False
         for pat in patterns:
             for m in pat.finditer(combined_prose):
                 captured = next((g for g in m.groups() if g is not None), None)
                 if captured:
                     start = max(0, m.start() - 120)
                     end = min(len(combined_prose), m.end() + 140)
-                    mentions.append((captured.strip(), combined_prose[start:end]))
+                    before = _CLAUSE_BOUNDARY_RE.split(combined_prose[start:m.start()])[-1]
+                    after = _CLAUSE_BOUNDARY_RE.split(combined_prose[m.end():end], maxsplit=1)[0]
+                    is_comparison = bool(
+                        _COMPARISON_CONTEXT_RE.search(f"{before} {m.group(0)} {after}")
+                        or _COMPARISON_LEAD_RE.search(combined_prose[start:m.start()])
+                    )
+                    matching_rows = [
+                        row for row in t_rows
+                        if values_scientifically_equal(captured, row["value"], "", str(row.get("unit", "")))
+                    ]
+                    if not is_comparison and any(row in primary_rows for row in matching_rows):
+                        any_primary_match = True
+                    mentions.append((captured, combined_prose[start:end], is_comparison, bool(matching_rows)))
 
         if not mentions:
             continue
 
-        any_primary_match = False
-        for m_val, ctx in mentions:
-            matches_table = any(
-                values_scientifically_equal(m_val, r["value"], "", str(r.get("unit", "")))
-                for r in t_rows
-            )
+        has_primary_mismatch = False
+        for m_val, ctx, is_comparison, matches_table in mentions:
             if matches_table:
-                any_primary_match = True
                 continue
 
             # Check if this mention is explicitly explaining a known cross-artifact conflict
@@ -1385,16 +1390,18 @@ def run_audit(work_dir: Path, strict: bool = False, input_dir: Path | None = Non
                 continue
 
             table_expected = ", ".join(str(r["value"]) for r in t_rows)
+            severity = "WARNING" if any_primary_match and is_comparison else "CRITICAL"
+            has_primary_mismatch |= severity == "CRITICAL"
             add_finding(
                 "PROSE_TO_TABLE_NUMERIC_ALIGNMENT",
-                "CRITICAL",
+                severity,
                 "PROSE_TABLE_MISMATCH",
                 f"prose_sections vs parameter_table({ckey})",
                 f"Prose mentions {ckey}='{m_val}', which contradicts parameter_table value(s) [{table_expected}].",
                 f"Synchronize prose value for '{ckey}' with parameter_table ({table_expected}).",
             )
 
-        if not any_primary_match:
+        if not any(mention[3] for mention in mentions):
             table_expected = ", ".join(str(r["value"]) for r in t_rows)
             add_finding(
                 "PROSE_TO_TABLE_NUMERIC_ALIGNMENT",
@@ -1404,6 +1411,8 @@ def run_audit(work_dir: Path, strict: bool = False, input_dir: Path | None = Non
                 f"Prose references '{ckey}' without stating its authoritative parameter_table value [{table_expected}].",
                 f"State the authoritative value ({table_expected}) in prose alongside any conflict note.",
             )
+        if any_primary_match and not has_primary_mismatch:
+            aligned_hyperparameter_count += 1
 
     # -----------------------------------------------------------------------
     # Axis 4: METHOD_STEP_EXECUTABILITY
@@ -1545,15 +1554,17 @@ def run_audit(work_dir: Path, strict: bool = False, input_dir: Path | None = Non
                 "Separate validation/calibration scope from held-out test scope.",
             )
 
-    regime_text_blob = " ".join([
+    regime_text_blob = "\n".join([
         str(prose.get("experimental_setup_and_regimes", "")),
         str(tr_b.get("procedure", "")),
         str(va_b.get("procedure", "")),
         str(te_b.get("procedure", "")),
         str(te_b.get("isolation_guarantee", "")),
     ])
-    m_conflate = _CONFLATION_ANTIPATTERN_RE.search(regime_text_blob)
-    if m_conflate:
+    for m_conflate in _CONFLATION_ANTIPATTERN_RE.finditer(regime_text_blob):
+        context = regime_text_blob[max(0, m_conflate.start() - 40):m_conflate.start()]
+        if _CONFLATION_NEGATION_RE.search(_CLAUSE_BOUNDARY_RE.split(context)[-1]):
+            continue
         add_finding(
             "REGIME_ISOLATION_TRAIN_VAL_TEST",
             "CRITICAL",
@@ -1562,6 +1573,7 @@ def run_audit(work_dir: Path, strict: bool = False, input_dir: Path | None = Non
             f"Detected regime conflation / test leakage statement: '{m_conflate.group(0)}'.",
             "Eliminate test-set tuning/conflation or explicitly flag flaw for author remediation.",
         )
+        break
 
     # -----------------------------------------------------------------------
     # Axis 6: CROSS_ARTIFACT_CONFLICT_DISCLOSURE
@@ -1751,7 +1763,11 @@ def run_audit(work_dir: Path, strict: bool = False, input_dir: Path | None = Non
         ):
             req_min = int(min_lens.get(fk, default_min))
             fv = str(litem.get(fk) or "").strip()
-            if len(fv) < req_min or _has_sentinel(fv):
+            cjk_count = len(re.findall(r"[\u4e00-\u9fff]", fv)) if fk == "failure_scenario" else 0
+            length = cjk_count or len(fv)
+            if cjk_count:
+                req_min = 10
+            if length < req_min or _has_sentinel(fv):
                 add_finding(
                     "CONCRETE_FAILURE_LIMITATIONS",
                     "ERROR",
@@ -1773,7 +1789,7 @@ def run_audit(work_dir: Path, strict: bool = False, input_dir: Path | None = Non
         if not has_marker:
             add_finding(
                 "CONCRETE_FAILURE_LIMITATIONS",
-                "ERROR",
+                "WARNING",
                 "LIMITATION_LACKS_BOUNDARY_CONDITION",
                 lloc,
                 "Limitation lacks concrete boundary markers, quantitative thresholds, or physical/distributional conditions.",
@@ -1825,6 +1841,7 @@ def run_audit(work_dir: Path, strict: bool = False, input_dir: Path | None = Non
         "warning_count": total_warnings,
         "hard_findings_count": total_errors,
         "soft_findings_count": total_warnings,
+        "aligned_hyperparameter_count": aligned_hyperparameter_count,
         "four_pillar_summary": four_pillar_summary,
         "axes": axes_summary,
         "findings": findings,

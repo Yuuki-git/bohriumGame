@@ -17,10 +17,9 @@ import json
 from pathlib import Path
 from typing import Any
 
-from common import atomic_write_json, load_json
+from common import SCAFFOLD_SENTINELS, atomic_write_json, load_json
 
 _ID_KEYS = ("step_id", "param_id", "item_id", "baseline_id", "limitation_id", "inquiry_id", "id")
-_PLACEHOLDER_MARKERS = ("DRAFT_PLACEHOLDER", "REPLACE_WITH_")
 
 
 def _deep_merge_dict(base: dict[str, Any], patch: dict[str, Any]) -> dict[str, Any]:
@@ -72,7 +71,7 @@ def _upsert_list_item(
 
 def _count_placeholders(obj: Any) -> int:
     if isinstance(obj, str):
-        return 1 if any(m in obj for m in _PLACEHOLDER_MARKERS) else 0
+        return int(any(marker in obj for marker in SCAFFOLD_SENTINELS))
     if isinstance(obj, list):
         return sum(_count_placeholders(x) for x in obj)
     if isinstance(obj, dict):

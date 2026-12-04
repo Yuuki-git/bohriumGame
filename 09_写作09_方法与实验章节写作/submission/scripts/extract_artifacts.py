@@ -14,19 +14,25 @@ import csv
 from html.parser import HTMLParser
 import io
 import json
+import math
 from pathlib import Path
 import re
-import tomllib
 from typing import Any
 import xml.etree.ElementTree as ET
 
 from common import (
+    INLINE_BODY_KEYS,
+    SCIENTIFIC_TOKEN_END,
+    SCIENTIFIC_VALUE_PATTERN,
     atomic_write_json,
     canonicalize_param_key,
     get_param_display_meta,
+    import_pymupdf_safe,
+    input_parse_status,
     load_json,
     parse_scientific_value,
     read_text_resilient,
+    tomllib,
     utc_now_iso,
     values_scientifically_equal,
 )
@@ -45,6 +51,11 @@ AUTHORITY_RANK: dict[str, int] = {
     "prose_or_draft_note": 5,
 }
 
+_BUDGET_PARITY_RE = re.compile(
+    r"\b(?:same\s+budget|matched\s+hyperparameter|equal\s+epochs|identical\s+splits)\b|同预算|相同训练轮数",
+    re.IGNORECASE,
+)
+
 
 class FactCollector:
     """Deterministic accumulator for source-grounded facts with honest page/location provenance."""
@@ -52,6 +63,11 @@ class FactCollector:
     def __init__(self) -> None:
         self.facts: list[dict[str, Any]] = []
         self._counter = 0
+        self.has_budget_parity = False
+
+    def scan_budget_parity(self, text: str) -> None:
+        if not self.has_budget_parity:
+            self.has_budget_parity = bool(_BUDGET_PARITY_RE.search(text))
 
     def add(
         self,
@@ -112,17 +128,16 @@ def _extract_pdf_text(path: Path) -> tuple[list[tuple[int, str, str]], str | Non
     """Return list of (page_num, page_locator, text) and optional warning."""
     pages: list[tuple[int, str, str]] = []
     try:
-        import pymupdf  # type: ignore
-
-        doc = pymupdf.open(str(path))
-        for idx, page in enumerate(doc, start=1):
-            pages.append((idx, f"page_{idx}", page.get_text("text") or ""))
-        doc.close()
+        pymupdf = import_pymupdf_safe()
+        with pymupdf.open(str(path)) as doc:
+            for idx, page in enumerate(doc, start=1):
+                pages.append((idx, f"page_{idx}", page.get_text("text") or ""))
         return pages, None
     except Exception as first_err:
         try:
             from pypdf import PdfReader  # type: ignore
 
+            pages.clear()
             reader = PdfReader(str(path))
             for idx, page in enumerate(reader.pages, start=1):
                 pages.append((idx, f"page_{idx}", page.extract_text() or ""))
@@ -457,6 +472,7 @@ def _extract_structured_material_obj(
     collector: FactCollector,
     default_loc_type: str = "material_paragraph",
     key_prefix: str = "",
+    inline_locator: str | None = None,
 ) -> None:
     """Extract facts from material.json, corpus-manifest.json, or inline case.json payloads (NEVER fabricating page=1)."""
     if isinstance(obj, str):
@@ -469,7 +485,7 @@ def _extract_structured_material_obj(
                 collector,
                 page=None,
                 location_type=default_loc_type,
-                exact_locator=loc if len(obj.splitlines()) == 1 else None,
+                exact_locator=inline_locator or (loc if len(obj.splitlines()) == 1 else None),
                 loc_prefix=f"{key_prefix}_" if key_prefix else "",
             )
         return
@@ -479,9 +495,13 @@ def _extract_structured_material_obj(
             if isinstance(item, dict):
                 pid = str(item.get("paragraph_id") or item.get("id") or item.get("block_id") or item.get("table_id") or f"{key_prefix or 'item'}_{idx}")
                 raw_page = item.get("page")
-                src_page = raw_page if isinstance(raw_page, int) and not isinstance(raw_page, bool) else None
+                src_page = (
+                    raw_page if default_loc_type != "inline_case_json" and type(raw_page) is int else None
+                )
                 src_type = str(item.get("source_type") or item.get("format") or "").lower()
-                if "paragraph_id" in item or "jats" in src_type or "xml" in src_type:
+                if inline_locator:
+                    item_loc_type = default_loc_type
+                elif "paragraph_id" in item or "jats" in src_type or "xml" in src_type:
                     item_loc_type = "jats_paragraph_id"
                 elif src_page is not None and "pdf" in src_type:
                     item_loc_type = "pdf_page"
@@ -500,7 +520,7 @@ def _extract_structured_material_obj(
                             unit="-",
                             target_scope="evaluation",
                             source_file=rel_file,
-                            locator=f"{rel_file}#{pid}",
+                            locator=inline_locator or f"{rel_file}#{pid}",
                             authority_tier="prose_or_draft_note",
                             snippet=" | ".join(hdrs),
                             page=src_page,
@@ -510,7 +530,7 @@ def _extract_structured_material_obj(
                         cells = [str(c).strip() for c in r] if isinstance(r, list) else [str(r)]
                         if not any(cells):
                             continue
-                        row_loc = f"{rel_file}#{pid}_row_{r_idx}"
+                        row_loc = inline_locator or f"{rel_file}#{pid}_row_{r_idx}"
                         row_txt = " | ".join(cells)
                         if hdrs and cells[0]:
                             collector.add(
@@ -548,14 +568,14 @@ def _extract_structured_material_obj(
                         unit="-",
                         target_scope="method_pipeline",
                         source_file=rel_file,
-                        locator=f"{rel_file}#{pid}",
+                        locator=inline_locator or f"{rel_file}#{pid}",
                         authority_tier="prose_or_draft_note",
                         snippet=heading,
                         page=src_page,
                         location_type=item_loc_type,
                     )
 
-                for tk in ("text", "content", "body", "markdown", "protocol", "caption", "snippet", "methods_text", "experiments_text"):
+                for tk in ("text", "content", "body", "markdown", "protocol", "protocol_text", "caption", "snippet", "methods_text", "experiments_text"):
                     tv = item.get(tk)
                     if isinstance(tv, str) and tv.strip():
                         _extract_prose_and_kv_lines(
@@ -565,50 +585,56 @@ def _extract_structured_material_obj(
                             collector,
                             page=src_page,
                             location_type=item_loc_type,
-                            exact_locator=f"{rel_file}#{pid}" if "\n" not in tv.strip() else None,
+                            exact_locator=inline_locator or (f"{rel_file}#{pid}" if "\n" not in tv.strip() else None),
                             loc_prefix=f"{pid}_",
                         )
 
                 # Nested lists / structured parameters inside item
                 for nk in ("paragraphs", "passages", "sections", "blocks", "chunks", "tables", "documents", "materials"):
                     if nk in item and isinstance(item[nk], (list, dict)):
-                        _extract_structured_material_obj(item[nk], rel_file, collector, default_loc_type, key_prefix=f"{pid}.{nk}")
-                for pk in ("parameters", "hyperparameters", "config", "settings"):
-                    if isinstance(item.get(pk), dict):
-                        _walk_mapping(item[pk], f"{pid}.{pk}", [], rel_file, collector)
+                        _extract_structured_material_obj(item[nk], rel_file, collector, default_loc_type,
+                                                         key_prefix=f"{pid}.{nk}", inline_locator=inline_locator)
+                if not inline_locator:
+                    for pk in ("parameters", "hyperparameters", "config", "settings"):
+                        if isinstance(item.get(pk), dict):
+                            _walk_mapping(item[pk], f"{pid}.{pk}", [], rel_file, collector)
             elif isinstance(item, str) and item.strip():
                 _extract_prose_and_kv_lines(
-                    [item.strip()],
+                    item.splitlines(),
                     rel_file,
                     "prose_or_draft_note",
                     collector,
                     page=None,
                     location_type=default_loc_type,
-                    exact_locator=f"{rel_file}#{key_prefix or 'item'}_{idx}",
+                    exact_locator=inline_locator or f"{rel_file}#{key_prefix or 'item'}_{idx}",
                 )
         return
 
     if isinstance(obj, dict):
         # Extract structured parameter/config sub-dicts first
-        for pk in ("parameters", "hyperparameters", "config", "settings", "experimental_parameters"):
-            if isinstance(obj.get(pk), dict):
-                _walk_mapping(obj[pk], f"{key_prefix}.{pk}" if key_prefix else pk, [], rel_file, collector)
+        if not inline_locator:
+            for pk in ("parameters", "hyperparameters", "config", "settings", "experimental_parameters"):
+                if isinstance(obj.get(pk), dict):
+                    _walk_mapping(obj[pk], f"{key_prefix}.{pk}" if key_prefix else pk, [], rel_file, collector)
 
         # Extract narrative / document collections
         for ck in (
             "paragraphs", "passages", "sections", "blocks", "chunks", "tables",
-            "documents", "corpus", "materials", "artifacts", "entries", "records",
+            "documents", "inline_materials", "corpus", "materials", "artifacts", "entries", "records",
         ):
             if ck in obj and isinstance(obj[ck], (list, dict, str)):
                 next_p = f"{key_prefix}.{ck}" if key_prefix else ck
-                _extract_structured_material_obj(obj[ck], rel_file, collector, default_loc_type, key_prefix=next_p)
+                _extract_structured_material_obj(obj[ck], rel_file, collector, default_loc_type,
+                                                 key_prefix=next_p, inline_locator=inline_locator)
 
         # Extract direct text fields
         for tk in (
-            "text", "full_text", "content", "protocol", "methods_text", "experiments_text",
+            "text", "full_text", "content", "body", "markdown", "protocol", "protocol_text", "methods_text", "experiments_text",
             "manuscript", "draft", "experimental_notes", "notes", "context", "source_text",
             "data_description", "methods", "experiments",
         ):
+            if inline_locator and tk in ("notes", "context"):
+                continue
             tv = obj.get(tk)
             if isinstance(tv, str) and tv.strip():
                 next_p = f"{key_prefix}.{tk}" if key_prefix else tk
@@ -619,12 +645,13 @@ def _extract_structured_material_obj(
                     collector,
                     page=None,
                     location_type=default_loc_type,
-                    exact_locator=f"{rel_file}#{next_p}" if "\n" not in tv.strip() else None,
+                    exact_locator=inline_locator or (f"{rel_file}#{next_p}" if "\n" not in tv.strip() else None),
                     loc_prefix=f"{next_p}_",
                 )
             elif isinstance(tv, (list, dict)):
                 next_p = f"{key_prefix}.{tk}" if key_prefix else tk
-                _extract_structured_material_obj(tv, rel_file, collector, default_loc_type, key_prefix=next_p)
+                _extract_structured_material_obj(tv, rel_file, collector, default_loc_type,
+                                                 key_prefix=next_p, inline_locator=inline_locator)
 
 
 def _extract_structured_material_json(
@@ -638,6 +665,7 @@ def _extract_structured_material_json(
     if text is None:
         warnings.append({"file": rel_file, "reason": warn or "Unreadable material JSON"})
         return
+    collector.scan_budget_parity(text)
     try:
         parsed = json.loads(text)
     except json.JSONDecodeError as exc:
@@ -656,14 +684,18 @@ def _extract_inline_case_payload(
     collector: FactCollector,
 ) -> None:
     """Extract facts from inline passages, protocols, tables, or parameters inside case.json (and task.md if standalone)."""
-    if isinstance(case_data, dict):
-        filtered = {
-            k: v
-            for k, v in case_data.items()
-            if k not in ("case_id", "output_contract", "language", "lang", "domain", "domain_profile", "format", "formats", "title", "description")
-        }
-        if filtered:
-            _extract_structured_material_obj(filtered, "case.json", collector, default_loc_type="inline_case_json")
+    for key in INLINE_BODY_KEYS:
+        if key in case_data:
+            _extract_structured_material_obj(
+                case_data[key], "case.json", collector, default_loc_type="inline_case_json",
+                key_prefix=key, inline_locator=f"case.json#{key}",
+            )
+
+    if not has_non_meta_files:
+        metadata = {"case_id", "output_contract", "language", "lang", "domain", "domain_profile",
+                    "format", "formats", "title", "description", *INLINE_BODY_KEYS}
+        filtered = {key: value for key, value in case_data.items() if key not in metadata}
+        _extract_structured_material_obj(filtered, "case.json", collector, default_loc_type="inline_case_json")
 
     if not has_non_meta_files and task_text.strip():
         _extract_prose_and_kv_lines(
@@ -705,6 +737,7 @@ def _extract_python_file(path: Path, rel_file: str, collector: FactCollector, wa
     if text is None:
         warnings.append({"file": rel_file, "reason": warn or "Unreadable Python file"})
         return
+    collector.scan_budget_parity(text)
     lines = text.splitlines()
 
     try:
@@ -971,7 +1004,7 @@ def _extract_python_file(path: Path, rel_file: str, collector: FactCollector, wa
 # ---------------------------------------------------------------------------
 
 _CLI_CMD_RE = re.compile(r"^\s*(?:CUDA_VISIBLE_DEVICES=\S+\s+)?(?:python3?|torchrun|accelerate|bash|sh|Rscript)\b.*$")
-_CLI_FLAG_KV_RE = re.compile(r"(--[A-Za-z0-9_\-]+)(?:\s+|=)([^\s\\;|&\"']+)")
+_CLI_FLAG_KV_RE = re.compile(r"(--[A-Za-z0-9_\-]+)(?:\s+|=)(?!-{1,2}[A-Za-z_])([^\s\\;|&\"']+)")
 
 
 def _extract_cli_script(path: Path, rel_file: str, collector: FactCollector, warnings: list[dict[str, str]]) -> None:
@@ -979,6 +1012,7 @@ def _extract_cli_script(path: Path, rel_file: str, collector: FactCollector, war
     if text is None:
         warnings.append({"file": rel_file, "reason": warn or "Unreadable CLI script"})
         return
+    collector.scan_budget_parity(text)
     lines = text.splitlines()
     for idx, line in enumerate(lines, start=1):
         stripped = line.strip()
@@ -999,7 +1033,7 @@ def _extract_cli_script(path: Path, rel_file: str, collector: FactCollector, war
             )
         for m in _CLI_FLAG_KV_RE.finditer(stripped):
             flag, raw_v = m.group(1), m.group(2)
-            if raw_v.startswith("-"):
+            if "$" in raw_v:
                 continue
             canon = canonicalize_param_key(flag)
             if flag.lstrip("-").lower() in ("config", "output", "output-dir", "data-dir", "log-dir"):
@@ -1023,12 +1057,47 @@ def _extract_cli_script(path: Path, rel_file: str, collector: FactCollector, war
 # 3. Structured Config Extractor (YAML / JSON / TOML / INI / .env)
 # ---------------------------------------------------------------------------
 
-def _find_key_line(lines: list[str], leaf_key: str) -> int:
+def _find_key_line(lines: list[str], leaf_key: str, after_line: int) -> int | None:
     pat = re.compile(rf"^\s*[\"']?{re.escape(leaf_key)}[\"']?\s*[:=]")
-    for idx, ln in enumerate(lines, start=1):
-        if pat.search(ln):
-            return idx
-    return 1
+    for index in range(after_line, len(lines)):
+        if pat.match(lines[index]):
+            return index + 1
+    return None
+
+
+def _yaml_binding_locations(node: Any, prefix: str = "") -> dict[str, tuple[int, str]]:
+    """Read each YAML key's line and scalar from its own mapping node."""
+    if not isinstance(node, yaml.MappingNode):
+        return {}
+    locations = {}
+    for key, value in node.value:
+        if not isinstance(key, yaml.ScalarNode) or key.tag.endswith(":merge"):
+            continue
+        path = f"{prefix}.{key.value}" if prefix else key.value
+        owns_value = key.end_mark.index <= value.start_mark.index
+        scalar = value.value if owns_value and isinstance(value, yaml.ScalarNode) else ""
+        locations[path] = (key.start_mark.line + 1, scalar)
+        if owns_value:
+            locations.update(_yaml_binding_locations(value, path))
+    return locations
+
+
+def _structured_split_ratio(prefix: str, mapping: dict[Any, Any]) -> str | None:
+    """Read a dataset split only when the structure supplies named numeric subset weights."""
+    if canonicalize_param_key(prefix) != "split_ratio" and prefix.lower() not in ("dataset.split", "data.split"):
+        return None
+    weights = [
+        next(mapping[key] for key in aliases if key in mapping)
+        for aliases in (("train", "training"), ("val", "validation", "dev"), ("test", "testing"))
+        if any(key in mapping for key in aliases)
+    ]
+    if len(weights) != len(mapping) or len(weights) not in (2, 3):
+        return None
+    if not all(type(value) in (float, int) and math.isfinite(value) and value >= 0 for value in weights):
+        return None
+    if not any(weights):
+        return None
+    return "/".join(map(str, weights))
 
 
 def _walk_mapping(
@@ -1037,76 +1106,78 @@ def _walk_mapping(
     lines: list[str],
     rel_file: str,
     collector: FactCollector,
-) -> None:
+    after_line: int = 0,
+    yaml_locations: dict[str, tuple[int, str]] | None = None,
+) -> int:
+    split_ratio = None
     if isinstance(obj, dict):
-        for k, v in obj.items():
-            key_str = str(k)
-            next_prefix = f"{prefix}.{key_str}" if prefix else key_str
-            _walk_mapping(v, next_prefix, lines, rel_file, collector)
-    elif isinstance(obj, (int, float, str, bool)) or (
+        split_ratio = _structured_split_ratio(prefix, obj)
+        if split_ratio is None:
+            for k, v in obj.items():
+                next_prefix = f"{prefix}.{k}" if prefix else str(k)
+                after_line = _walk_mapping(v, next_prefix, lines, rel_file, collector, after_line, yaml_locations)
+            return after_line
+        obj = split_ratio
+    if not (isinstance(obj, (int, float, str, bool)) or (
         isinstance(obj, list) and obj and all(isinstance(x, (int, float, str)) for x in obj) and len(obj) <= 10
-    ):
-        leaf = prefix.split(".")[-1]
-        lineno = _find_key_line(lines, leaf)
-        canon = canonicalize_param_key(prefix)
-        # Skip descriptive metadata fields that are not scientific parameters
-        if leaf.lower() in ("name", "description", "author", "license", "output_dir", "save_dir", "log_dir", "path"):
-            if "dataset" in prefix.lower() and leaf.lower() == "name":
-                collector.add(
-                    fact_type="dataset_stat",
-                    canonical_key="dataset_name",
-                    raw_key=prefix,
-                    value=obj,
-                    unit="-",
-                    target_scope="dataset",
-                    source_file=rel_file,
-                    locator=f"{rel_file}:{lineno}#{prefix}",
-                    authority_tier="config_file",
-                    snippet=lines[lineno - 1] if 1 <= lineno <= len(lines) else f"{prefix}={obj}",
-                )
-            elif "version" in leaf.lower() and "dataset" in prefix.lower():
-                collector.add(
-                    fact_type="dataset_stat",
-                    canonical_key="dataset_version",
-                    raw_key=prefix,
-                    value=obj,
-                    unit="-",
-                    target_scope="dataset",
-                    source_file=rel_file,
-                    locator=f"{rel_file}:{lineno}#{prefix}",
-                    authority_tier="config_file",
-                    snippet=lines[lineno - 1] if 1 <= lineno <= len(lines) else f"{prefix}={obj}",
-                )
-            return
+    )):
+        return after_line
 
-        # Extract raw scalar string from line if exponential float (e.g., 1e-4)
-        line_text = lines[lineno - 1] if 1 <= lineno <= len(lines) else ""
-        val_out: Any = obj
-        if isinstance(obj, float) and line_text:
-            m_exp = re.search(r"[:=]\s*([+-]?\d+(?:\.\d+)?[eE][+-]?\d+)\b", line_text)
-            if m_exp:
+    *sections, leaf = prefix.split(".")
+    if yaml_locations is not None:
+        lineno, scalar_source = yaml_locations.get(prefix, (None, ""))
+    else:
+        lineno = _find_key_line(lines, leaf, after_line)
+        scalar_source = re.split(r"[:=]\s*", lines[lineno - 1], maxsplit=1)[-1] if lineno else ""
+    line_text = lines[lineno - 1] if lineno else ""
+    val_out: Any = obj
+    if lineno and isinstance(obj, float):
+        m_exp = re.match(r"([+-]?(?:\d+(?:\.\d*)?|\.\d+)[eE][+-]?\d+)\b", scalar_source)
+        if m_exp:
+            if math.isclose(float(m_exp.group(1)), obj, rel_tol=1e-12):
                 val_out = m_exp.group(1)
+            else:
+                # Keep the parsed value and let provenance resolve the actual structured path.
+                lineno, line_text = None, ""
+    if lineno:
+        after_line = max(after_line, lineno)
+    locator = f"{rel_file}:{lineno}#{prefix}" if lineno else f"{rel_file}#{prefix}"
 
+    leaf_lower = leaf.lower()
+    fact_type = "parameter"
+    if "dataset" in prefix.lower() and (leaf_lower == "name" or "version" in leaf_lower):
+        fact_type = "dataset_stat"
+        canon = "dataset_name" if leaf_lower == "name" else "dataset_version"
+        scope, def_unit = "dataset", "-"
+    elif leaf_lower in ("name", "description", "author", "license", "output_dir", "save_dir", "log_dir", "path"):
+        return after_line
+    else:
+        canon = "split_ratio" if split_ratio is not None else canonicalize_param_key(prefix)
         _, _, def_unit = get_param_display_meta(canon)
-        scope = "global"
-        top_section = prefix.split(".")[0].lower() if "." in prefix else ""
+        scopes = [section.lower() for section in sections]
+        top_section = scopes[0] if scopes else ""
         if top_section in ("eval", "val", "validation", "test") and canon not in ("learning_rate", "batch_size", "random_seed"):
             scope = top_section
-        elif "baseline" in prefix.lower():
-            scope = f"baseline:{prefix.split('.')[0]}"
+        elif any("baseline" in section for section in scopes):
+            scope = f"baseline:{'.'.join(sections)}"
+        elif any(canonicalize_param_key(section) == "scheduler" for section in sections):
+            scope = "scheduler"
+        else:
+            scope = "global"
 
-        collector.add(
-            fact_type="parameter",
-            canonical_key=canon,
-            raw_key=prefix,
-            value=val_out,
-            unit=def_unit,
-            target_scope=scope,
-            source_file=rel_file,
-            locator=f"{rel_file}:{lineno}#{prefix}",
-            authority_tier="config_file",
-            snippet=line_text or f"{prefix}: {val_out}",
-        )
+    collector.add(
+        fact_type=fact_type,
+        canonical_key=canon,
+        raw_key=prefix,
+        value=val_out,
+        unit=def_unit,
+        target_scope=scope,
+        source_file=rel_file,
+        locator=locator,
+        authority_tier="config_file",
+        snippet=line_text or f"{prefix}: {val_out}",
+    )
+    return after_line
 
 
 def _extract_config_file(path: Path, rel_file: str, collector: FactCollector, warnings: list[dict[str, str]]) -> None:
@@ -1114,22 +1185,28 @@ def _extract_config_file(path: Path, rel_file: str, collector: FactCollector, wa
     if text is None:
         warnings.append({"file": rel_file, "reason": warn or "Unreadable config file"})
         return
+    collector.scan_budget_parity(text)
     lines = text.splitlines()
     suffix = path.suffix.lower()
     name_lower = path.name.lower()
 
     parsed: Any = None
     parse_err: str | None = None
+    yaml_locations = None
     try:
         if suffix in (".yaml", ".yml"):
             if yaml is not None:
                 parsed = yaml.safe_load(text)
+                yaml_locations = _yaml_binding_locations(yaml.compose(text, Loader=yaml.SafeLoader))
             else:
                 parse_err = "PyYAML unavailable; used line fallback"
         elif suffix == ".json":
             parsed = json.loads(text)
         elif suffix == ".toml":
-            parsed = tomllib.loads(text)
+            if tomllib is not None:
+                parsed = tomllib.loads(text)
+            else:
+                parse_err = "TOML parser unavailable; used line fallback"
         elif suffix in (".ini", ".cfg", ".conf"):
             cp = configparser.ConfigParser()
             cp.read_string(text)
@@ -1144,10 +1221,11 @@ def _extract_config_file(path: Path, rel_file: str, collector: FactCollector, wa
             parsed = env_map
     except Exception as exc:
         parse_err = f"Malformed config syntax in {rel_file}: {exc}"
+    if parse_err:
         warnings.append({"file": rel_file, "reason": parse_err})
 
     if isinstance(parsed, dict):
-        _walk_mapping(parsed, "", lines, rel_file, collector)
+        _walk_mapping(parsed, "", lines, rel_file, collector, yaml_locations=yaml_locations)
         # Also extract structured narrative/table arrays if embedded inside a JSON document
         if suffix == ".json" and any(
             k in parsed for k in ("paragraphs", "passages", "sections", "blocks", "tables", "documents", "full_text", "protocol")
@@ -1249,7 +1327,9 @@ _SPLIT_COUNTS_RE = re.compile(
     re.IGNORECASE,
 )
 _INLINE_KV_RE = re.compile(
-    r"\b(lr|learning_rate|batch_size|bs|epochs|num_epochs|weight_decay|wd|dropout|warmup_steps|hidden_dim|num_layers|num_heads|seed|random_seed|optimizer|scheduler|patience|grad_clip)\s*[:=]\s*([+-]?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|[A-Za-z0-9_\-]+)",
+    r"\b(lr|learning_rate|batch_size|bs|epochs|num_epochs|weight_decay|wd|dropout|warmup_steps|warmup_epochs|warmup_ratio"
+    r"|hidden_dim|num_layers|num_heads|seed|random_seed|optimizer|scheduler|patience|grad_clip)\s*[:=]\s*"
+    rf"(\$?{SCIENTIFIC_VALUE_PATTERN}\$?{SCIENTIFIC_TOKEN_END}|[A-Za-z_][A-Za-z0-9_-]*)",
     re.IGNORECASE,
 )
 
@@ -1258,9 +1338,19 @@ _WET_STAGE_PREFIX_RE = re.compile(
     r"(水热|煅烧|退火|干燥|孵育|培养|反应|离心|搅拌|预热|hydrothermal|calcination|annealing|drying|incubation|reaction|centrifugation|stirring)",
     re.IGNORECASE,
 )
-_TEMP_VAL_RE = re.compile(r"([+-]?\d+(?:\.\d+)?)\s*(°C|℃|K)\b")
-_DURATION_VAL_RE = re.compile(r"(\d+(?:\.\d+)?)\s*(h|hr|hrs|hours|min|mins|minutes|小时|分钟)\b", re.IGNORECASE)
-_CONC_VAL_RE = re.compile(r"(\d+(?:\.\d+)?)\s*(mol/L|mmol/L|mM|μM|µM|uM|mg/mL|g/L|wt%)\b")
+_TEMP_VAL_RE = re.compile(
+    r"(?<![A-Za-z0-9_.+\-−])([+\-−]?\d+(?:\.\d+)?)\s*"
+    r"(°C|℃|K(?!\s*(?:(?i:samples?|examples?|records?|points?|observations?)\b|样本)))"
+    r"(?![A-Za-z0-9_])"
+)
+_DURATION_VAL_RE = re.compile(
+    r"(?<![A-Za-z0-9_.])(\d+(?:\.\d+)?)\s*(hours?|hrs?|h|minutes?|mins?|小时|分钟)"
+    r"(?![A-Za-z0-9_]|[\s-]*NMR\b)",
+    re.IGNORECASE,
+)
+_CONC_VAL_RE = re.compile(
+    r"(?<![A-Za-z0-9_.])(\d+(?:\.\d+)?)\s*(mol/L|mmol/L|M|mM|μM|µM|uM|nM|mg/mL|g/L|wt%)(?![A-Za-z0-9_])"
+)
 _RPM_VAL_RE = re.compile(r"(\d{2,6})\s*(rpm|r/min|r·min\^-1)\b", re.IGNORECASE)
 _PH_VAL_RE = re.compile(r"\bpH\s*(?:值|为|=|:)?\s*(\d+(?:\.\d+)?)\b", re.IGNORECASE)
 _REPLICATE_RE = re.compile(
@@ -1275,29 +1365,22 @@ _REAGENT_ZH_RE = re.compile(
 )
 
 
-_PROSE_NL_KV_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
+_PROSE_NL_KV_PATTERNS = [
     (
-        "learning_rate",
+        key,
         re.compile(
-            r"\blearning\s+rate\s*(?:of|is|was|=|:|set\s+to)?\s*\$?([+-]?\d+(?:\.\d+)?(?:\s*[×xX\*]\s*10\s*\^\s*\{?[+-]?\d+\}?|[eE][+-]?\d+))\b",
+            rf"{label}\s*(?:of|is|was(?:\s+set\s+to)?|=|:|set\s+to|设为|设置为|为)?\s*"
+            rf"\$?({SCIENTIFIC_VALUE_PATTERN})\$?{SCIENTIFIC_TOKEN_END}",
             re.IGNORECASE,
         ),
-    ),
-    (
-        "batch_size",
-        re.compile(r"\bbatch\s+size\s*(?:of|is|was|=|:|set\s+to)\s*(\d+)\b", re.IGNORECASE),
-    ),
-    (
-        "weight_decay",
-        re.compile(
-            r"\bweight\s+decay\s*(?:of|is|was|=|:|set\s+to)\s*\$?([+-]?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)\b",
-            re.IGNORECASE,
-        ),
-    ),
-    (
-        "dropout",
-        re.compile(r"\bdropout(?:\s+rate|\s+probability)?\s*(?:of|is|was|=|:|set\s+to)\s*(\d+(?:\.\d+)?%?)\b", re.IGNORECASE),
-    ),
+    )
+    for key, label in (
+        ("learning_rate", r"(?:\blearning\s+rate|学习率)"),
+        ("batch_size", r"\bbatch\s+size"),
+        ("weight_decay", r"\bweight\s+decay"),
+        ("dropout", r"\bdropout(?:\s+rate|\s+probability)?"),
+        ("random_seed", r"(?:\brandom\s+seed|随机种子)"),
+    )
 ]
 
 
@@ -1311,6 +1394,7 @@ def _extract_prose_and_kv_lines(
     location_type: str | None = None,
     exact_locator: str | None = None,
 ) -> None:
+    collector.scan_budget_parity("\n".join(lines))
     single_seeds_seen: list[tuple[int, str]] = []
     multi_seed_recorded = False
 
@@ -1428,14 +1512,15 @@ def _extract_prose_and_kv_lines(
         inline_keys_emitted: set[str] = set()
         for m_kv in _INLINE_KV_RE.finditer(s):
             rk, rv = m_kv.group(1), m_kv.group(2)
+            rv = rv.strip("$")
             canon = canonicalize_param_key(rk)
             if is_metric_tick and canon in ("learning_rate", "epochs"):
                 continue
+            inline_keys_emitted.add(canon)
             if canon == "random_seed" and rv.isdigit():
                 single_seeds_seen.append((int(rv), loc))
                 continue
             _, _, def_unit = get_param_display_meta(canon)
-            inline_keys_emitted.add(canon)
             emit(
                 fact_type="parameter",
                 canonical_key=canon,
@@ -1455,6 +1540,9 @@ def _extract_prose_and_kv_lines(
                 continue
             for m_nl in nl_pat.finditer(s):
                 rv = m_nl.group(1).strip()
+                if nl_canon == "random_seed" and rv.isdigit():
+                    single_seeds_seen.append((int(rv), loc))
+                    continue
                 _, _, def_unit = get_param_display_meta(nl_canon)
                 emit(
                     fact_type="parameter",
@@ -1474,11 +1562,12 @@ def _extract_prose_and_kv_lines(
         stage_scope = f"stage:{stage_match.group(1).lower()}" if stage_match else f"line_{idx}"
 
         for m_t in _TEMP_VAL_RE.finditer(s):
+            temperature = m_t.group(1).replace("−", "-")
             emit(
                 fact_type="parameter",
                 canonical_key="temperature",
                 raw_key="temperature",
-                value=float(m_t.group(1)) if "." in m_t.group(1) else int(m_t.group(1)),
+                value=float(temperature) if "." in temperature else int(temperature),
                 unit=m_t.group(2),
                 target_scope=stage_scope,
                 source_file=rel_file,
@@ -1630,6 +1719,7 @@ def _extract_table_file(path: Path, rel_file: str, collector: FactCollector, war
     if text is None:
         warnings.append({"file": rel_file, "reason": warn or "Unreadable table file"})
         return
+    collector.scan_budget_parity(text)
     suffix = path.suffix.lower()
     lines = text.splitlines()
 
@@ -1715,8 +1805,8 @@ def _reconcile_conflicts(facts: list[dict[str, Any]]) -> tuple[list[dict[str, An
         if f["fact_type"] != "parameter":
             continue
         scope = f["target_scope"]
-        # Collapse function/training/global scopes for primary ML hyperparameters so cross-file checks trigger
-        if scope.startswith("func:") or scope in ("training", "scheduler"):
+        # Group the primary training defaults with runtime parameters.
+        if scope.startswith("func:") or scope == "training":
             scope_bucket = "global"
         else:
             scope_bucket = scope
@@ -1832,6 +1922,7 @@ def _detect_missing_gaps(
     language: str,
     facts: list[dict[str, Any]],
     extraction_warnings: list[dict[str, str]],
+    has_budget_parity: bool,
 ) -> list[dict[str, Any]]:
     """Identify domain-appropriate missing reproducibility slots."""
     gaps: list[dict[str, Any]] = []
@@ -1917,10 +2008,7 @@ def _detect_missing_gaps(
                 "Provide exact Python, core framework, and CUDA/driver versions.",
                 "请补充 Python、核心计算框架及 CUDA/驱动的确切版本号。",
             )
-        has_budget_parity = bool(
-            re.search(r"\b(same\s+budget|matched\s+hyperparameter|equal\s+epochs|identical\s+splits|同预算|相同训练轮数)\b", all_snippets)
-        )
-        if not has_budget_parity:
+        if not has_budget_parity and not _BUDGET_PARITY_RE.search(all_snippets):
             add_gap(
                 "baseline_budget_parity",
                 "high",
@@ -2008,10 +2096,10 @@ def run_extraction(input_dir: Path, work_dir: Path) -> tuple[dict[str, Any], dic
         cat = entry["category"]
         if cat == "meta_contract":
             continue
+        non_meta_file_count += 1
         full_path = input_dir / rel_file
         if not entry.get("readable", True):
             continue
-        non_meta_file_count += 1
 
         suffix = full_path.suffix.lower()
         if cat == "structured_material":
@@ -2112,13 +2200,22 @@ def run_extraction(input_dir: Path, work_dir: Path) -> tuple[dict[str, Any], dic
         manifest.get("language", "en"),
         collector.facts,
         extraction_warnings,
+        collector.has_budget_parity,
     )
 
+    warnings_by_file = {warning["file"] for warning in extraction_warnings}
+    has_parsed_material = bool(collector.facts or (not non_meta_file_count and manifest.get("task_instructions", "").strip()))
+    has_parsed_material = has_parsed_material or any(
+        entry.get("readable") and entry["category"] not in ("meta_contract", "other")
+        and entry["relative_path"] not in warnings_by_file
+        for entry in manifest.get("files", [])
+    )
     extracted_payload = {
         "schema_version": "1.0.0",
         "generated_at": utc_now_iso(),
         "case_id": manifest["case_id"],
         "domain_profile": manifest["domain_profile"],
+        "parse_status": input_parse_status(has_parsed_material, extraction_warnings),
         "total_facts": len(collector.facts),
         "reconciled_parameters": reconciled_params,
         "facts": collector.facts,
