@@ -492,7 +492,7 @@ def main() -> int:
     parser.add_argument("--change-records", type=Path, default=None, help="Optional JSON list of explicit change records")
     parser.add_argument("--contract-values", type=Path, default=None, help="Optional JSON dict of explicit output_contract field values/answers")
     parser.add_argument("--export-docx", type=Path, default=None, help="Optional explicit .docx export path (also renders PDF/PNG preview when available)")
-    parser.add_argument("--allow-partial", action="store_true", help="Allow exporting honest partial deliverables cleanly (default behavior)")
+    parser.add_argument("--allow-partial", action="store_true", help="Allow exporting honest partial deliverables with exit code 0 even if combined with --strict")
     parser.add_argument("--strict", action="store_true", help="Exit with code 1 if audit has unresolved CRITICAL/ERROR defects")
     parser.add_argument("--output-dir", type=Path, default=Path("/app/output"), help="Final output directory (default: /app/output)")
     args = parser.parse_args()
@@ -885,6 +885,46 @@ def main() -> int:
             })
     uncertainty_bounded = uncertainty_all[:60]
 
+    # Build bounded structured missing_information list ({field, reason_code, detail}; [] when complete)
+    missing_information_all: List[Dict[str, str]] = []
+    if total_extracted_units == 0 or m["in_scope_units"] == 0:
+        missing_information_all.append({
+            "field": "units",
+            "reason_code": "missing_source_input",
+            "detail": "No translatable in-scope units were extracted from the source document.",
+        })
+    for item in audit_report.get("manual_review_items", []):
+        tags = set(item.get("tags") or [])
+        reason = item.get("reason") or ""
+        uid = str(item.get("unit_id") or "source_unit")
+        excerpt = str(item.get("excerpt") or "")[:160]
+        if reason == "image_only_source" or "[IMAGE_ONLY]" in tags:
+            missing_information_all.append({
+                "field": uid,
+                "reason_code": "image_only_source",
+                "detail": excerpt or f"Image-only unit {uid} lacks an extractable text layer.",
+            })
+        elif reason == "ocr_low_confidence" or "[OCR_LOW_CONFIDENCE]" in tags:
+            missing_information_all.append({
+                "field": uid,
+                "reason_code": "ocr_low_confidence",
+                "detail": excerpt or f"OCR low-confidence unit {uid} requires visual verification.",
+            })
+        elif tags & {"[UNVERIFIED]", "[TRUNCATED_SOURCE]"}:
+            missing_information_all.append({
+                "field": uid,
+                "reason_code": "unverified_or_truncated_source",
+                "detail": excerpt or f"Source unit {uid} flagged {', '.join(sorted(tags))}.",
+            })
+    for iss in audit_report.get("issues", []):
+        if iss.get("code") in ("MISSING_UNIT", "EMPTY_TRANSLATION", "UNTRANSLATED_LEAKAGE", "BATCH_PARSE_ERROR"):
+            missing_information_all.append({
+                "field": str(iss.get("unit_id") or iss.get("batch_id") or "translations"),
+                "reason_code": str(iss["code"]).lower(),
+                "detail": str(iss.get("message") or "")[:200],
+            })
+    missing_information_bounded = missing_information_all[:60]
+
     # Provenance sources list
     src_meta = units_doc.get("source_file", {})
     sources_list = [
@@ -1022,6 +1062,7 @@ def main() -> int:
         "glossary_summary": glossary_summary,
         "sources": sources_list,
         "uncertainty": uncertainty_bounded,
+        "missing_information": missing_information_bounded,
         "change_records": change_records[:40],
         "updated_at": utc_now_iso(),
     }
@@ -1069,8 +1110,26 @@ def main() -> int:
         uncertainty_all.append(leak_record)
         if isinstance(final_result.get("uncertainty"), list):
             final_result["uncertainty"].append(leak_record)
+        for leak_field in contract_leaks:
+            mi_rec = {
+                "field": leak_field,
+                "reason_code": "contract_placeholder_leak",
+                "detail": f"Unresolved output_contract placeholder detected on field '{leak_field}'.",
+            }
+            missing_information_all.append(mi_rec)
+            if isinstance(final_result.get("missing_information"), list):
+                final_result["missing_information"].append(mi_rec)
+        if isinstance(final_result.get("missing_information"), str):
+            final_result["missing_information"] = (
+                leak_detail
+                if final_result["missing_information"] in ("", "No missing information")
+                else f"{final_result['missing_information']}; {leak_detail}"
+            )
         if "needs_human_review" in final_result:
             final_result["needs_human_review"] = True
+        for bool_alias in ("verification_passed", "verified", "passed", "audit_passed", "audit_clean"):
+            if bool_alias in final_result and isinstance(final_result[bool_alias], bool):
+                final_result[bool_alias] = False
 
     result_path = args.output_dir / "result.json"
     write_json(result_path, final_result)
@@ -1092,13 +1151,15 @@ def main() -> int:
         "uncertainty_count": len(uncertainty_all),
     }, ensure_ascii=False, indent=2))
 
-    if args.strict and (not m["passed"] or bool(contract_leaks)):
-        if contract_leaks:
-            print(
-                f"ERROR: Unresolved output_contract placeholder leak(s) detected: {', '.join(contract_leaks)}. "
-                "Supply concrete values via --contract-values or populate required fields before strict export.",
-                file=sys.stderr,
-            )
+    strict_fail = bool(args.strict and not args.allow_partial and (not m["passed"] or bool(contract_leaks)))
+    if contract_leaks:
+        level = "ERROR" if strict_fail else "WARNING"
+        print(
+            f"{level}: Unresolved output_contract placeholder leak(s) detected: {', '.join(contract_leaks)}. "
+            "Supply concrete values via --contract-values or populate required fields before strict export.",
+            file=sys.stderr,
+        )
+    if strict_fail:
         return 1
     return 0
 

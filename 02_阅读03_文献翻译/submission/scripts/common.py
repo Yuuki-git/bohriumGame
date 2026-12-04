@@ -60,23 +60,39 @@ _SIMPLE_UNITS = (
 
 _UNIT_TOKEN = rf"(?:{_SIMPLE_UNITS}|m|g|h|s|L|cm|mm|mol|kg|min|hr|d|K)"
 _UNIT_EXP = r"(?:\^?\s*\{?[\-−]?\d+\}?|[⁻⁺]?[⁰¹²³⁴⁵⁶⁷⁸⁹]+)"
+_SUP_TRANS = str.maketrans("⁰¹²³⁴⁵⁶⁷⁸⁹⁻⁺", "0123456789-+")
+_SUP_SEQ_RE = re.compile(r"([⁻⁺]?[⁰¹²³⁴⁵⁶⁷⁸⁹]+)")
+
+_SCI_SUFFIX_PART = (
+    r"(?:"
+    r"\s*(?:[×xX]|\\times)\s*10(?:\^?\s*\{?[\-−+]?\d+\}?|[⁻⁺]?[⁰¹²³⁴⁵⁶⁷⁸⁹]+)"
+    r"|[eE][\-−+]?\d+"
+    r"|\^\s*\{?[\-−+]?\d+\}?"
+    r"|[⁻⁺]?[⁰¹²³⁴⁵⁶⁷⁸⁹]+"
+    r")"
+)
 
 _UNIT_AFTER_NUM_RE = re.compile(
-    rf"(?:(?:\d+(?:\.\d+)?)\s*(?:(?:±|\+/-)\s*\d+(?:\.\d+)?)?\s*)"
+    rf"(?:(?:\d+(?:\.\d+)?)\s*(?:(?:±|\+/-)\s*\d+(?:\.\d+)?)?(?:{_SCI_SUFFIX_PART})?\s*)"
     rf"((?:{_SIMPLE_UNITS})(?:{_UNIT_EXP})?"
     rf"(?:(?:\s*[·⋅/]\s*{_UNIT_TOKEN}(?:{_UNIT_EXP})?)|(?:\s+{_UNIT_TOKEN}{_UNIT_EXP})){{0,3}})"
     rf"(?![A-Za-z])"
 )
 
 _PVALUE_RE = re.compile(
-    r"(?<![A-Za-z])([pP]\s*(?:<=|>=|≤|≥|<|>|=|＜|＞|＝)\s*0?\.\d+(?:[eE][\-−+]?\d+)?|"
-    r"[pP]\s*(?:<=|>=|≤|≥|<|>|=|＜|＞|＝)\s*\d+(?:\.\d+)?\s*(?:[×xX]|\\times)\s*10(?:\^?\{?[\-−]?\d+\}?|[⁻⁺]?[⁰¹²³⁴⁵⁶⁷⁸⁹]+)|"
+    r"(?<![A-Za-z])("
+    r"[pP]\s*(?:<=|>=|≤|≥|<|>|=|＜|＞|＝)\s*(?:"
+    r"\d+(?:\.\d+)?\s*(?:[×xX]|\\times)\s*10(?:\^?\s*\{?[\-−+]?\d+\}?|[⁻⁺]?[⁰¹²³⁴⁵⁶⁷⁸⁹]+)|"
+    r"10(?:\^\s*\{?[\-−+]?\d+\}?|[⁻⁺]?[⁰¹²³⁴⁵⁶⁷⁸⁹]+)|"
+    r"\d+(?:\.\d+)?[eE][\-−+]?\d+|"
+    r"0?\.\d+(?:[eE][\-−+]?\d+)?"
+    r")|"
     r"[Rr]\^?\{?2\}?\s*(?:=|＝)\s*0?\.\d+)"
 )
 
 
 def normalize_pvalue_str(raw: str) -> str:
-    """Normalize whitespace, fullwidth math operators, and surrounding $ for p-value / R^2 comparison."""
+    """Normalize whitespace, fullwidth math operators, scientific notation, and surrounding $ for p-value / R^2 comparison."""
     s = re.sub(r"\s+", "", raw or "")
     s = (
         s.replace("$", "")
@@ -90,12 +106,20 @@ def normalize_pvalue_str(raw: str) -> str:
         .replace("{", "")
         .replace("}", "")
     )
+    s = re.sub(
+        r"(<=|>=|<|>|=)(\d+(?:\.\d+)?(?:[×xX]10(?:\^?[\-+]?\d+|[⁻⁺]?[⁰¹²³⁴⁵⁶⁷⁸⁹]+)|[eE][\-+]?\d+)|10(?:\^[\-+]?\d+|[⁻⁺]?[⁰¹²³⁴⁵⁶⁷⁸⁹]+))",
+        lambda m: f"{m.group(1)}{canonicalize_number(m.group(2))}",
+        s,
+    )
     return s.lower()
 
 _PERCENT_RE = re.compile(r"(?<![\w.])([\-−+]?\d+(?:,\d{3})*(?:\.\d+)?\s*(?:%|wt%|vol%|at%|mol%))")
 
 _SCI_NUM_RE = re.compile(
-    r"(?<![A-Za-z0-9.])([\-−+]?\d+(?:\.\d+)?\s*(?:(?:[×xX]|\\times)\s*10(?:\^?\{?[\-−+]?\d+\}?|[⁻⁺]?[⁰¹²³⁴⁵⁶⁷⁸⁹]+)|[eE][\-+]?\d+))"
+    r"(?<![A-Za-z0-9.])("
+    r"[\-−+]?\d+(?:\.\d+)?\s*(?:(?:[×xX]|\\times)\s*10(?:\^?\s*\{?[\-−+]?\d+\}?|[⁻⁺]?[⁰¹²³⁴⁵⁶⁷⁸⁹]+)|[eE][\-−+]?\d+)|"
+    r"[\-−+]?10(?:\^\s*\{?[\-−+]?\d+\}?|[⁻⁺]?[⁰¹²³⁴⁵⁶⁷⁸⁹]+)"
+    r")"
 )
 
 _UNCERTAINTY_NUM_RE = re.compile(
@@ -475,14 +499,17 @@ def split_sentences(text: str, lang: Optional[str] = None) -> List[Dict[str, Any
 
 
 def canonicalize_number(raw: str) -> str:
-    """Canonicalize numeric tokens (including LaTeX scientific notation) for cross-lingual comparison."""
+    """Canonicalize numeric tokens (including LaTeX/Unicode scientific notation & bare 10^k) for cross-lingual comparison."""
     s = raw.strip()
     s = s.replace(",", "").replace("−", "-").replace("–", "-").replace(" ", "")
     s = s.replace("\\times", "x").replace("×", "x").replace("X", "x")
-    sup_map = str.maketrans("⁰¹²³⁴⁵⁶⁷⁸⁹⁻⁺", "0123456789-+")
-    s = s.translate(sup_map)
+    # Convert Unicode superscript exponents before translation so 10³ becomes 10^3 (not 103)
+    s = _SUP_SEQ_RE.sub(lambda m: "^" + m.group(1).translate(_SUP_TRANS), s)
     s = re.sub(r"x10\^?\{?([\-+]?\d+)\}?", r"e\1", s)
-    return s.lower()
+    s = re.sub(r"^([\-+]?)10\^\{?([\-+]?\d+)\}?$", r"\g<1>1e\2", s)
+    s = s.lower()
+    s = re.sub(r"e\+(\d+)", r"e\1", s)
+    return s
 
 
 def _dedupe_preserve(items: Iterable[str]) -> List[str]:
@@ -848,7 +875,7 @@ def extract_custom_output_requests(case_data: Optional[Dict[str, Any]], task_tex
 
 
 _PLACEHOLDER_SENTINELS = {
-    "TBD", "TODO", "TBA", "N/A", "NA", "<FILL>", "STRING", "STR", "TEXT",
+    "TBD", "TODO", "FIXME", "TBA", "N/A", "NA", "<FILL>", "STRING", "STR", "TEXT",
     "NONE", "NULL", "NIL", "BOOLEAN", "BOOL", "NUMBER", "INT", "INTEGER",
     "FLOAT", "OBJECT", "ARRAY", "LIST", "DICT", "JSON", "MARKDOWN", "PATH",
     "FILE", "FILEPATH", "URL", "ANY", "PLACEHOLDER", "EMPTY", "PENDING",
@@ -857,7 +884,7 @@ _PLACEHOLDER_SENTINELS = {
 }
 
 _EN_TEMPLATE_PREFIX_RE = re.compile(
-    r"^(?:path\s+to|file\s+path\s+(?:to|for|of)|list\s+of|array\s+of|dict\s+of|map\s+of|"
+    r"^(?:(?:brief|short|concise)\s+)?(?:path\s+to|file\s+path\s+(?:to|for|of)|list\s+of|array\s+of|dict\s+of|map\s+of|"
     r"object\s+containing|summary\s+of|description\s+of|boolean\s+(?:indicating|flag)|"
     r"string\s+(?:indicating|describing)|optional\s+|required\s+|enter\s+|insert\s+|fill\s+in\s+)",
     re.IGNORECASE,
@@ -903,13 +930,83 @@ _GLOSSARY_LIST_FIELDS = {
 }
 
 
-def _is_placeholder_value(val: Any) -> bool:
-    """Detect unfilled template placeholders while strictly preserving real literal evaluation tokens."""
+def _is_strict_sentinel_str(val: str) -> bool:
+    """Return True only for unambiguous placeholder sentinels (TBD/TODO/FIXME/<...>/{{...}}/a|b/type names)."""
+    s = val.strip()
+    if not s:
+        return False
+    # Preserve chemical element symbol "Na" (sodium) while catching uppercase "NA" / "N/A"
+    if s == "Na":
+        return False
+    if s.upper() in _PLACEHOLDER_SENTINELS:
+        return True
+    if s in ("...", "…", "……", "---"):
+        return True
+    if re.fullmatch(r"<[^<>]{1,120}>", s):
+        return True
+    if re.fullmatch(r"\{\{[^{}]{1,120}\}\}", s):
+        return True
+    if re.fullmatch(r"\[(?:TODO|TBD|FIXME|FILL|PLACEHOLDER|STRING|待填|待补充)[^\]]*\]", s, re.I):
+        return True
+    # Pipe-delimited enum spec (e.g. "completed|partial|blocked"), excluding Markdown table rows "| a | b |"
+    if "|" in s and not s.startswith("|") and not s.endswith("|") and len(s) <= 160:
+        parts = [p.strip() for p in s.split("|")]
+        if len(parts) >= 2 and all(
+            0 < len(p) <= 32 and re.fullmatch(r"[A-Za-z0-9_\u4e00-\u9fff\- ]+", p)
+            for p in parts
+        ):
+            return True
+    return False
+
+
+def _contains_strict_sentinel(val: Any) -> bool:
+    """Recursively detect any explicit placeholder sentinel string inside nested containers."""
+    if isinstance(val, str):
+        return _is_strict_sentinel_str(val)
+    if isinstance(val, list):
+        return any(_contains_strict_sentinel(item) for item in val)
+    if isinstance(val, dict):
+        return any(_contains_strict_sentinel(v) for v in val.values())
+    return False
+
+
+def _is_strict_placeholder_value(val: Any) -> bool:
+    """Strictly detect unfilled values or explicit placeholder sentinels without flagging real prose.
+
+    For non-empty lists, flags if ANY element is a strict placeholder (e.g. ['real entry', 'TBD']).
+    For non-empty dicts, flags if ANY nested value contains an explicit sentinel (e.g. {'ok': 'real', 'missing': 'TBD'})
+    or if ALL values are empty/strict placeholders (e.g. {'a': None, 'b': ''}).
+    """
     if val is None:
         return True
     if isinstance(val, bool):
         return False
-    if val == "" or val == [] or val == {}:
+    if isinstance(val, (int, float)):
+        return False
+    if isinstance(val, str):
+        s = val.strip()
+        if not s:
+            return True
+        return _is_strict_sentinel_str(s)
+    if isinstance(val, list):
+        if not val:
+            return True
+        return any(_is_strict_placeholder_value(item) for item in val)
+    if isinstance(val, dict):
+        if not val:
+            return True
+        if _contains_strict_sentinel(val):
+            return True
+        return all(_is_strict_placeholder_value(v) for v in val.values())
+    return False
+
+
+def _is_placeholder_value(val: Any) -> bool:
+    """Detect template defaults (strict sentinels + EN/ZH schema descriptions) on case.json output_contract.
+
+    Intended ONLY for inspecting `case.json` template defaults—never triggered standalone on Agent prose.
+    """
+    if _is_strict_placeholder_value(val):
         return True
     if isinstance(val, list):
         return all(_is_placeholder_value(item) for item in val)
@@ -917,26 +1014,6 @@ def _is_placeholder_value(val: Any) -> bool:
         return all(_is_placeholder_value(v) for v in val.values())
     if isinstance(val, str):
         s = val.strip()
-        if not s:
-            return True
-        if s.upper() in _PLACEHOLDER_SENTINELS:
-            return True
-        if s in ("...", "…", "……", "---"):
-            return True
-        if re.fullmatch(r"<[^<>]{1,120}>", s):
-            return True
-        if re.fullmatch(r"\{\{[^{}]{1,120}\}\}", s):
-            return True
-        if re.fullmatch(r"\[(?:TODO|TBD|FILL|PLACEHOLDER|STRING|待填|待补充)[^\]]*\]", s, re.I):
-            return True
-        # Pipe-delimited enum spec (e.g. "completed|partial|blocked"), excluding Markdown table rows "| a | b |"
-        if "|" in s and not s.startswith("|") and not s.endswith("|") and len(s) <= 160:
-            parts = [p.strip() for p in s.split("|")]
-            if len(parts) >= 2 and all(
-                0 < len(p) <= 32 and re.fullmatch(r"[A-Za-z0-9_\u4e00-\u9fff\- ]+", p)
-                for p in parts
-            ):
-                return True
         # Never treat concrete filesystem paths, digits/measurements, or hyphen/underscore evaluator slugs as placeholders
         if s.startswith("/") or re.match(r"^[A-Za-z]:[\\/]", s):
             return False
@@ -944,7 +1021,7 @@ def _is_placeholder_value(val: Any) -> bool:
             return False
         if re.search(r"\d", s) or "=" in s or "%" in s:
             return False
-        # EN descriptive schema template strings (e.g. "bilingual markdown translation", "path to glossary")
+        # EN descriptive schema template strings (e.g. "bilingual markdown translation", "Brief summary of translation")
         if len(s) <= 120 and not re.search(r"[\u4e00-\u9fff]", s):
             clean_en = s.rstrip(".")
             if _EN_TEMPLATE_PREFIX_RE.match(clean_en):
@@ -957,6 +1034,31 @@ def _is_placeholder_value(val: Any) -> bool:
             if "。" not in s and "：" not in s and ":" not in s:
                 if _ZH_TEMPLATE_TOPIC_RE.search(s) and _ZH_TEMPLATE_TYPE_RE.search(s):
                     return True
+    return False
+
+
+def _get_contract_default_val(contract: Any, field_name: str) -> Any:
+    if isinstance(contract, dict) and field_name in contract and field_name not in _CONTRACT_SCHEMA_META_KEYS:
+        return contract[field_name]
+    return None
+
+
+def _has_contract_placeholder_leak(val: Any, default_val: Any = None) -> bool:
+    """Two-tier leak check: strict sentinels anywhere, or unchanged case.json template defaults."""
+    if _is_strict_placeholder_value(val):
+        return True
+    if default_val is not None:
+        if val == default_val and _is_placeholder_value(default_val):
+            return True
+        if isinstance(val, dict) and isinstance(default_val, dict):
+            for k, dv in default_val.items():
+                if k in val and _has_contract_placeholder_leak(val[k], dv):
+                    return True
+        elif isinstance(val, list) and isinstance(default_val, list):
+            if len(default_val) == 1 and isinstance(default_val[0], (dict, str)):
+                for item in val:
+                    if _has_contract_placeholder_leak(item, default_val[0]):
+                        return True
     return False
 
 
@@ -1044,7 +1146,8 @@ def find_contract_placeholder_leaks(
                 continue
             if low_name in _GLOSSARY_LIST_FIELDS and has_zero_locked_terms:
                 continue
-        if _is_placeholder_value(val):
+        default_val = _get_contract_default_val(contract, field_name)
+        if _has_contract_placeholder_leak(val, default_val):
             leaks.append(field_name)
     return _dedupe_preserve(leaks)
 
@@ -1129,6 +1232,9 @@ def preserve_output_contract(
     glossary_summary = payload.get("glossary_summary")
     sources_val = payload.get("sources") or []
     uncertainty_val = payload.get("uncertainty") or []
+    missing_info_val = payload.get("missing_information")
+    if missing_info_val is None:
+        missing_info_val = uncertainty_val
     changes_val = payload.get("change_records") or []
     compact_pairs = ctx.get("compact_bilingual_pairs")
     glossary_list = ctx.get("glossary_list")
@@ -1139,6 +1245,15 @@ def preserve_output_contract(
     needs_human_review_val = ctx.get("needs_human_review")
     if needs_human_review_val is None:
         needs_human_review_val = bool(manual_review_list or uncertainty_val or case_status_val != "completed")
+    verif_passed_val = (
+        verification_obj.get("status") == "pass"
+        if isinstance(verification_obj, dict) and "status" in verification_obj
+        else (
+            bool(audit_metrics.get("passed"))
+            if isinstance(audit_metrics, dict) and "passed" in audit_metrics
+            else (case_status_val == "completed")
+        )
+    )
 
     semantic_aliases: Dict[str, Dict[str, Any]] = {
         "translation": {
@@ -1218,6 +1333,11 @@ def preserve_output_contract(
         "quality_metrics": {"dict": audit_metrics, "default": audit_metrics},
         "verification": {"dict": verification_obj or audit_metrics, "str": audit_md, "default": verification_obj or audit_metrics},
         "verification_report": {"dict": verification_obj or audit_metrics, "str": audit_md, "default": verification_obj or audit_metrics},
+        "verification_passed": {"bool": verif_passed_val, "default": verif_passed_val},
+        "verified": {"bool": verif_passed_val, "default": verif_passed_val},
+        "passed": {"bool": verif_passed_val, "default": verif_passed_val},
+        "audit_passed": {"bool": verif_passed_val, "default": verif_passed_val},
+        "audit_clean": {"bool": verif_passed_val, "default": verif_passed_val},
         "needs_human_review": {"bool": needs_human_review_val, "default": needs_human_review_val},
         "parse_status": {"str": parse_status_val, "default": parse_status_val},
         "case_status": {"str": case_status_val, "default": case_status_val},
@@ -1242,9 +1362,9 @@ def preserve_output_contract(
         "limitations": {"list": uncertainty_val, "default": uncertainty_val},
         "issues": {"list": uncertainty_val, "default": uncertainty_val},
         "missing_information": {
-            "list": uncertainty_val,
-            "str": "; ".join(str(x.get("detail", "")) for x in uncertainty_val[:5]) if uncertainty_val else "None",
-            "default": uncertainty_val,
+            "list": missing_info_val,
+            "str": "; ".join(str(x.get("detail", "")) for x in missing_info_val[:5]) if missing_info_val else "No missing information",
+            "default": missing_info_val,
         },
         "evidence": {"list": evidence_list, "default": evidence_list},
         "evidence_map": {
@@ -1264,7 +1384,7 @@ def preserve_output_contract(
 
     for field_name, tmpl_val in contract_templates.items():
         cur_val = result.get(field_name)
-        if not _is_placeholder_value(cur_val):
+        if not (_is_strict_placeholder_value(cur_val) or (cur_val == tmpl_val and _is_placeholder_value(tmpl_val))):
             continue
         alias_opts = semantic_aliases.get(field_name) or semantic_aliases.get(field_name.lower())
         if alias_opts:
@@ -1288,6 +1408,7 @@ def preserve_output_contract(
     result.setdefault("status", "partial")
     result.setdefault("sources", [])
     result.setdefault("uncertainty", [])
+    result.setdefault("missing_information", [])
     result.setdefault("change_records", [])
 
     return result

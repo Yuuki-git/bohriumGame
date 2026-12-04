@@ -108,8 +108,8 @@ python3 -B /skills/weekly-skill/scripts/translate_workflow.py export \
 
 Verify `/app/output/result.json` and paired deliverables before completion:
 - **7-Check `verification` Ledger**: `verification.status == "pass"` across `unit_bijection`, `terminology_lock`, `protected_tokens`, `polarity_and_limitation`, `length_and_completeness`, `uncertainty_honesty`, and `output_contract_integrity`.
-- **Zero Placeholder Leaks**: `export --strict` exits `1` if any contract-declared field still holds an unfilled placeholder (`None`, `""`, `TBD`, `<...>`, `["string"]`, `[{}]`, `"completed|partial|blocked"`, or descriptive schema text), while preserving literal evaluator tokens verbatim.
-- **Decoupled Status & Compact Size**: Confirm `status`, `parse_status` (`ok`/`partial_ocr`/`partial_image_only`/`failed`), `case_status`, `sources`, `uncertainty`, `change_records`, and compact `result.json` (~12–15 KB default, `< 60 KB`; full bilingual text lives in `bilingual_translation.md/.json`).
+- **Zero Placeholder Leaks**: `export --strict` exits `1` if any contract-declared field still holds an unfilled placeholder (`None`, `""`, `TBD`, `<...>`, `["string"]`, `[{}]`, `"completed|partial|blocked"`, or unchanged template text), while preserving real prose and literal evaluator tokens verbatim.
+- **Decoupled Status & Compact Size**: Confirm `status`, `parse_status` (`ok`/`partial`/`partial_ocr`/`partial_image_only`/`failed`), `case_status`, `sources`, `uncertainty`, `missing_information`, `change_records`, and compact `result.json` (~12–15 KB default, `< 60 KB`; full bilingual text lives in `bilingual_translation.md/.json`).
 - **Hedging Ladder**: `uncertain/尚不清楚 < may/可能 < suggest/indicate/提示 < show/demonstrate/表明 < confirm/prove/证实`; **forbid causal escalation of correlation** (`associated with`/`correlated with` must never become `导致`/`证实因果`).
 
 ---

@@ -1,13 +1,15 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
   "title": "Harbor Result Contract",
-  "description": "Final /app/output/result.json contract preserving all original case.json output_contract keys plus case_id, honest status, sources, uncertainty, and change_records.",
+  "description": "Final /app/output/result.json contract preserving all original case.json output_contract keys plus case_id, honest status, sources, uncertainty, missing_information, and change_records.",
   "type": "object",
-  "required": ["case_id", "status", "status_reason", "summary", "sources", "uncertainty", "change_records"],
+  "required": ["case_id", "status", "status_reason", "summary", "sources", "uncertainty", "missing_information", "change_records"],
   "additionalProperties": true,
   "properties": {
     "case_id": { "type": "string" },
     "status": { "type": "string", "enum": ["completed", "partial", "blocked"] },
+    "parse_status": { "type": "string", "enum": ["ok", "partial", "partial_ocr", "partial_image_only", "failed"] },
+    "case_status": { "type": "string", "enum": ["completed", "partial", "blocked"] },
     "status_reason": { "type": "string" },
     "summary": { "type": "string" },
     "translation_direction": { "type": "string" },
@@ -29,6 +31,18 @@
     "unit_summary": { "type": "object" },
     "sources": { "type": "array", "items": { "type": "object" } },
     "uncertainty": { "type": "array", "items": { "type": "object" } },
+    "missing_information": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["field", "reason_code", "detail"],
+        "properties": {
+          "field": { "type": "string" },
+          "reason_code": { "type": "string" },
+          "detail": { "type": "string" }
+        }
+      }
+    },
     "change_records": { "type": "array", "items": { "type": "object" } },
     "updated_at": { "type": "string" }
   }

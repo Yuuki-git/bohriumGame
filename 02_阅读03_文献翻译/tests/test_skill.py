@@ -244,8 +244,9 @@ def test_pdf_full_lifecycle_and_fault_injection() -> None:
         assert early_res["case_id"] == "test-pdf-case-001"
         assert early_res["custom_evaluator_token"] == "preserve-me-exact"
         assert early_res["status"] == "partial"
-        assert early_res["parse_status"] == "pending"
+        assert early_res["parse_status"] == "partial"
         assert early_res["case_status"] == "partial"
+        assert early_res["missing_information"] == []
 
         units_doc = json.loads((work_dir / "extracted" / "units.json").read_text(encoding="utf-8"))
         assert units_doc["extraction"]["backend"] == "pymupdf"
@@ -1264,7 +1265,7 @@ def test_harbor_compliance_audit() -> None:
             assert "ILLUSTRATIVE EXAMPLE ONLY" in ep.read_text(encoding="utf-8"), f"Missing example notice in {ep.name}"
 
     gh = (SUBMISSION_DIR / "GITHUB_URL.txt").read_text(encoding="utf-8").splitlines()
-    assert gh and gh[0] == "https://github.com/Yuuki-git/bohriumGame/tree/main/02_%E9%98%85%E8%AF%BB03_%E6%96%87%E7%8C%AE%E7%BF%BB%E8%AF%91/submission", (
+    assert gh and gh[0] == "https://github.com/Yuuki-git/bohriumGame/tree/reading-02-v4/02_%E9%98%85%E8%AF%BB03_%E6%96%87%E7%8C%AE%E7%BF%BB%E8%AF%91/submission", (
         f"GITHUB_URL.txt line 1 modified unexpectedly: {gh}"
     )
     assert len(gh) >= 2 and gh[1].strip() == "SKILL.md", f"GITHUB_URL.txt line 2 modified unexpectedly: {gh}"
@@ -1273,6 +1274,239 @@ def test_harbor_compliance_audit() -> None:
         f"    -> Harbor compliance PASSED: {len(all_files)} pure UTF-8 files (extensions strictly in {sorted(ALLOWED_HARBOR_EXTENSIONS)}), "
         f"{total_bytes / 1024:.1f} KB total (limit: 50 files / 500 KB each / 2048 KB total), 0 symlinks, 0 __pycache__."
     )
+
+
+def test_v4_bug_regressions() -> None:
+    print("[TEST 10] V4 surgical regression suite (prose/nested placeholders, 10^-4 & mol/L sci-notation, --strict --allow-partial + bool aliases, missing_information, malformed case.json)...")
+    sys.path.insert(0, str(SCRIPTS_DIR))
+    from common import (  # type: ignore
+        canonicalize_number,
+        extract_protected_tokens,
+        find_contract_placeholder_leaks,
+        normalize_pvalue_str,
+    )
+
+    # 10a. Bug 1: Zero false positives on real EN/ZH prose; 100% detection on nested TBD & unchanged template defaults
+    assert find_contract_placeholder_leaks(
+        {"translation_notes": "Summary of translation edits applied to main.md."},
+        {"translation_notes": "Brief summary of translation"},
+    ) == []
+    assert find_contract_placeholder_leaks(
+        {"translation_notes": "Brief summary of translation"},
+        {"translation_notes": "Brief summary of translation"},
+    ) == ["translation_notes"]
+    assert find_contract_placeholder_leaks(
+        {"custom_findings": "Description of method section terminology alignment across pages."},
+        {"custom_findings": "Description of findings"},
+    ) == []
+    assert find_contract_placeholder_leaks(
+        {"custom_findings": "Description of method section terminology alignment across pages."},
+        ["custom_findings"],
+    ) == []
+    assert find_contract_placeholder_leaks(
+        {"reviewer_note": "术语表说明"},
+        {"reviewer_note": "待填"},
+    ) == []
+    assert find_contract_placeholder_leaks(
+        {"reviewer_note": "术语表说明"},
+        ["reviewer_note"],
+    ) == []
+    assert find_contract_placeholder_leaks(
+        {"domain_list": ["real entry", "TBD"]},
+        ["domain_list"],
+    ) == ["domain_list"]
+    assert find_contract_placeholder_leaks(
+        {"nested_obj": {"ok": "real value", "missing": "TBD"}},
+        ["nested_obj"],
+    ) == ["nested_obj"]
+    assert find_contract_placeholder_leaks(
+        {"missing_information": ["real gap", "FIXME"]},
+        ["missing_information"],
+    ) == ["missing_information"]
+    assert find_contract_placeholder_leaks(
+        {"missing_information": []},
+        ["missing_information"],
+    ) == []
+    assert find_contract_placeholder_leaks(
+        {"glossary": [{"source_term": "Na", "target_term": "钠", "aliases": []}]},
+        {"glossary": []},
+    ) == []
+
+    # 10b. Bug 2: 10^-4 / 10^{-4} / 10⁻⁴ == 1e-4 & Unicode superscript unit extraction (2.3×10⁻³ mol/L)
+    for eq_tok in ("10^-4", "10^{-4}", "10⁻⁴", "1e-4", "1E-4", "1 × 10^-4"):
+        assert canonicalize_number(eq_tok) == "1e-4", f"canonicalize_number({eq_tok!r}) != '1e-4'"
+    for eq_pos in ("10^3", "10³", "10^{+3}", "1e3", "1e+3"):
+        assert canonicalize_number(eq_pos) == "1e3", f"canonicalize_number({eq_pos!r}) != '1e3'"
+    assert canonicalize_number("103") == "103"
+
+    for pv_raw in ("p < 10^-4", "p < 10^{-4}", "p < 10⁻⁴", "p < 1e-4", "p < 1×10⁻⁴"):
+        assert normalize_pvalue_str(pv_raw) == "p<1e-4", f"normalize_pvalue_str({pv_raw!r}) != 'p<1e-4'"
+
+    t_p_src = extract_protected_tokens("The kinetic difference was significant (p < 10^-4).")
+    t_p_tgt1 = extract_protected_tokens("动力学差异具有统计学意义（p < 1e-4）。")
+    t_p_tgt2 = extract_protected_tokens("动力学差异具有统计学意义（p < 10⁻⁴）。")
+    assert t_p_src["numbers"] == ["1e-4"] and t_p_src["p_values"] == ["p<1e-4"], f"Unexpected src tokens: {t_p_src}"
+    assert t_p_tgt1["numbers"] == ["1e-4"] and t_p_tgt1["p_values"] == ["p<1e-4"], f"Unexpected tgt1 tokens: {t_p_tgt1}"
+    assert t_p_tgt2["numbers"] == ["1e-4"] and t_p_tgt2["p_values"] == ["p<1e-4"], f"Unexpected tgt2 tokens: {t_p_tgt2}"
+
+    t_u_src = extract_protected_tokens("Solution concentration was 2.3 x 10^-3 mol/L.")
+    t_u_tgt1 = extract_protected_tokens("溶液浓度为 2.3×10⁻³ mol/L。")
+    t_u_tgt2 = extract_protected_tokens("溶液浓度为 2.3 × 10^{-3} mol/L。")
+    assert t_u_src["numbers"] == ["2.3e-3"] and t_u_src["units"] == ["mol/L"], f"Unexpected unit src: {t_u_src}"
+    assert t_u_tgt1["numbers"] == ["2.3e-3"] and t_u_tgt1["units"] == ["mol/L"], f"Unexpected unit tgt1: {t_u_tgt1}"
+    assert t_u_tgt2["numbers"] == ["2.3e-3"] and t_u_tgt2["units"] == ["mol/L"], f"Unexpected unit tgt2: {t_u_tgt2}"
+
+    with tempfile.TemporaryDirectory(prefix="lit_trans_v4_") as td:
+        tmp = Path(td)
+
+        # 10c. End-to-end audit + --strict --allow-partial + bool audit aliases + top-level missing_information
+        in_dir = tmp / "case_ok" / "input"
+        w_dir = tmp / "case_ok" / "work"
+        o_dir = tmp / "case_ok" / "output"
+        in_dir.mkdir(parents=True)
+
+        (in_dir / "sci.md").write_text(
+            "# Trace Concentration Kinetics\n\n"
+            "## Results\n\n"
+            "At 2.3 x 10^-3 mol/L, the catalytic turnover increased significantly (p < 10^-4).\n",
+            encoding="utf-8",
+        )
+        contract_v4 = {
+            "case_id": "v4-reg-010",
+            "status": "completed|partial|blocked",
+            "verification_passed": "boolean",
+            "verified": True,
+            "passed": True,
+            "audit_passed": "boolean",
+            "audit_clean": True,
+            "translation_notes": "Brief summary of translation",
+            "custom_findings": "",
+            "reviewer_note": "待填",
+            "domain_list": [],
+        }
+        (in_dir / "case.json").write_text(json.dumps({
+            "case_id": "v4-reg-010",
+            "target_language": "zh",
+            "output_contract": contract_v4,
+        }, ensure_ascii=False, indent=2), encoding="utf-8")
+
+        run_cmd([str(WORKFLOW_PY), "prepare", "--input-dir", str(in_dir), "--work-dir", str(w_dir), "--output-dir", str(o_dir)])
+        boot_res = json.loads((o_dir / "result.json").read_text(encoding="utf-8"))
+        assert boot_res["parse_status"] == "partial" and boot_res["status"] == "partial" and boot_res["case_status"] == "partial"
+        assert boot_res["missing_information"] == []
+
+        run_cmd([str(WORKFLOW_PY), "lock-glossary", "--work-dir", str(w_dir)])
+        units_doc = json.loads((w_dir / "extracted" / "units.json").read_text(encoding="utf-8"))
+        trans_items = []
+        res_uid = None
+        for u in units_doc["units"]:
+            if u["unit_type"] == "title":
+                tgt = "痕量浓度动力学研究"
+            elif u["unit_type"] == "heading":
+                tgt = "结果"
+            else:
+                res_uid = u["unit_id"]
+                # Chinese typographic 2.3×10⁻³ mol/L and p < 1e-4 MUST pass strict audit with 0 errors
+                tgt = "在 2.3×10⁻³ mol/L 浓度下，催化转化频率显著提高（p < 1e-4）。"
+            trans_items.append({"unit_id": u["unit_id"], "target_text": tgt, "rationale": "Verified.", "uncertainty_flags": []})
+        (w_dir / "translations" / "batch_01.json").write_text(
+            json.dumps({"batch_id": "batch_01", "translations": trans_items}, ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+        run_cmd([str(WORKFLOW_PY), "audit", "--work-dir", str(w_dir), "--strict"], expect_rc=0)
+
+        # Negative audit check: mutate exponent and drop mol/L must fail strict audit
+        bad_items = [dict(x) for x in trans_items]
+        for x in bad_items:
+            if x["unit_id"] == res_uid:
+                x["target_text"] = "在 2.3×10⁻³ 浓度下，催化转化频率显著提高（p < 10^-2）。"
+        bad_file = tmp / "bad_sci.json"
+        bad_file.write_text(json.dumps({"batch_id": "batch_01", "translations": bad_items}, ensure_ascii=False), encoding="utf-8")
+        bad_aud_out = tmp / "bad_sci_aud.json"
+        run_cmd([
+            str(AUDIT_PY), "--units", str(w_dir / "extracted" / "units.json"),
+            "--translations-file", str(bad_file), "--out-json", str(bad_aud_out), "--strict",
+        ], expect_rc=1)
+        bad_codes = {i["code"] for i in json.loads(bad_aud_out.read_text(encoding="utf-8"))["issues"]}
+        assert {"PVALUE_MISMATCH", "NUMBER_MISMATCH", "UNIT_MISMATCH"}.issubset(bad_codes), f"Missed sci/unit defects: {bad_codes}"
+
+        # Supply real prose for 3 fields + nested TBD leak on domain_list
+        cv_leaky = w_dir / "cv_leaky.json"
+        cv_leaky.write_text(json.dumps({
+            "translation_notes": "Summary of translation edits applied to main.md.",
+            "custom_findings": "Description of method section terminology alignment across pages.",
+            "reviewer_note": "术语表说明",
+            "domain_list": ["real entry", "TBD"],
+        }, ensure_ascii=False, indent=2), encoding="utf-8")
+
+        # --strict alone MUST exit 1
+        proc_strict = run_cmd([
+            str(WORKFLOW_PY), "export", "--work-dir", str(w_dir), "--output-dir", str(o_dir),
+            "--contract-values", str(cv_leaky), "--strict",
+        ], expect_rc=1)
+        assert "ERROR:" in proc_strict.stderr and "domain_list" in proc_strict.stderr
+
+        # --strict --allow-partial MUST exit 0, emit stderr warning, mark partial/fail, reset all 5 bool aliases to False, and populate missing_information
+        proc_ap = run_cmd([
+            str(WORKFLOW_PY), "export", "--work-dir", str(w_dir), "--output-dir", str(o_dir),
+            "--contract-values", str(cv_leaky), "--strict", "--allow-partial",
+        ], expect_rc=0)
+        assert "WARNING:" in proc_ap.stderr and "domain_list" in proc_ap.stderr
+        res_ap = json.loads((o_dir / "result.json").read_text(encoding="utf-8"))
+        assert res_ap["status"] == "partial" and res_ap["case_status"] == "partial"
+        assert res_ap["verification"]["status"] == "fail"
+        assert res_ap["verification"]["output_contract_integrity"]["unresolved_placeholders"] == ["domain_list"]
+        for bool_k in ("verification_passed", "verified", "passed", "audit_passed", "audit_clean"):
+            assert res_ap[bool_k] is False, f"Expected bool alias {bool_k}=False on contract leak, got {res_ap[bool_k]!r}"
+        assert isinstance(res_ap.get("missing_information"), list)
+        assert any(
+            mi.get("field") == "domain_list" and mi.get("reason_code") == "contract_placeholder_leak" and mi.get("detail")
+            for mi in res_ap["missing_information"]
+        ), f"Expected structured leak entry in missing_information, got {res_ap.get('missing_information')}"
+
+        # Resolve domain_list cleanly -> --strict exits 0, all 5 bool aliases True, top-level missing_information == []
+        cv_clean = w_dir / "cv_clean.json"
+        cv_clean.write_text(json.dumps({
+            "translation_notes": "Summary of translation edits applied to main.md.",
+            "custom_findings": "Description of method section terminology alignment across pages.",
+            "reviewer_note": "术语表说明",
+            "domain_list": ["real entry", "confirmed note"],
+        }, ensure_ascii=False, indent=2), encoding="utf-8")
+        run_cmd([
+            str(WORKFLOW_PY), "export", "--work-dir", str(w_dir), "--output-dir", str(o_dir),
+            "--contract-values", str(cv_clean), "--strict",
+        ], expect_rc=0)
+        res_clean = json.loads((o_dir / "result.json").read_text(encoding="utf-8"))
+        assert res_clean["status"] == "completed" and res_clean["verification"]["status"] == "pass"
+        assert res_clean["missing_information"] == []
+        for bool_k in ("verification_passed", "verified", "passed", "audit_passed", "audit_clean"):
+            assert res_clean[bool_k] is True, f"Expected clean bool alias {bool_k}=True, got {res_clean[bool_k]!r}"
+
+        # 10d. Bug 5: Malformed case.json in case_bootstrap.py (even when a source file exists) -> blocked/failed + warnings + missing_information
+        bad_in = tmp / "case_malformed" / "input"
+        bad_w = tmp / "case_malformed" / "work"
+        bad_o = tmp / "case_malformed" / "output"
+        bad_in.mkdir(parents=True)
+        (bad_in / "case.json").write_text('{"case_id": "broken-json", "target_language": ', encoding="utf-8")
+        (bad_in / "paper.md").write_text("# Valid Paper\n\nSome scientific content.\n", encoding="utf-8")
+
+        run_cmd([
+            str(SCRIPTS_DIR / "case_bootstrap.py"),
+            "--input-dir", str(bad_in), "--work-dir", str(bad_w), "--output-dir", str(bad_o),
+        ], expect_rc=0)
+        bad_manifest = json.loads((bad_w / "manifest.json").read_text(encoding="utf-8"))
+        assert bad_manifest.get("case_json_parse_error"), "Expected case_json_parse_error in manifest"
+        assert any("case.json" in w for w in bad_manifest.get("warnings") or []), f"Expected warning for malformed case.json: {bad_manifest.get('warnings')}"
+        bad_boot_res = json.loads((bad_o / "result.json").read_text(encoding="utf-8"))
+        assert bad_boot_res["status"] == "blocked"
+        assert bad_boot_res["parse_status"] == "failed"
+        assert bad_boot_res["case_status"] == "blocked"
+        assert any(
+            mi.get("field") == "case.json" and mi.get("reason_code") == "malformed_case_json" and mi.get("detail")
+            for mi in bad_boot_res.get("missing_information") or []
+        ), f"Expected malformed_case_json in missing_information: {bad_boot_res.get('missing_information')}"
+
+    print("    -> PASSED (all 5 V4 bugs verified with positive & negative regressions).")
 
 
 def main() -> int:
@@ -1285,7 +1519,8 @@ def main() -> int:
     test_false_positive_fixes_and_hedging_warning()
     test_contract_shapes_placeholder_leaks_and_unpaginated_locations()
     test_harbor_compliance_audit()
-    print("\nALL 9 TEST SUITES PASSED (100%).")
+    test_v4_bug_regressions()
+    print("\nALL 10 TEST SUITES PASSED (100%).")
     return 0
 
 

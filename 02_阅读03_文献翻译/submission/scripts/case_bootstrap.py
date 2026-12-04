@@ -384,13 +384,15 @@ def bootstrap_case(
 
     case_path = input_dir / "case.json"
     case_data: Dict[str, Any] = {}
+    case_json_parse_error: Optional[str] = None
     if case_path.is_file():
         try:
             case_data = read_json(case_path)
             if not isinstance(case_data, dict):
                 case_data = {"raw_case": case_data}
         except Exception as exc:
-            case_data = {"case_json_parse_error": str(exc)}
+            case_json_parse_error = str(exc)
+            case_data = {"case_json_parse_error": case_json_parse_error}
 
     task_path = input_dir / "task.md"
     if not task_path.is_file():
@@ -441,10 +443,28 @@ def bootstrap_case(
         })
 
     warnings: List[str] = []
+    missing_information: List[Dict[str, str]] = []
+    if case_json_parse_error:
+        warnings.append(f"Failed to parse {case_path.name}: {case_json_parse_error}")
+        missing_information.append({
+            "field": "case.json",
+            "reason_code": "malformed_case_json",
+            "detail": f"Malformed case.json could not be parsed: {case_json_parse_error}",
+        })
     if not source_records:
         warnings.append("No source literature files or inline passages discovered in input_dir; specify --source explicitly or inspect /input.")
+        missing_information.append({
+            "field": "sources",
+            "reason_code": "missing_source_input",
+            "detail": "No source literature files or inline passages discovered in input_dir.",
+        })
     if any(r["suffix"] == ".pdf" for r in source_records) and not env["pdf_backends"]:
         warnings.append("PDF input detected but no PDF extraction backend is installed.")
+        missing_information.append({
+            "field": "pdf_extraction",
+            "reason_code": "missing_pdf_backend",
+            "detail": "PDF input detected but no PDF extraction backend is installed.",
+        })
 
     case_id = str(case_data.get("case_id") or input_dir.name or "unknown_case")
 
@@ -456,6 +476,7 @@ def bootstrap_case(
         "work_dir": str(work_dir),
         "output_dir": str(output_dir),
         "case_json_path": str(case_path) if case_path.is_file() else None,
+        "case_json_parse_error": case_json_parse_error,
         "task_md_path": str(task_path) if task_path.is_file() else None,
         "task_excerpt": task_text[:1500],
         "target_lang": target_lang,
@@ -471,26 +492,35 @@ def bootstrap_case(
     }
     write_json(work_dir / "manifest.json", manifest)
 
-    # Save an early honest partial /app/output/result.json checkpoint preserving all output_contract fields + case_id
+    # Save an early honest partial/blocked /app/output/result.json checkpoint preserving all output_contract fields + case_id
     initial_uncertainty = [
         {"type": "bootstrap_warning", "detail": w, "unit_id": None, "page": None}
         for w in warnings
     ]
+    is_blocked = bool(case_json_parse_error) or not source_records
+    if case_json_parse_error and not source_records:
+        status_reason = (
+            f"Malformed case.json ({case_json_parse_error}) and no source literature files or inline passages found in input directory."
+        )
+    elif case_json_parse_error:
+        status_reason = f"Malformed case.json could not be parsed: {case_json_parse_error}"
+    elif not source_records:
+        status_reason = "No source literature files or inline passages found in input directory."
+    else:
+        status_reason = "Case bootstrapped; extraction, glossary locking, translation, and audit pending."
+
     initial_payload = {
         "case_id": case_id,
-        "status": "blocked" if not source_records else "partial",
-        "parse_status": "failed" if not source_records else "pending",
-        "case_status": "blocked" if not source_records else "partial",
-        "status_reason": (
-            "No source literature files or inline passages found in input directory."
-            if not source_records
-            else "Case bootstrapped; extraction, glossary locking, translation, and audit pending."
-        ),
+        "status": "blocked" if is_blocked else "partial",
+        "parse_status": "failed" if is_blocked else "partial",
+        "case_status": "blocked" if is_blocked else "partial",
+        "status_reason": status_reason,
         "summary": "Initial bootstrap checkpoint written before document segmentation and translation.",
         "translation_direction": f"auto->{target_lang}",
         "scope": scope,
         "sources": source_records,
         "uncertainty": initial_uncertainty,
+        "missing_information": missing_information,
         "change_records": [],
         "deliverables": {
             "manifest": str(work_dir / "manifest.json"),

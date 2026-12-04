@@ -93,7 +93,7 @@ Each unit records `page`, `pages`, `section_path`, `section_bucket` (`title|abst
 
 ## 5. Uncertainty Tagging Conventions
 
-Never fabricate unreadable or ambiguous content. Use standardized tags (automatically collected into `manual_review_checklist.md` and `result.json['uncertainty']`):
+Never fabricate unreadable or ambiguous content. Use standardized tags (automatically collected into `manual_review_checklist.md`, `result.json['uncertainty']`, and `result.json['missing_information']`):
 - `[IMAGE_ONLY]` — Scanned page or image-only formula/table without extractable text.
 - `[OCR_LOW_CONFIDENCE]` — OCR-derived text requiring visual verification of digits/terms.
 - `[MANUAL_REVIEW]` — Any span requiring human domain verification.
