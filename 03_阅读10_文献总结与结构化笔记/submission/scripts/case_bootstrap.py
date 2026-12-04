@@ -17,6 +17,8 @@ import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
+sys.dont_write_bytecode = True
+
 SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
@@ -24,7 +26,7 @@ if str(SCRIPT_DIR) not in sys.path:
 from common import (  # noqa: E402
     SUPPORTED_DOC_EXTENSIONS,
     ensure_dir,
-    extract_contract_defaults,
+    extract_contract_spec,
     merge_contract_result,
     probe_environment,
     read_json,
@@ -34,7 +36,62 @@ from common import (  # noqa: E402
     write_json,
 )
 
-RESERVED_INPUT_NAMES = {"case.json", "task.md", "prompt.md", "instructions.md"}
+RESERVED_INPUT_NAMES = {
+    "case.json",
+    "task.md",
+    "prompt.md",
+    "instructions.md",
+    "readme.md",
+    "rubric.json",
+    "schema.json",
+    "metadata.json",
+    "result.json",
+    "output_contract.json",
+    "contract.json",
+    "eval_rubric.json",
+    "grading_rubric.json",
+}
+
+NON_SOURCE_PATH_KEYS = {
+    "output_contract",
+    "output_path",
+    "result_path",
+    "output_dir",
+    "work_dir",
+    "output_files",
+    "expected_outputs",
+    "deliverables",
+    "schema_path",
+    "rubric_path",
+}
+
+_GENERIC_WORKFLOW_RE = re.compile(
+    r"(?:/app/(?:output|work)|result\.json|structured_notes|paper_card|paper\s+card|"
+    r"knowledge_items|knowledge\s+items|condition_boundaries|notes_draft|verification_report|"
+    r"example_case\.json|reporting_status|not_reported|cannot_determine|verification_mode|"
+    r"native\s+section\s+structure|provenance\s+anchors?|verbatim\s+quotes?|"
+    r"\b(?:jsonl|csv|yaml|markdown|json\s+schema|output\s+format|output\s+file|save\s+to|write\s+to|export\s+to)\b|"
+    r"输出格式|结构化笔记|保存至|导出到|原文结构|逐字引用|锚点|核验|校验)",
+    re.IGNORECASE,
+)
+
+_QUESTION_HEADING_RE = re.compile(
+    r"^#{1,6}\s+.*(?:questions?|focus\s+questions?|specific\s+questions?|queries|问题|重点问题|核心问题)",
+    re.IGNORECASE,
+)
+
+_SPECIFIC_CONTENT_Q_RE = re.compile(
+    r"^(?:what|how|why|which|when|where|under\s+what|whether|determine\s+whether|does|do|did|is|are|can|could|should)\b|"
+    r"^(?:请回答|分析.*(?:原因|机制|条件|差异)|说明.*(?:条件|机制|原因|边界))",
+    re.IGNORECASE,
+)
+
+
+def _is_generic_workflow_instruction(text: str) -> bool:
+    """Return True if a task bullet looks like a generic formatting/pipeline directive rather than a content question."""
+    if "?" in text or "？" in text:
+        return False
+    return bool(_GENERIC_WORKFLOW_RE.search(text))
 
 
 def _collect_paths_from_obj(obj: Any, base_dir: Path, found: List[Path]) -> None:
@@ -53,8 +110,8 @@ def _collect_paths_from_obj(obj: Any, base_dir: Path, found: List[Path]) -> None
             _collect_paths_from_obj(item, base_dir, found)
     elif isinstance(obj, dict):
         for k, v in obj.items():
-            # Avoid descending into output_contract defaults
-            if k in {"output_contract"}:
+            # Avoid descending into output_contract defaults or output/result/schema path keys
+            if str(k).strip().lower() in NON_SOURCE_PATH_KEYS:
                 continue
             _collect_paths_from_obj(v, base_dir, found)
 
@@ -72,7 +129,8 @@ def discover_source_files(
         rp = p.resolve()
         if rp in seen or not rp.exists() or not rp.is_file():
             return
-        if rp.name.lower() in RESERVED_INPUT_NAMES:
+        low_name = rp.name.lower()
+        if low_name in RESERVED_INPUT_NAMES or low_name.endswith(".schema.json"):
             return
         if rp.suffix.lower() not in SUPPORTED_DOC_EXTENSIONS:
             return
@@ -122,7 +180,7 @@ def detect_output_language(case_data: Dict[str, Any], task_text: str) -> str:
 
 
 def extract_task_questions(case_data: Dict[str, Any], task_text: str) -> List[Dict[str, str]]:
-    """Extract explicit questions or requirements from case.json and task.md."""
+    """Extract explicit substantive questions from case.json and task.md without injecting workflow boilerplate."""
     questions: List[Dict[str, str]] = []
     seen = set()
 
@@ -141,7 +199,7 @@ def extract_task_questions(case_data: Dict[str, Any], task_text: str) -> List[Di
                 }
             )
 
-    for key in ("questions", "focus_questions", "tasks", "prompts", "subtasks"):
+    for key in ("questions", "focus_questions"):
         val = case_data.get(key)
         if isinstance(val, list):
             for item in val:
@@ -154,19 +212,38 @@ def extract_task_questions(case_data: Dict[str, Any], task_text: str) -> List[Di
         elif isinstance(val, str):
             _add(val, f"case.json:{key}")
 
-    # Parse numbered questions or explicit '?' lines in task.md
+    for key in ("tasks", "prompts", "subtasks"):
+        val = case_data.get(key)
+        if isinstance(val, list):
+            for item in val:
+                txt = item if isinstance(item, str) else (
+                    (item.get("question") or item.get("text") or item.get("prompt") or item.get("description"))
+                    if isinstance(item, dict) else None
+                )
+                if isinstance(txt, str) and not _is_generic_workflow_instruction(txt):
+                    if ("?" in txt) or ("？" in txt) or _SPECIFIC_CONTENT_Q_RE.match(txt.strip()):
+                        _add(txt, f"case.json:{key}")
+        elif isinstance(val, str) and not _is_generic_workflow_instruction(val):
+            if ("?" in val) or ("？" in val):
+                _add(val, f"case.json:{key}")
+
+    # Parse explicit '?' questions or items under a dedicated Questions heading in task.md
+    in_question_section = False
     for line in task_text.splitlines():
         stripped = line.strip()
-        if not stripped or stripped.startswith("#"):
+        if not stripped:
+            continue
+        if stripped.startswith("#"):
+            in_question_section = bool(_QUESTION_HEADING_RE.match(stripped))
             continue
         m_num = re.match(r"^(?:\d+[\.\)）、]|[-*•])\s+(.+)$", stripped)
         if m_num:
             body = m_num.group(1).strip()
-            if ("?" in body) or ("？" in body) or any(
-                kw in body.lower()
-                for kw in ("summarize", "extract", "identify", "compare", "list", "explain", "verify", "总结", "提取", "梳理", "核验", "列出", "对比", "回答", "分析")
-            ):
+            if ("?" in body) or ("？" in body):
                 _add(body, "task.md")
+            elif not _is_generic_workflow_instruction(body):
+                if in_question_section or _SPECIFIC_CONTENT_Q_RE.match(body):
+                    _add(body, "task.md")
         elif stripped.endswith("?") or stripped.endswith("？"):
             _add(stripped, "task.md")
 
@@ -202,7 +279,7 @@ def run_bootstrap(
     task_file: Optional[Path] = None,
     explicit_sources: Sequence[Path] = (),
 ) -> Dict[str, Any]:
-    """Execute Stage 1 bootstrap and write manifest + early partial result.json."""
+    """Execute Stage 1 bootstrap and write manifest + early non-completed result.json checkpoint."""
     ensure_dir(work_dir)
     ensure_dir(output_dir)
 
@@ -211,11 +288,19 @@ def run_bootstrap(
 
     case_data: Dict[str, Any] = {}
     case_file_present = False
+    case_parse_error: Optional[str] = None
     if resolved_case_file and resolved_case_file.exists():
-        loaded = read_json(resolved_case_file)
-        if isinstance(loaded, dict):
-            case_data = loaded
-            case_file_present = True
+        case_file_present = True
+        try:
+            loaded = read_json(resolved_case_file)
+            if isinstance(loaded, dict):
+                case_data = loaded
+            else:
+                case_parse_error = (
+                    f"Case file '{resolved_case_file.name}' must be a JSON object, got {type(loaded).__name__}."
+                )
+        except Exception as exc:
+            case_parse_error = f"Failed to parse malformed JSON in '{resolved_case_file.name}': {exc}"
 
     task_text = ""
     task_file_present = False
@@ -242,6 +327,7 @@ def run_bootstrap(
                 "filename": sp.name,
                 "path": str(sp),
                 "extension": sp.suffix.lower(),
+                "is_paginated": sp.suffix.lower() == ".pdf",
                 "size_bytes": sp.stat().st_size,
                 "sha256": sha256_file(sp),
             }
@@ -251,16 +337,91 @@ def run_bootstrap(
     output_language = detect_output_language(case_data, task_text)
     task_questions = extract_task_questions(case_data, task_text)
     custom_fields = extract_custom_fields(case_data)
-    _, contract_fields = extract_contract_defaults(case_data)
+    contract_spec = extract_contract_spec(case_data)
+    contract_fields = contract_spec["field_names"]
+    required_contract_fields = contract_spec["required_fields"]
+    optional_contract_fields = contract_spec["optional_fields"]
+
+    # Decoupled Topic #108 states — bootstrap is NEVER 'completed'
+    missing_information: List[Dict[str, str]] = []
+    early_uncertainty: List[Dict[str, Any]] = []
+
+    if case_parse_error:
+        parse_status = "failed"
+        case_status = "blocked"
+        early_status = "failed"
+        missing_information.append(
+            {
+                "field": "case.json",
+                "reason_code": "parse_failed",
+                "detail": case_parse_error,
+            }
+        )
+        early_uncertainty.append(
+            {
+                "category": "malformed_case_json",
+                "description": case_parse_error,
+                "impact": "Cannot reliably load case_id or output_contract from malformed case.json.",
+            }
+        )
+        if not source_entries:
+            missing_information.append(
+                {
+                    "field": "sources",
+                    "reason_code": "missing_input",
+                    "detail": "No supported source documents (.pdf/.md/.txt/.html/.docx/.tex/.json) were found in input directory.",
+                }
+            )
+    elif not source_entries:
+        parse_status = "failed"
+        case_status = "blocked"
+        early_status = "failed"
+        missing_information.append(
+            {
+                "field": "sources",
+                "reason_code": "missing_input",
+                "detail": "No supported source documents (.pdf/.md/.txt/.html/.docx/.tex/.json) were found in input directory.",
+            }
+        )
+        early_uncertainty.append(
+            {
+                "category": "missing_input",
+                "description": "No supported source documents (.pdf/.md/.txt/.html/.docx/.tex/.json) were found in input directory.",
+                "impact": "Cannot extract paper structure or author grounded notes until source material is supplied.",
+            }
+        )
+    else:
+        parse_status = "ok"
+        case_status = "partial"
+        early_status = "partial"
+        early_uncertainty.append(
+            {
+                "category": "in_progress_checkpoint",
+                "description": "Early bootstrap checkpoint written before indexing, note authoring, and grounding verification.",
+                "impact": "Final structured notes and verification metrics are pending subsequent workflow stages.",
+            }
+        )
+        bootstrap_auto_fields = {"case_id", "status", "case_status", "parse_status", "sources", "uncertainty", "missing_information", "change_records"}
+        literal_tokens = contract_spec["literal_tokens"]
+        for req_f in required_contract_fields:
+            if req_f not in bootstrap_auto_fields and req_f not in literal_tokens:
+                missing_information.append(
+                    {
+                        "field": req_f,
+                        "reason_code": "pending_authoring",
+                        "detail": f"Required output_contract field '{req_f}' has not been authored/verified yet (bootstrap stage).",
+                    }
+                )
 
     manifest = {
-        "schema_version": "1.0.0",
+        "schema_version": "1.1.0",
         "bootstrapped_at": utc_now_iso(),
         "case_id": case_id,
         "input_dir": str(input_dir) if input_dir else None,
         "work_dir": str(work_dir),
         "output_dir": str(output_dir),
         "case_file": str(resolved_case_file) if case_file_present else None,
+        "case_parse_error": case_parse_error,
         "task_file": str(resolved_task_file) if task_file_present else None,
         "case_data": case_data,
         "task_text": task_text,
@@ -268,6 +429,10 @@ def run_bootstrap(
         "task_questions": task_questions,
         "custom_fields": custom_fields,
         "contract_fields": contract_fields,
+        "required_contract_fields": required_contract_fields,
+        "optional_contract_fields": optional_contract_fields,
+        "parse_status": parse_status,
+        "case_status": case_status,
         "source_files": source_entries,
         "environment": env_info,
     }
@@ -275,42 +440,37 @@ def run_bootstrap(
     manifest_path = work_dir / "bootstrap_manifest.json"
     write_json(manifest_path, manifest)
 
-    # Write early honest partial checkpoint to /app/output/result.json
+    # Write early honest non-completed checkpoint to /app/output/result.json
     result_path = output_dir / "result.json"
-    existing_result = read_json(result_path) if result_path.exists() else None
-
-    if not source_entries:
-        early_status = "failed"
-        early_uncertainty = [
-            {
-                "category": "missing_input",
-                "description": "No supported source documents (.pdf/.md/.txt/.html/.docx/.tex/.json) were found in input directory.",
-                "impact": "Cannot extract paper structure or author grounded notes until source material is supplied.",
-            }
-        ]
-    else:
-        early_status = "partial"
-        early_uncertainty = [
-            {
-                "category": "in_progress_checkpoint",
-                "description": "Early bootstrap checkpoint written before indexing, note authoring, and grounding verification.",
-                "impact": "Final structured notes and verification metrics are pending subsequent workflow stages.",
-            }
-        ]
+    existing_result: Optional[Dict[str, Any]] = None
+    if result_path.exists():
+        try:
+            loaded_res = read_json(result_path)
+            if isinstance(loaded_res, dict):
+                existing_result = loaded_res
+        except Exception:
+            existing_result = None
 
     early_result = merge_contract_result(
         case_data=case_data,
         existing_result=existing_result,
         updates={
             "case_id": case_id,
+            "parse_status": parse_status,
+            "case_status": case_status,
             "status": early_status,
             "sources": source_entries,
             "uncertainty": early_uncertainty,
+            "missing_information": missing_information,
         },
         change_record={
             "timestamp": utc_now_iso(),
             "stage": "bootstrap",
-            "action": f"Discovered {len(source_entries)} source document(s) and initialized early honest result checkpoint.",
+            "action": (
+                f"Bootstrap blocked by malformed case.json ({case_parse_error})"
+                if case_parse_error
+                else f"Discovered {len(source_entries)} source document(s) and initialized early non-completed result checkpoint."
+            ),
             "artifacts": [str(manifest_path), str(result_path)],
         },
     )
@@ -325,9 +485,14 @@ def run_bootstrap(
         "task_questions_count": len(task_questions),
         "custom_fields": custom_fields,
         "contract_fields": contract_fields,
+        "required_contract_fields": required_contract_fields,
+        "optional_contract_fields": optional_contract_fields,
         "pdf_backends": env_info["pdf_backends"],
         "ocr_backends": env_info["ocr_backends"],
+        "parse_status": parse_status,
+        "case_status": case_status,
         "status": early_status,
+        "case_parse_error": case_parse_error,
     }
 
 

@@ -31,12 +31,34 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
+import warnings
 from pathlib import Path
 from typing import Any, Dict, List
 
+sys.dont_write_bytecode = True
+
 CHALLENGE_DIR = Path(__file__).resolve().parent.parent
 SUBMISSION_DIR = CHALLENGE_DIR / "submission"
-WORKFLOW_SCRIPT = SUBMISSION_DIR / "scripts" / "notes_workflow.py"
+SCRIPTS_DIR = SUBMISSION_DIR / "scripts"
+WORKFLOW_SCRIPT = SCRIPTS_DIR / "notes_workflow.py"
+
+if str(SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_DIR))
+
+
+def _import_pymupdf() -> Any:
+    """Import PyMuPDF via preferred `pymupdf` with `fitz` fallback."""
+    try:
+        import pymupdf  # type: ignore
+
+        return pymupdf
+    except Exception:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            import fitz  # type: ignore
+
+        return fitz
 
 
 def run_cli(args: List[str], expect_rc: int = 0) -> Dict[str, Any]:
@@ -56,7 +78,7 @@ def run_cli(args: List[str], expect_rc: int = 0) -> Dict[str, Any]:
 
 def create_two_column_scientific_pdf(pdf_path: Path) -> None:
     """Synthesize a realistic 3-page 2-column scientific PDF using pymupdf."""
-    import pymupdf  # type: ignore
+    pymupdf = _import_pymupdf()
 
     doc = pymupdf.open()
     W, H = 595.0, 842.0
@@ -279,7 +301,7 @@ def create_two_column_scientific_pdf(pdf_path: Path) -> None:
 
 def create_scanned_image_pdf(pdf_path: Path) -> None:
     """Create a 2-page PDF containing only raster images and zero text layer."""
-    import pymupdf  # type: ignore
+    pymupdf = _import_pymupdf()
     from PIL import Image, ImageDraw  # type: ignore
 
     doc = pymupdf.open()
@@ -298,7 +320,7 @@ def create_scanned_image_pdf(pdf_path: Path) -> None:
 
 def create_encrypted_pdf(pdf_path: Path) -> None:
     """Create an AES-256 password-locked PDF."""
-    import pymupdf  # type: ignore
+    pymupdf = _import_pymupdf()
 
     doc = pymupdf.open()
     page = doc.new_page(width=595, height=842)
@@ -605,11 +627,14 @@ def test_full_pipeline_and_defect_catching() -> None:
         assert prep["status"] == "ready_for_authoring"
         assert prep["case_id"] == "test-case-2col-01"
 
-        # Verify early honest partial checkpoint preserved ALL output_contract fields
+        # Verify early honest partial checkpoint preserved ALL output_contract fields & decoupled states
         early_res = json.loads((out_dir / "result.json").read_text(encoding="utf-8"))
         assert early_res["case_id"] == "test-case-2col-01"
+        assert early_res["parse_status"] == "ok"
+        assert early_res["case_status"] == "partial"
         assert early_res["status"] == "partial"
         assert early_res["custom_eval_tag"] == "preserve_me_v1"
+        assert "output_contract" not in early_res, "Raw output_contract template must NOT be dumped into result.json"
         assert len(early_res["change_records"]) == 1
 
         # Verify paper_index.json layout reconstruction & native headings
@@ -704,20 +729,26 @@ def test_full_pipeline_and_defect_catching() -> None:
         )
         assert ver_bad["passed"] is False
         bad_report = json.loads((work_dir / "ver_bad.json").read_text(encoding="utf-8"))
-        caught_codes = {iss["code"] for iss in bad_report["issues"] if iss["severity"] == "ERROR"}
-        required_caught = {
+        caught_error_codes = {iss["code"] for iss in bad_report["issues"] if iss["severity"] == "ERROR"}
+        caught_warning_codes = {iss["code"] for iss in bad_report["issues"] if iss["severity"] == "WARNING"}
+        required_error_caught = {
             "MISSING_NATIVE_SECTION",
             "INVALID_PARAGRAPH_ID",
             "WRONG_PAGE_NUMBER",
             "QUOTE_NOT_GROUNDED",
             "UNGROUNDED_NUMBER",
-            "ACRONYM_SYNONYM_SPLIT",
             "EMPTY_REPORTED_FIELD",
             "MISSING_UNREPORTED_REASON",
         }
-        missing_detections = required_caught - caught_codes
-        assert not missing_detections, f"verify_notes.py missed defects: {missing_detections}; caught={caught_codes}"
-        print(f"  [PASS] All {len(required_caught)} injected defect classes caught cleanly: {sorted(required_caught)}")
+        missing_detections = required_error_caught - caught_error_codes
+        assert not missing_detections, f"verify_notes.py missed ERROR defects: {missing_detections}; caught={caught_error_codes}"
+        assert "ACRONYM_SYNONYM_SPLIT" in caught_warning_codes, (
+            f"ACRONYM_SYNONYM_SPLIT should be emitted as WARNING (non-fatal for polysemous acronyms); warnings={caught_warning_codes}"
+        )
+        assert "ACRONYM_SYNONYM_SPLIT" not in caught_error_codes
+        print(
+            f"  [PASS] All {len(required_error_caught)} ERROR defects + ACRONYM_SYNONYM_SPLIT WARNING caught cleanly."
+        )
 
         # ---- TEST 3: Clean grounded notes -> 0 errors + full export ----
         clean_path = work_dir / "notes_draft.json"
@@ -752,9 +783,13 @@ def test_full_pipeline_and_defect_catching() -> None:
                 "--verification", str(work_dir / "verification_report.json"),
                 "--manifest", str(work_dir / "bootstrap_manifest.json"),
                 "--output-dir", str(out_dir),
+                "--strict",
             ]
         )
         assert exp["status"] == "completed"
+        assert exp["case_status"] == "completed"
+        assert exp["parse_status"] == "ok"
+        assert exp["verification_status"] == "pass"
 
         # Validate all 5 exported files
         md_text = (out_dir / "structured_notes.md").read_text(encoding="utf-8")
@@ -781,12 +816,43 @@ def test_full_pipeline_and_defect_catching() -> None:
 
         final_res = json.loads((out_dir / "result.json").read_text(encoding="utf-8"))
         assert final_res["case_id"] == "test-case-2col-01"
+        assert final_res["parse_status"] == "ok"
+        assert final_res["case_status"] == "completed"
         assert final_res["status"] == "completed"
         assert final_res["custom_eval_tag"] == "preserve_me_v1"
+        assert "output_contract" not in final_res, "Raw output_contract template must NOT be dumped into result.json"
         assert len(final_res["change_records"]) >= 2
         assert len(final_res["evidence_anchors"]) >= 10
         assert any(u.get("field") == "paper_card.code_and_data_availability" for u in final_res["uncertainty"])
-        print("  [PASS] All 5 multi-format outputs + Harbor contract preservation verified.")
+        assert any(
+            m.get("field") == "paper_card.code_and_data_availability" and m.get("reason_code") == "not_reported"
+            for m in final_res["missing_information"]
+        )
+        ver_ledger = final_res["verification"]
+        assert ver_ledger["status"] == "pass" and ver_ledger["passed"] is True
+        expected_checks = {
+            "required_fields",
+            "output_contract_integrity",
+            "native_section_alignment",
+            "page_range_validity",
+            "anchor_and_quote_grounding",
+            "numeric_grounding",
+            "knowledge_dedup_and_consistency",
+            "unreported_and_missing_info_discipline",
+            "placeholder_leak_free",
+            "extraction_limit_disclosure",
+        }
+        assert set(ver_ledger["checks"].keys()) == expected_checks
+        assert ver_ledger["output_contract_integrity"]["status"] == "pass"
+        ds = final_res["document_structure"]
+        assert "Bromide-Stabilized" in (ds.get("title") or "")
+        assert "Alice Lin" in (ds.get("authors") or "")
+        assert "Li6PS5Cl0.8Br0.2" in (ds.get("abstract") or "")
+        assert len(ds["sections"]) >= 5
+        assert len(ds["figures"]) == 1 and ds["figures"][0]["visual_id"] == "Fig. 1"
+        assert len(ds["tables"]) == 1 and ds["tables"][0]["visual_id"] == "Table 1"
+        assert ds["references_count"] == 3
+        print("  [PASS] All 5 multi-format outputs, Topic #108 fields, document_structure, and 10-check verification verified.")
 
 
 def test_edge_cases() -> None:
@@ -916,18 +982,594 @@ def test_harbor_submission_compliance() -> None:
 
     gh_file = SUBMISSION_DIR / "GITHUB_URL.txt"
     assert gh_file.exists(), "GITHUB_URL.txt missing"
-    gh_first_line = gh_file.read_text(encoding="utf-8").splitlines()[0].strip()
-    assert gh_first_line.startswith("https://github.com/"), f"Invalid GITHUB_URL.txt line 1: {gh_first_line}"
+    gh_lines = gh_file.read_text(encoding="utf-8").splitlines()
+    assert gh_lines[0].strip() == (
+        "https://github.com/Yuuki-git/bohriumGame/tree/reading-03-v4/"
+        "03_%E9%98%85%E8%AF%BB10_%E6%96%87%E7%8C%AE%E6%80%BB%E7%BB%93%E4%B8%8E%E7%BB%93%E6%9E%84%E5%8C%96%E7%AC%94%E8%AE%B0/submission"
+    ), f"Unexpected GITHUB_URL.txt line 1: {gh_lines[0]}"
+    assert gh_lines[1].strip() == "SKILL.md", f"Unexpected GITHUB_URL.txt line 2: {gh_lines[1]}"
+
+    skill_size = skill_md.stat().st_size
+    assert 9728 <= skill_size <= 10500, f"SKILL.md size out of 9.5-10.5 KB target: {skill_size} bytes"
+    assert "Do NOT use for" in fm["description"], "SKILL.md frontmatter missing negative trigger boundary"
 
     print(
         f"  [PASS] Harbor compliance verified: {len(files)} UTF-8 files (limit 50), "
-        f"{total_bytes / 1024:.1f} KB total (limit 2048 KB), 0 binaries, 0 symlinks, 0 __pycache__, 0 hardcoded paths."
+        f"{total_bytes / 1024:.1f} KB total (limit 2048 KB), SKILL.md={skill_size} B, "
+        "0 binaries, 0 symlinks, 0 __pycache__, 0 hardcoded paths."
     )
+
+
+def test_contract_fidelity_and_no_fabrication() -> None:
+    print("[REGRESSION 1] Testing flat title/description/type preservation, list[dict] contract, zero fabricated False/boilerplate...")
+    from common import extract_contract_spec, find_contract_placeholder_leaks, merge_contract_result  # noqa: E402
+
+    # 1a. Flat template dict preserves real business keys 'title', 'description', 'type' and literal token
+    flat_case = {
+        "case_id": "reg-flat-01",
+        "output_contract": {
+            "title": "TBD",
+            "description": "Summary of experimental setup...",
+            "type": "a|b",
+            "fixed_token": "contract_v4_exact",
+        },
+    }
+    flat_spec = extract_contract_spec(flat_case)
+    for k in ("title", "description", "type", "fixed_token"):
+        assert k in flat_spec["field_names"], f"Flat business key {k!r} was wrongly dropped!"
+        assert k in flat_spec["required_fields"]
+    assert flat_spec["literal_tokens"].get("fixed_token") == "contract_v4_exact"
+
+    # 1b. list[dict] and list[str] contract parsing with required vs optional distinction
+    list_dict_case = {
+        "case_id": "reg-listdict-01",
+        "output_contract": [
+            {"name": "answer", "required": True, "type": "string"},
+            {"name": "optional_note", "required": False, "type": "string"},
+            {"name": "ver_const", "const": "v4.0"},
+        ],
+    }
+    ld_spec = extract_contract_spec(list_dict_case)
+    assert "answer" in ld_spec["required_fields"]
+    assert "ver_const" in ld_spec["required_fields"]
+    assert "optional_note" in ld_spec["optional_fields"]
+    assert ld_spec["literal_tokens"]["ver_const"] == "v4.0"
+    assert ld_spec["defaults"]["answer"] is None, "Must not fabricate empty string for unanswered list[dict] field"
+
+    list_str_case = {"case_id": "reg-liststr-01", "output_contract": ["answer", "evidence"]}
+    ls_spec = extract_contract_spec(list_str_case)
+    assert "answer" in ls_spec["required_fields"] and "evidence" in ls_spec["required_fields"]
+
+    # 1c. JSON Schema properties: NO fabricated False/""/[]/{}, NO top-level raw output_contract dump, skips schema meta-keys
+    schema_case = {
+        "case_id": "reg-schema-01",
+        "output_contract": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "title": "SchemaMetaTitle",
+            "description": "SchemaMetaDesc",
+            "type": "object",
+            "properties": {
+                "is_reproducible": {"type": "boolean"},
+                "tags": {"type": "array"},
+                "meta": {"type": "object"},
+                "summary": {"type": "string"},
+                "opt_comment": {"type": "string"},
+            },
+            "required": ["is_reproducible", "summary"],
+        },
+    }
+    sc_spec = extract_contract_spec(schema_case)
+    assert "title" not in sc_spec["field_names"], "JSON Schema meta-key 'title' must be skipped"
+    assert "is_reproducible" in sc_spec["required_fields"]
+    assert "opt_comment" in sc_spec["optional_fields"]
+    assert sc_spec["defaults"]["is_reproducible"] is None, "Boolean schema property must NOT fabricate False!"
+    assert sc_spec["defaults"]["tags"] is None
+    assert sc_spec["defaults"]["meta"] is None
+    assert sc_spec["defaults"]["summary"] is None
+
+    merged = merge_contract_result(
+        case_data=schema_case,
+        existing_result={"case_id": "reg-schema-01", "stale_residue_key": "must_not_inherit", "change_records": [{"stage": "bootstrap", "action": "init", "timestamp": "2026-01-01T00:00:00Z"}]},
+        updates={"case_id": "reg-schema-01", "status": "partial"},
+    )
+    assert "output_contract" not in merged, "Must NOT dump raw output_contract into result.json"
+    assert "stale_residue_key" not in merged, "Must NOT blindly inherit stale fields from prior run"
+    assert merged.get("is_reproducible") is not False, "Unanswered boolean must NOT be fabricated as False"
+    assert len(merged["change_records"]) == 1, "Same-case change_records should still carry forward"
+
+    leaks = find_contract_placeholder_leaks(merged, schema_case)
+    leaked_names = {lk["field"] for lk in leaks}
+    assert {"is_reproducible", "summary"} <= leaked_names
+    assert "opt_comment" not in leaked_names
+
+    # 1d. export_notes.py: zero boilerplate summary on unreadable doc + no auto_mapping clobber or type violation
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        in_dir, work_dir, out_dir = root / "in", root / "work", root / "out"
+        in_dir.mkdir()
+        create_encrypted_pdf(in_dir / "locked.pdf")
+        case_enc = {
+            "case_id": "reg-no-boilerplate",
+            "output_contract": {
+                "case_id": "reg-no-boilerplate",
+                "summary": "",
+                "structured_notes": "TBD",  # declared as string, NOT object!
+                "fixed_id": "ID-999",
+            },
+        }
+        (in_dir / "case.json").write_text(json.dumps(case_enc, indent=2), encoding="utf-8")
+        run_cli(["prepare", "--input-dir", str(in_dir), "--work-dir", str(work_dir), "--output-dir", str(out_dir)])
+
+        # Plant stale key into result.json before export to confirm no stale residue inheritance
+        res_path = out_dir / "result.json"
+        seeded = json.loads(res_path.read_text(encoding="utf-8"))
+        seeded["stale_old_key"] = "should_disappear"
+        res_path.write_text(json.dumps(seeded, indent=2), encoding="utf-8")
+
+        exp_enc = run_cli(
+            [
+                "export",
+                "--notes", str(work_dir / "notes_draft.json"),
+                "--index", str(work_dir / "paper_index.json"),
+                "--manifest", str(work_dir / "bootstrap_manifest.json"),
+                "--output-dir", str(out_dir),
+                "--allow-partial",
+            ],
+            expect_rc=0,
+        )
+        res_enc = json.loads(res_path.read_text(encoding="utf-8"))
+        assert "Structured notes generated for" not in str(res_enc.get("summary") or ""), "Must NOT fabricate boilerplate summary!"
+        assert not isinstance(res_enc.get("structured_notes"), dict), "auto_mappings must NOT break declared string type!"
+        assert res_enc.get("fixed_id") == "ID-999"
+        assert "stale_old_key" not in res_enc, "Export must NOT inherit stale keys from prior result.json"
+        assert exp_enc["verification_status"] == "fail"
+    print("  [PASS] Contract fidelity, list[dict], zero fabricated False/boilerplate, and type-safe auto_mappings verified.")
+
+
+def test_two_tier_placeholder_and_strict_export_gate() -> None:
+    print("[REGRESSION 2] Testing two-tier placeholder detection, 6 scaffold fields, stale verify auto-rerun, and --strict/--allow-partial...")
+    from common import is_strict_placeholder, is_template_placeholder  # noqa: E402
+    from verify_notes import verify_notes  # noqa: E402
+
+    # Tier-1 zero false positives on real academic prose
+    assert is_strict_placeholder("Placeholder tokens are masked during training.") is False
+    assert is_strict_placeholder("Summary of experimental setup for Li6PS5Cl0.8Br0.2.") is False
+    assert is_strict_placeholder(False) is False
+    assert is_strict_placeholder(0) is False
+
+    # Tier-1 100% detection on strict sentinels & nested any(...)
+    for bad_val in (
+        None,
+        "",
+        "   ",
+        "TBD",
+        "TODO: fill this",
+        "FIXME: broken",
+        "<insert answer>",
+        "{{summary}}",
+        ["string"],
+        "a|b",
+        "待补充",
+        "待填写",
+        {"valid": "real prose", "nested": {"deep": "TBD"}},
+        ["real item", "{{missing}}"],
+    ):
+        assert is_strict_placeholder(bad_val) is True, f"Tier-1 failed to catch placeholder: {bad_val!r}"
+
+    # Tier-2 catches template description ONLY when used on template defaults
+    assert is_template_placeholder("Summary of experimental setup...") is True
+    assert is_template_placeholder("preserve_me_v1") is False
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        in_dir, work_dir, out_dir = root / "in", root / "work", root / "out"
+        in_dir.mkdir()
+        create_two_column_scientific_pdf(in_dir / "paper.pdf")
+        case_json = {
+            "case_id": "reg-gate-01",
+            "source_files": ["paper.pdf"],
+            "questions": ["What are the conductivity conditions?"],
+            "output_contract": {
+                "title": "TBD",
+                "description": "Summary of experimental setup...",
+                "type": "experimental|theoretical",
+                "audit_passed": True,
+                "custom_notes": {"finding": "TBD"},
+            },
+        }
+        (in_dir / "case.json").write_text(json.dumps(case_json, indent=2), encoding="utf-8")
+        run_cli(["prepare", "--input-dir", str(in_dir), "--work-dir", str(work_dir), "--output-dir", str(out_dir)])
+        paper_index = json.loads((work_dir / "paper_index.json").read_text(encoding="utf-8"))
+        scaffold = json.loads((work_dir / "notes_draft.json").read_text(encoding="utf-8"))
+        clean_notes = build_clean_notes(paper_index, scaffold)
+
+        # Put real academic prose starting with 'Placeholder' and 'Summary of' into clean_notes -> MUST pass with 0 errors!
+        clean_notes["section_summaries"][0]["conditions_and_caveats"] = (
+            "Placeholder tokens are masked during training; Summary of experimental setup holds at 25 C under dry Ar."
+        )
+        ver_ok = verify_notes(paper_index, clean_notes)
+        assert ver_ok["passed"] is True, f"False positive on real academic prose: {ver_ok['issues']}"
+
+        # Inject placeholders into ALL 6 previously missed scaffold fields + invalid task_specific_answers.reporting_status
+        bad_scaf = json.loads(json.dumps(clean_notes, ensure_ascii=False))
+        bad_scaf["section_summaries"][0]["key_evidence_and_results"] = "TBD"
+        bad_scaf["section_summaries"][0]["transition_from_previous"] = "{{prev}}"
+        bad_scaf["section_summaries"][0]["transition_to_next"] = "<next section>"
+        bad_scaf["section_summaries"][0]["conditions_and_caveats"] = "待补充"
+        bad_scaf["condition_boundaries"][0]["claim_ref"] = "TODO: add claim ref"
+        bad_scaf["condition_boundaries"][0]["failure_or_exclusion_regime"] = "a|b"
+        bad_scaf["knowledge_items"][0]["conditions_of_validity"] = "待填写"
+        bad_scaf["paper_card"]["doi_or_identifier"]["reason_if_unreported"] = "TBD"
+        bad_scaf["task_specific_answers"][0]["reporting_status"] = "invalid_status_xyz"
+
+        ver_bad = verify_notes(paper_index, bad_scaf)
+        assert ver_bad["passed"] is False
+        err_paths = {iss["json_path"] for iss in ver_bad["issues"] if iss["severity"] == "ERROR"}
+        for expected_path in (
+            "section_summaries[0].key_evidence_and_results",
+            "section_summaries[0].transition_from_previous",
+            "section_summaries[0].transition_to_next",
+            "section_summaries[0].conditions_and_caveats",
+            "condition_boundaries[0].claim_ref",
+            "condition_boundaries[0].failure_or_exclusion_regime",
+            "knowledge_items[0].conditions_of_validity",
+            "paper_card.doi_or_identifier.reason_if_unreported",
+            "task_specific_answers[0].reporting_status",
+        ):
+            assert expected_path in err_paths, f"Missed scaffold/status defect at {expected_path}; caught={err_paths}"
+        assert ver_bad["checks"]["placeholder_leak_free"]["status"] == "fail"
+        assert ver_bad["checks"]["unreported_and_missing_info_discipline"]["status"] == "fail"
+
+        # Save clean_notes and verify once, then test stale verification auto-rerun + --strict vs --allow-partial on contract leaks
+        notes_path = work_dir / "notes_draft.json"
+        ver_path = work_dir / "verification_report.json"
+        notes_path.write_text(json.dumps(clean_notes, ensure_ascii=False, indent=2), encoding="utf-8")
+        run_cli(["verify", "--index", str(work_dir / "paper_index.json"), "--notes", str(notes_path), "--report-json", str(ver_path), "--strict"])
+
+        # Make verification_report.json artificially older than notes_draft.json -> export must auto-rerun verification!
+        old_time = notes_path.stat().st_mtime - 60
+        os.utime(ver_path, (old_time, old_time))
+
+        # Export --strict WITHOUT --contract-answers -> leaks caught, exit code 1, anti-contradiction enforced
+        exp_fail = run_cli(
+            [
+                "export",
+                "--notes", str(notes_path),
+                "--index", str(work_dir / "paper_index.json"),
+                "--verification", str(ver_path),
+                "--manifest", str(work_dir / "bootstrap_manifest.json"),
+                "--output-dir", str(out_dir),
+                "--strict",
+            ],
+            expect_rc=1,
+        )
+        assert exp_fail["verification_auto_rerun"] is True
+        assert exp_fail["gate_failed"] is True
+        res_fail = json.loads((out_dir / "result.json").read_text(encoding="utf-8"))
+        assert res_fail["verification"]["output_contract_integrity"]["status"] == "fail"
+        assert res_fail["verification"]["status"] == "fail"
+        assert res_fail["audit_passed"] is False, "Boolean audit alias must be reset to False on leak!"
+        assert res_fail["case_status"] == "partial" and res_fail["status"] == "partial"
+
+        # Export --strict --allow-partial -> exits 0 honestly while still keeping degraded state
+        exp_partial = run_cli(
+            [
+                "export",
+                "--notes", str(notes_path),
+                "--index", str(work_dir / "paper_index.json"),
+                "--verification", str(ver_path),
+                "--manifest", str(work_dir / "bootstrap_manifest.json"),
+                "--output-dir", str(out_dir),
+                "--strict",
+                "--allow-partial",
+            ],
+            expect_rc=0,
+        )
+        assert exp_partial["case_status"] == "partial"
+        assert exp_partial["verification_status"] == "fail"
+
+        # Supply verified --contract-answers (including prose starting with Tier-2 phrase 'Summary of experimental setup...') -> exit 0, pass!
+        ca_path = work_dir / "contract_answers.json"
+        ca_path.write_text(
+            json.dumps(
+                {
+                    "title": "Bromide-Stabilized Sulfide Solid-State Electrolyte Membranes",
+                    "description": "Summary of experimental setup: pellets cold-pressed at 380 MPa and tested at 25 C.",
+                    "type": "experimental",
+                    "audit_passed": True,
+                    "custom_notes": {"finding": "Placeholder tokens are masked during training; 4.8 mS cm-1 achieved."},
+                },
+                indent=2,
+            ),
+            encoding="utf-8",
+        )
+        exp_pass = run_cli(
+            [
+                "export",
+                "--notes", str(notes_path),
+                "--index", str(work_dir / "paper_index.json"),
+                "--verification", str(ver_path),
+                "--manifest", str(work_dir / "bootstrap_manifest.json"),
+                "--contract-answers", str(ca_path),
+                "--output-dir", str(out_dir),
+                "--strict",
+            ],
+            expect_rc=0,
+        )
+        assert exp_pass["case_status"] == "completed" and exp_pass["verification_status"] == "pass"
+        res_pass = json.loads((out_dir / "result.json").read_text(encoding="utf-8"))
+        assert res_pass["verification"]["output_contract_integrity"]["status"] == "pass"
+        assert res_pass["verification"]["status"] == "pass"
+        assert res_pass["title"] == "Bromide-Stabilized Sulfide Solid-State Electrolyte Membranes"
+    print("  [PASS] Two-tier placeholder detection, 6 scaffold fields, stale verify auto-rerun, and strict/allow-partial gates verified.")
+
+
+def test_numeric_unit_sci_quote_and_warning_downgrades() -> None:
+    print("[REGRESSION 3] Testing unit compatibility (10 mM vs 10 mm), sci/range/model masking, year context, CJK quotes, and warning downgrades...")
+    from common import extract_numbers  # noqa: E402
+    from verify_notes import _is_significant_claim_number, _number_matches_source, match_quote_in_text, verify_notes  # noqa: E402
+
+    # 3a. Unit compatibility: 10 mM vs 10 mm MUST be False!
+    n_mm_conc = extract_numbers("10 mM")
+    n_mm_len = extract_numbers("10 mm")
+    n_unitless = extract_numbers("10")
+    assert len(n_mm_conc) == 1 and n_mm_conc[0]["unit"] == "mM"
+    assert len(n_mm_len) == 1 and n_mm_len[0]["unit"] == "mm"
+    assert _number_matches_source(n_mm_conc[0], n_mm_len) is False, "10 mM MUST NOT match 10 mm!"
+    assert _number_matches_source(n_mm_conc[0], n_unitless) is True, "Unitless source number should pass"
+    assert _number_matches_source(extract_numbers("25 °C")[0], extract_numbers("25 C")) is True
+    assert _number_matches_source(extract_numbers("650 μm")[0], extract_numbers("650 um")) is True
+
+    # 3b. Scientific notation equivalence (1e-4 vs 10^-4 vs 10⁻⁴ vs 10^{-4})
+    n_1e4 = extract_numbers("learning rate 1e-4")
+    for variant in ("10^-4", "10⁻⁴", "10^{-4}"):
+        nv = extract_numbers(f"threshold {variant}")
+        assert len(nv) == 1 and abs(nv[0]["value"] - 1e-4) < 1e-12, f"Failed parsing {variant}: {nv}"
+        assert _number_matches_source(n_1e4[0], nv) is True, f"1e-4 failed to match {variant}"
+        assert _number_matches_source(nv[0], n_1e4) is True, f"{variant} failed to match 1e-4"
+
+    # 3c. Leading-dot decimal (p < .05 vs p < 0.05) and 'p 0.05' NOT masked as page
+    n_dot05 = extract_numbers("significant (p < .05)", ignore_structural_labels=True)
+    n_005 = extract_numbers("significant (p < 0.05)", ignore_structural_labels=True)
+    n_p005 = extract_numbers("value p 0.05", ignore_structural_labels=True)
+    assert any(abs(n["value"] - 0.05) < 1e-9 for n in n_dot05), f"Missed .05: {n_dot05}"
+    assert any(abs(n["value"] - 0.05) < 1e-9 for n in n_p005), f"Incorrectly masked 'p 0.05' as page: {n_p005}"
+    assert _number_matches_source(n_dot05[0], n_005) is True
+
+    # 3d. Range unit propagation: 10-20% -> 10%, 20%
+    n_rng = extract_numbers("yield improved by 10-20%", ignore_structural_labels=True)
+    assert [(n["value"], n["unit"]) for n in n_rng] == [(10.0, "%"), (20.0, "%")], f"Bad range propagation: {n_rng}"
+
+    # 3e. Range citation masking (pp. 12-18, Figs. 1-3 -> 0 residual numbers) & model/entity masking (ResNet-50, COVID-19, CIFAR-10, ImageNet-1K)
+    n_masked = extract_numbers(
+        "See pp. 12-18 and Figs. 1-3 for ResNet-50, COVID-19, CIFAR-10, and ImageNet-1K benchmarks.",
+        ignore_structural_labels=True,
+    )
+    assert n_masked == [], f"Residual numbers leaked from structural ranges/model IDs: {n_masked}"
+
+    # 3f. Year-skipping fix: 2000 cycles & 2048 tokens MUST be audited; genuine year context skipped
+    n_cycles = extract_numbers("sustains 2000 cycles", ignore_structural_labels=True)
+    n_tokens = extract_numbers("context window of 2048 tokens", ignore_structural_labels=True)
+    n_year = extract_numbers("published in 2023 (Smith et al., 2021)", ignore_structural_labels=True)
+    assert len(n_cycles) == 1 and _is_significant_claim_number(n_cycles[0]) is True
+    assert len(n_tokens) == 1 and _is_significant_claim_number(n_tokens[0]) is True
+    assert all(_is_significant_claim_number(n) is False for n in n_year), f"Genuine years should be skipped: {n_year}"
+
+    # 3g. Quote grounding fixes: 1-char 'a' rejected; pure CJK paraphrase rejected (not 1.0!)
+    ok_short, mode_short, _ = match_quote_in_text("a", "A long experimental paragraph describing results.")
+    assert ok_short is False and mode_short == "too_short"
+    src_zh = "在室温与干氩气条件下，溴掺杂硫化物固态电解质表现出显著提升的离子电导率和稳定的界面循环性能。"
+    paraphrase_zh = "稳定界面性能与显著电导率提升的固态硫化物溴掺杂电解质在干氩气室温下表现突出。"
+    ok_zh, _, score_zh = match_quote_in_text(paraphrase_zh, src_zh)
+    assert ok_zh is False and score_zh < 1.0, f"CJK paraphrase should fail and not score 1.0: ok={ok_zh}, score={score_zh}"
+    ok_zh_real, _, _ = match_quote_in_text("溴掺杂硫化物固态电解质表现出显著提升的离子电导率", src_zh)
+    assert ok_zh_real is True
+
+    # 3h. Polysemous acronym (RT = Room Temperature vs Retention Time) and heading-only parent section ('2 Methods' -> '2.1 Materials') downgrade to WARNING
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        in_dir, work_dir, out_dir = root / "in", root / "work", root / "out"
+        in_dir.mkdir()
+        md_text = (
+            "# Polysemous Acronym Study\n\n"
+            "## Abstract\n"
+            "Measurements were conducted at Room Temperature (RT) with chromatography Retention Time (RT) of 10 mM standards.\n\n"
+            "## 2 Methods\n\n"
+            "### 2.1 Materials\n"
+            "Samples were prepared at 10 mM concentration and verified over 2000 cycles.\n"
+        )
+        (in_dir / "poly.md").write_text(md_text, encoding="utf-8")
+        run_cli(["prepare", "--input-dir", str(in_dir), "--work-dir", str(work_dir), "--output-dir", str(out_dir)])
+        pidx = json.loads((work_dir / "paper_index.json").read_text(encoding="utf-8"))
+        scaf = json.loads((work_dir / "notes_draft.json").read_text(encoding="utf-8"))
+        p_abs = find_para(pidx, "Room Temperature (RT)")
+        p_mat = find_para(pidx, "10 mM concentration")
+
+        # Mark all paper_card fields reported/not_reported cleanly
+        for k, fobj in scaf["paper_card"].items():
+            if k == "title":
+                fobj["value"] = "Polysemous Acronym Study"
+                fobj["reporting_status"] = "reported"
+                fobj["anchors"] = [make_anchor(find_para(pidx, "Polysemous Acronym Study"), "Polysemous Acronym Study")]
+            else:
+                fobj["value"] = ""
+                fobj["reporting_status"] = "not_reported"
+                fobj["reason_if_unreported"] = "Checked all blocks in poly.md; field not reported."
+                fobj["anchors"] = []
+
+        # Omit heading-only parent '2 Methods' from section_summaries; keep Abstract and 2.1 Materials
+        kept_secs = []
+        for ns in scaf["section_summaries"]:
+            if ns["raw_heading"].strip().lower() == "2 methods":
+                continue
+            p_ref = p_abs if "abstract" in ns["raw_heading"].lower() else p_mat
+            ns["purpose"] = "Summarize section."
+            ns["core_argument_and_methods"] = "Grounded summary of section."
+            ns["key_evidence_and_results"] = "10 mM concentration over 2000 cycles." if p_ref is p_mat else "Room Temperature and Retention Time with 10 mM standards."
+            ns["transition_from_previous"] = "Opening section" if p_ref is p_abs else "Follows Abstract."
+            ns["transition_to_next"] = "Leads into 2.1 Materials." if p_ref is p_abs else "Closing section."
+            ns["conditions_and_caveats"] = "Measured at room temperature."
+            ns["anchors"] = [make_anchor(p_ref, p_ref["text"][:60])]
+            kept_secs.append(ns)
+        scaf["section_summaries"] = kept_secs
+        scaf["condition_boundaries"] = []
+        scaf["knowledge_items"] = [
+            {
+                "item_id": "ki_01",
+                "item_type": "concept",
+                "canonical_term": "Room Temperature",
+                "aliases": ["RT"],
+                "summary": "Ambient testing temperature.",
+                "quantitative_values": "",
+                "conditions_of_validity": "Ambient lab conditions.",
+                "related_items": [],
+                "tags": ["temp"],
+                "verification_mode": "machine_checkable",
+                "anchors": [make_anchor(p_abs, "conducted at Room Temperature (RT)")],
+            },
+            {
+                "item_id": "ki_02",
+                "item_type": "metric",
+                "canonical_term": "Retention Time",
+                "aliases": ["RT"],
+                "summary": "Chromatography retention time for 10 mM standards.",
+                "quantitative_values": "10 mM",
+                "conditions_of_validity": "Standard chromatography run.",
+                "related_items": [],
+                "tags": ["chrom"],
+                "verification_mode": "machine_checkable",
+                "anchors": [make_anchor(p_abs, "Retention Time (RT) of 10 mM standards")],
+            },
+        ]
+
+        ver_poly = verify_notes(pidx, scaf)
+        assert ver_poly["passed"] is True, f"Polysemous RT or heading-only parent caused hard ERROR: {ver_poly['issues']}"
+        warn_codes = {i["code"] for i in ver_poly["issues"] if i["severity"] == "WARNING"}
+        assert "ACRONYM_SYNONYM_SPLIT" in warn_codes
+        assert "MISSING_HEADING_ONLY_PARENT_SECTION" in warn_codes
+
+        # Inject unit mismatch (10 mm instead of 10 mM) -> MUST trigger ERROR UNGROUNDED_NUMBER!
+        scaf_bad_unit = json.loads(json.dumps(scaf))
+        scaf_bad_unit["knowledge_items"][1]["quantitative_values"] = "10 mm"
+        ver_bu = verify_notes(pidx, scaf_bad_unit)
+        assert ver_bu["passed"] is False
+        assert any(i["code"] == "UNGROUNDED_NUMBER" and i["severity"] == "ERROR" for i in ver_bu["issues"])
+    print("  [PASS] Unit mismatch rejection, sci/dot/range/model handling, year context, CJK quotes, and warning downgrades verified.")
+
+
+def test_non_pdf_null_page_structure_and_boundary_safety() -> None:
+    print("[REGRESSION 4] Testing non-PDF page=null, heading/CJK/stale-file fixes, malformed case.json, and unreadable scaffold...")
+    from index_paper import _detect_heading  # noqa: E402
+    from verify_notes import verify_notes  # noqa: E402
+
+    # 4a. Heading fixes: '1 C-rate Cycling Stability' accepted; '100 Subjects were enrolled' rejected with font_size=None
+    h_crate = _detect_heading("1 C-rate Cycling Stability", None, False, None, False)
+    assert h_crate is not None and h_crate[1] == "C-rate Cycling Stability", f"Rejected valid C-rate heading: {h_crate}"
+    h_subj = _detect_heading("100 Subjects were enrolled in the multicenter trial", None, False, None, False)
+    assert h_subj is None, f"Misclassified body sentence as heading: {h_subj}"
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+
+        # 4b. Malformed case.json degrades safely (parse_status="failed", case_status="blocked")
+        mal_in, mal_work, mal_out = root / "mal_in", root / "mal_work", root / "mal_out"
+        mal_in.mkdir()
+        (mal_in / "case.json").write_text("{malformed json!!!", encoding="utf-8")
+        (mal_in / "paper.md").write_text("# Title\n\nSome text.\n", encoding="utf-8")
+        boot_mal = run_cli(["bootstrap", "--input-dir", str(mal_in), "--work-dir", str(mal_work), "--output-dir", str(mal_out)], expect_rc=0)
+        assert boot_mal["parse_status"] == "failed"
+        assert boot_mal["case_status"] == "blocked"
+        mal_res = json.loads((mal_out / "result.json").read_text(encoding="utf-8"))
+        assert mal_res["parse_status"] == "failed" and mal_res["case_status"] == "blocked"
+        assert any(m["reason_code"] == "parse_failed" for m in mal_res["missing_information"])
+
+        # 4c. Non-PDF page=null, auxiliary file exclusion, generic workflow question filtering, CJK token weighting, stale sections cleanup
+        np_in, np_work, np_out = root / "np_in", root / "np_work", root / "np_out"
+        np_in.mkdir()
+        (np_in / "rubric.json").write_text('{"criteria": "do not index me"}', encoding="utf-8")
+        (np_in / "schema.json").write_text('{"type": "object"}', encoding="utf-8")
+        (np_in / "metadata.json").write_text('{"source": "aux"}', encoding="utf-8")
+        (np_in / "README.md").write_text("# Aux Readme\nDo not treat as paper.\n", encoding="utf-8")
+        (np_in / "case.json").write_text(
+            json.dumps(
+                {
+                    "case_id": "nonpdf-cjk-01",
+                    "output_path": str(np_in / "rubric.json"),
+                    "result_path": str(np_in / "metadata.json"),
+                },
+                indent=2,
+            ),
+            encoding="utf-8",
+        )
+        shutil.copy(SUBMISSION_DIR / "examples" / "example_task.md", np_in / "task.md")
+        zh_paper = (
+            "# 固态电解质界面稳定性研究\n\n"
+            "作者：张伟, 李明\n\n"
+            "## 摘要\n"
+            "本文研究了溴掺杂硫化物固态电解质在室温与干氩气条件下的界面电化学稳定性与离子输运机制。\n\n"
+            "## 1 C-rate Cycling Stability\n"
+            "在25℃和50 MPa堆叠压力下循环400次后容量保持率为92.4%。\n\n"
+            "## 参考文献\n"
+            "[1] 张三. 固态电池研究进展. 2024.\n"
+            "[2] 李四. 界面工程. 2025.\n"
+        )
+        (np_in / "zh_paper.md").write_text(zh_paper, encoding="utf-8")
+
+        # Plant a stale section file before prepare to confirm cleanup on rerun
+        stale_dir = np_work / "sections_text"
+        stale_dir.mkdir(parents=True)
+        (stale_dir / "sec_99.txt").write_text("stale leftover", encoding="utf-8")
+
+        run_cli(["prepare", "--input-dir", str(np_in), "--work-dir", str(np_work), "--output-dir", str(np_out)])
+        assert not (stale_dir / "sec_99.txt").exists(), "Stale sections_text/sec_99.txt was not cleaned on re-index!"
+
+        manifest = json.loads((np_work / "bootstrap_manifest.json").read_text(encoding="utf-8"))
+        discovered_names = [s["filename"] for s in manifest["source_files"]]
+        assert discovered_names == ["zh_paper.md"], f"Auxiliary files wrongly treated as papers: {discovered_names}"
+        assert manifest["task_questions"] == [], f"Generic workflow instructions wrongly injected as questions: {manifest['task_questions']}"
+
+        pidx = json.loads((np_work / "paper_index.json").read_text(encoding="utf-8"))
+        doc0 = pidx["documents"][0]
+        assert doc0["is_paginated"] is False
+        assert doc0["page_count"] is None
+        assert doc0["estimated_tokens"] >= int(doc0["char_count"] * 0.6), (
+            f"CJK token weight appears lost: tokens={doc0['estimated_tokens']}, chars={doc0['char_count']}"
+        )
+        assert all(p["page"] is None for p in pidx["paragraphs"]), "Non-PDF paragraphs must have page=None!"
+        assert all(s["page_start"] is None and s["page_end"] is None for s in pidx["sections"]), "Non-PDF sections must have page_start/page_end=None!"
+        assert all(not p["paragraph_id"].startswith("p1_") for p in pidx["paragraphs"]), "Non-PDF must not fabricate p1_ locator!"
+        assert pidx["document_structure"]["references_count"] == 2
+        assert pidx["document_structure"]["is_paginated"] is False
+
+        # Fabricating page=1 on non-PDF scaffold MUST be caught by verify_notes
+        scaf_np = json.loads((np_work / "notes_draft.json").read_text(encoding="utf-8"))
+        assert all(s["page_start"] is None and s["page_end"] is None for s in scaf_np["section_summaries"])
+        scaf_np["section_summaries"][0]["page_start"] = 1
+        scaf_np["section_summaries"][0]["page_end"] = 1
+        ver_np = verify_notes(pidx, scaf_np)
+        assert any(i["code"] == "INVALID_PAGE_RANGE" and i["severity"] == "ERROR" for i in ver_np["issues"])
+
+        # 4d. Encrypted PDF scaffold produces ZERO fake 'reported' items
+        enc_in, enc_work, enc_out = root / "enc_in", root / "enc_work", root / "enc_out"
+        enc_in.mkdir()
+        create_encrypted_pdf(enc_in / "locked.pdf")
+        (enc_in / "case.json").write_text(json.dumps({"case_id": "enc-scaf-01", "questions": ["What is the main finding?"]}), encoding="utf-8")
+        run_cli(["prepare", "--input-dir", str(enc_in), "--work-dir", str(enc_work), "--output-dir", str(enc_out)])
+        enc_scaf = json.loads((enc_work / "notes_draft.json").read_text(encoding="utf-8"))
+        assert all(f["reporting_status"] == "cannot_determine" for f in enc_scaf["paper_card"].values())
+        assert all(q["reporting_status"] == "cannot_determine" for q in enc_scaf["task_specific_answers"])
+        assert enc_scaf["condition_boundaries"] == []
+        assert enc_scaf["knowledge_items"] == []
+    print("  [PASS] Non-PDF page=null, heading/CJK/cleanup fixes, malformed case.json, and unreadable scaffold verified.")
 
 
 def main() -> int:
     test_full_pipeline_and_defect_catching()
     test_edge_cases()
+    test_contract_fidelity_and_no_fabrication()
+    test_two_tier_placeholder_and_strict_export_gate()
+    test_numeric_unit_sci_quote_and_warning_downgrades()
+    test_non_pdf_null_page_structure_and_boundary_safety()
     test_harbor_submission_compliance()
     print("\nALL TESTS PASSED (100%).")
     return 0

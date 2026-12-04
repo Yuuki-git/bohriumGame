@@ -3,11 +3,25 @@
   "title": "VerificationReport",
   "description": "Deterministic 5-axis verification report produced by verify_notes.py.",
   "type": "object",
-  "required": ["schema_version", "verified_at", "passed", "summary_metrics", "issues"],
+  "required": ["schema_version", "verified_at", "passed", "summary_metrics", "checks", "issues"],
   "properties": {
     "schema_version": { "type": "string" },
     "verified_at": { "type": "string" },
     "passed": { "type": "boolean" },
+    "checks": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "required": ["status", "errors", "warnings", "detail"],
+        "properties": {
+          "status": { "type": "string", "enum": ["pass", "fail", "pending"] },
+          "errors": { "type": "integer", "minimum": 0 },
+          "warnings": { "type": "integer", "minimum": 0 },
+          "detail": { "type": "string" },
+          "leaked_fields": { "type": "array", "items": { "type": "string" } }
+        }
+      }
+    },
     "summary_metrics": {
       "type": "object",
       "required": [

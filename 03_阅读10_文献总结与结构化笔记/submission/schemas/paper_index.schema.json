@@ -27,11 +27,12 @@
           "path": { "type": "string" },
           "sha256": { "type": "string" },
           "backend": { "type": "string" },
+          "is_paginated": { "type": "boolean" },
           "extraction_status": {
             "type": "string",
             "enum": ["ok", "partial_quality_issues", "scanned_no_ocr", "encrypted_locked", "empty", "extraction_failed"]
           },
-          "page_count": { "type": "integer", "minimum": 0 },
+          "page_count": { "type": ["integer", "null"], "minimum": 0 },
           "body_font_size": { "type": ["number", "null"] },
           "paragraph_count": { "type": "integer", "minimum": 0 },
           "section_ids": { "type": "array", "items": { "type": "string" } },
@@ -59,8 +60,10 @@
             "type": "string",
             "enum": ["frontmatter", "abstract", "body", "limitations", "conclusion", "references", "appendix", "backmatter"]
           },
-          "page_start": { "type": "integer", "minimum": 1 },
-          "page_end": { "type": "integer", "minimum": 1 },
+          "page_start": { "type": ["integer", "null"], "minimum": 1 },
+          "page_end": { "type": ["integer", "null"], "minimum": 1 },
+          "line_start": { "type": ["integer", "null"], "minimum": 1 },
+          "line_end": { "type": ["integer", "null"], "minimum": 1 },
           "paragraph_ids": { "type": "array", "items": { "type": "string" } },
           "char_count": { "type": "integer", "minimum": 0 },
           "estimated_tokens": { "type": "integer", "minimum": 0 }
@@ -75,7 +78,7 @@
         "properties": {
           "paragraph_id": { "type": "string" },
           "doc_id": { "type": "string" },
-          "page": { "type": "integer", "minimum": 1 },
+          "page": { "type": ["integer", "null"], "minimum": 1 },
           "block_index": { "type": "integer", "minimum": 1 },
           "section_id": { "type": "string" },
           "column": { "type": "string", "enum": ["full", "left", "right", "unknown"] },
@@ -97,6 +100,7 @@
         }
       }
     },
+    "document_structure": { "type": "object" },
     "figures_and_tables": { "type": "array", "items": { "type": "object" } },
     "acronyms": { "type": "array", "items": { "type": "object" } },
     "reading_batches": { "type": "array", "items": { "type": "object" } },

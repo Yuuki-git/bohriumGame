@@ -23,6 +23,8 @@ from collections import defaultdict
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
+sys.dont_write_bytecode = True
+
 SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
@@ -31,6 +33,7 @@ from common import (  # noqa: E402
     REPORTING_STATUSES,
     VERIFICATION_MODES,
     extract_numbers,
+    is_strict_placeholder,
     normalize_for_quote_match,
     normalize_text,
     read_json,
@@ -40,8 +43,6 @@ from common import (  # noqa: E402
     write_json,
     write_text_utf8,
 )
-
-TODO_MARKERS = ("todo:", "[todo]", "[fill", "placeholder", "tbd")
 
 POSITIVE_POLARITY_WORDS = {
     "increase", "increases", "increased", "increasing",
@@ -64,15 +65,103 @@ ENTITY_STOPWORDS = {
     "compared", "baseline", "show", "shows", "showed", "found", "observed", "achieved",
 }
 
+# Case-sensitive canonical unit equivalence map (keeps mM != mm, M != m, S != s strictly distinct!)
+_UNIT_CANON_MAP: Dict[str, str] = {
+    "°C": "C",
+    "℃": "C",
+    "C": "C",
+    "um": "μm",
+    "μm": "μm",
+    "uM": "μM",
+    "μM": "μM",
+    "uL": "μL",
+    "μL": "μL",
+    "ug": "μg",
+    "μg": "μg",
+    "uA": "μA",
+    "μA": "μA",
+    "uF": "μF",
+    "μF": "μF",
+    "us": "μs",
+    "μs": "μs",
+    "umol": "μmol",
+    "μmol": "μmol",
+    "ml": "mL",
+    "mL": "mL",
+    "hr": "h",
+    "hrs": "h",
+    "hour": "h",
+    "hours": "h",
+    "h": "h",
+    "sec": "s",
+    "secs": "s",
+    "s": "s",
+    "min": "min",
+    "mins": "min",
+    "Ohm": "Ω",
+    "Ω": "Ω",
+    "kOhm": "kΩ",
+    "kΩ": "kΩ",
+    "MOhm": "MΩ",
+    "MΩ": "MΩ",
+    "cycle": "cycles",
+    "cycles": "cycles",
+    "token": "tokens",
+    "tokens": "tokens",
+    "sample": "samples",
+    "samples": "samples",
+    "epoch": "epochs",
+    "epochs": "epochs",
+    "step": "steps",
+    "steps": "steps",
+    "day": "days",
+    "days": "days",
+    "week": "weeks",
+    "weeks": "weeks",
+    "month": "months",
+    "months": "months",
+    "year": "years",
+    "years": "years",
+}
+
+
+def _canonicalize_unit(unit: str) -> str:
+    u = str(unit or "").strip()
+    if not u:
+        return ""
+    return _UNIT_CANON_MAP.get(u, u)
+
+
+def _units_compatible(u1: str, u2: str) -> bool:
+    """Return True if either side is unitless or both units are case-sensitively equivalent (mM != mm)."""
+    c1 = _canonicalize_unit(u1)
+    c2 = _canonicalize_unit(u2)
+    if not c1 or not c2:
+        return True
+    return c1 == c2
+
 
 def _is_placeholder(val: Any) -> bool:
-    if val is None:
-        return True
-    s = str(val).strip()
-    if not s:
-        return True
-    low = s.lower()
-    return any(low.startswith(m) or (m in low and "todo:" in low) for m in TODO_MARKERS)
+    """Delegate strictly to shared Tier-1 sentinel detector in common.py (zero false positives on real prose)."""
+    return is_strict_placeholder(val)
+
+
+def _tokenize_quote_for_verify(text: str) -> Tuple[List[str], bool]:
+    """Tokenize quote using Latin words + contiguous CJK bigrams to prevent paraphrased CJK false passes."""
+    s = normalize_for_quote_match(text)
+    tokens: List[str] = []
+    has_cjk = False
+    for match in re.finditer(r"[a-z0-9]+(?:[._/-][a-z0-9]+)*|[\u4e00-\u9fff]+", s):
+        tok = match.group(0)
+        if re.match(r"^[\u4e00-\u9fff]+$", tok):
+            has_cjk = True
+            if len(tok) == 1:
+                tokens.append(tok)
+            else:
+                tokens.extend(tok[i : i + 2] for i in range(len(tok) - 1))
+        else:
+            tokens.append(tok)
+    return tokens, has_cjk
 
 
 def _longest_contiguous_token_run(q_tokens: List[str], p_tokens: List[str]) -> int:
@@ -101,6 +190,8 @@ def _longest_contiguous_token_run(q_tokens: List[str], p_tokens: List[str]) -> i
 def match_quote_in_text(quote: str, source_text: str) -> Tuple[bool, str, float]:
     """Check whether evidence_quote is genuinely grounded in source_text.
 
+    Enforces minimum quote length on exact_normalized (blocking 1-char 'a' false passes)
+    and CJK bigram contiguous-run checks (blocking pure CJK paraphrases from scoring 1.0).
     Returns (matched, match_mode, score).
     """
     q_norm = normalize_for_quote_match(quote)
@@ -108,13 +199,20 @@ def match_quote_in_text(quote: str, source_text: str) -> Tuple[bool, str, float]
     if not q_norm or not s_norm:
         return False, "empty", 0.0
 
+    q_compact = strip_punct_spaces(q_norm)
+    s_compact = strip_punct_spaces(s_norm)
+
+    # Reject trivially short snippets (e.g. 'a', '1', 'the') unless matching the entire source paragraph
+    if len(q_compact) < 4 and q_norm != s_norm:
+        return False, "too_short", 0.0
+
     # 1. Exact normalized substring match
     if q_norm in s_norm:
         return True, "exact_normalized", 1.0
 
     # 2. Ellipsis-segmented match (allow "..." or "…")
     if "..." in q_norm or "…" in q_norm:
-        segs = [seg.strip() for seg in re.split(r"\.{3,}|…+", q_norm) if len(seg.strip()) >= 4]
+        segs = [seg.strip() for seg in re.split(r"\.{3,}|…+", q_norm) if len(strip_punct_spaces(seg.strip())) >= 4]
         if segs:
             pos = 0
             all_found = True
@@ -128,14 +226,12 @@ def match_quote_in_text(quote: str, source_text: str) -> Tuple[bool, str, float]
                 return True, "ellipsis_ordered", 0.95
 
     # 3. Punctuation/space stripped substring match (handles PDF spacing glitches)
-    q_compact = strip_punct_spaces(q_norm)
-    s_compact = strip_punct_spaces(s_norm)
     if len(q_compact) >= 8 and q_compact in s_compact:
         return True, "compact_alnum", 0.94
 
-    # 4. Token overlap + contiguous run check (handles minor OCR / ligature noise)
-    q_toks = tokenize_multilingual(q_norm)
-    s_toks = tokenize_multilingual(s_norm)
+    # 4. Token/CJK-bigram overlap + contiguous run check (handles minor OCR / ligature noise)
+    q_toks, has_cjk = _tokenize_quote_for_verify(q_norm)
+    s_toks, _ = _tokenize_quote_for_verify(s_norm)
     if not q_toks or not s_toks:
         return False, "no_tokens", 0.0
 
@@ -143,8 +239,14 @@ def match_quote_in_text(quote: str, source_text: str) -> Tuple[bool, str, float]
     overlap_cnt = sum(1 for t in q_toks if t in s_tok_set)
     overlap_ratio = overlap_cnt / len(q_toks)
     max_run = _longest_contiguous_token_run(q_toks, s_toks)
-    min_required_run = min(3, len(q_toks))
 
+    if has_cjk:
+        min_required_run = min(len(q_toks), max(3, int(len(q_toks) * 0.45)))
+        if overlap_ratio >= 0.84 and max_run >= min_required_run:
+            return True, "fuzzy_cjk_bigram_contiguous", round(overlap_ratio, 3)
+        return False, "mismatch", round(min(overlap_ratio, max_run / max(len(q_toks), 1)), 3)
+
+    min_required_run = min(3, len(q_toks))
     if overlap_ratio >= 0.84 and max_run >= min_required_run:
         return True, "fuzzy_token_contiguous", round(overlap_ratio, 3)
 
@@ -170,12 +272,14 @@ def _find_best_paragraph_for_quote(
 
 
 def _number_matches_source(claim_num: Dict[str, Any], source_nums: List[Dict[str, Any]]) -> bool:
-    """Check if a claimed numeric value is supported by any number in cited source paragraphs."""
+    """Check if a claimed numeric value AND its unit are supported by cited source paragraphs."""
     cval = float(claim_num["value"])
+    cunit = str(claim_num.get("unit") or "")
     for sn in source_nums:
         sval = float(sn["value"])
-        tol = max(1e-9, 0.005 * max(abs(sval), abs(cval)))
-        if abs(cval - sval) <= tol:
+        sunit = str(sn.get("unit") or "")
+        tol = max(1e-12, 0.005 * max(abs(sval), abs(cval)))
+        if abs(cval - sval) <= tol and _units_compatible(cunit, sunit):
             return True
         # Handle unitless decimal fraction <-> percentage (e.g., 0.924 vs 92.4%)
         # Guard against matching integer labels (1 from Fig. 1) or unit-bearing numbers (0.34 eV)
@@ -183,7 +287,7 @@ def _number_matches_source(claim_num: Dict[str, Any], source_nums: List[Dict[str
             claim_num.get("is_percent")
             and 0.0 < sval < 1.0
             and "." in str(sn.get("raw", ""))
-            and not sn.get("unit")
+            and not sunit
         ):
             if abs(cval - sval * 100.0) <= 0.15:
                 return True
@@ -191,7 +295,7 @@ def _number_matches_source(claim_num: Dict[str, Any], source_nums: List[Dict[str
             sn.get("is_percent")
             and 0.0 < cval < 1.0
             and "." in str(claim_num.get("raw", ""))
-            and not claim_num.get("unit")
+            and not cunit
         ):
             if abs(cval * 100.0 - sval) <= 0.15:
                 return True
@@ -201,14 +305,14 @@ def _number_matches_source(claim_num: Dict[str, Any], source_nums: List[Dict[str
 def _is_significant_claim_number(num_obj: Dict[str, Any]) -> bool:
     """Decide whether a number in prose is a substantive quantitative claim worth auditing."""
     val = float(num_obj["value"])
-    # Always audit decimals, scientific notation, percentages, or numbers with explicit units
+    # Always audit decimals, scientific notation, percentages, or numbers with explicit units (incl. cycles/tokens)
     if num_obj.get("has_decimal_or_unit"):
         return True
     # Ignore small bare integers (e.g., "2 regimes", "3 steps", "1 baseline")
     if abs(val) < 10:
         return False
-    # Ignore bare publication years 1900-2099 without unit/decimal
-    if 1900 <= val <= 2099 and float(int(val)) == val:
+    # Skip 4-digit years ONLY when in explicit year/citation context (never silently drop 2000 cycles / 2048 tokens)
+    if num_obj.get("is_year_context"):
         return False
     return True
 
@@ -254,13 +358,23 @@ def verify_notes(paper_index: Dict[str, Any], notes: Dict[str, Any]) -> Dict[str
             }
         )
 
+    documents = paper_index.get("documents", [])
     sections = paper_index.get("sections", [])
     paragraphs = paper_index.get("paragraphs", [])
     figures_tables = paper_index.get("figures_and_tables", [])
     diag = paper_index.get("diagnostics", {})
 
+    doc_by_id = {d["doc_id"]: d for d in documents}
     sec_by_id = {s["section_id"]: s for s in sections}
     para_by_id = {p["paragraph_id"]: p for p in paragraphs}
+    child_parent_ids = {s.get("parent_section_id") for s in sections if s.get("parent_section_id")}
+
+    def _is_heading_only_parent(sec: Dict[str, Any]) -> bool:
+        if sec["section_id"] not in child_parent_ids:
+            return False
+        pids = sec.get("paragraph_ids") or []
+        return all(para_by_id.get(pid, {}).get("is_heading", False) for pid in pids)
+
     visual_by_label: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
     for ft in figures_tables:
         key = re.sub(r"\s+", " ", ft["visual_id"].lower().replace("figure", "fig."))
@@ -270,9 +384,12 @@ def verify_notes(paper_index: Dict[str, Any], notes: Dict[str, Any]) -> Dict[str
     # SUITE A: Native Section Alignment
     # ------------------------------------------------------------------
     required_roles = {"abstract", "body", "limitations", "conclusion"}
-    required_native_secs = [s for s in sections if s.get("section_role") in required_roles]
-    if not required_native_secs:
-        required_native_secs = [s for s in sections if s.get("section_role") != "references" and s.get("paragraph_ids")]
+    candidate_native_secs = [s for s in sections if s.get("section_role") in required_roles]
+    if not candidate_native_secs:
+        candidate_native_secs = [s for s in sections if s.get("section_role") != "references" and s.get("paragraph_ids")]
+
+    heading_only_parent_secs = [s for s in candidate_native_secs if _is_heading_only_parent(s)]
+    required_native_secs = [s for s in candidate_native_secs if not _is_heading_only_parent(s)]
 
     required_sec_ids = [s["section_id"] for s in required_native_secs]
     sec_order_map = {s["section_id"]: idx for idx, s in enumerate(sections)}
@@ -322,6 +439,8 @@ def verify_notes(paper_index: Dict[str, Any], notes: Dict[str, Any]) -> Dict[str
         valid_order_indices.append(order_idx)
 
         native_sec = sec_by_id[sid]
+        sec_doc = doc_by_id.get(native_sec.get("doc_id", ""), {})
+        sec_is_paginated = bool(sec_doc.get("is_paginated", native_sec.get("page_start") is not None))
         ntitle = normalize_text(str(ns.get("native_title") or ""))
         expected_title = normalize_text(str(native_sec.get("title") or ""))
         expected_raw = normalize_text(str(native_sec.get("raw_heading") or ""))
@@ -335,6 +454,37 @@ def verify_notes(paper_index: Dict[str, Any], notes: Dict[str, Any]) -> Dict[str
                 f"Restore exact native title '{expected_title}'.",
             )
 
+        # Page range validity check (respecting non-PDF page=null)
+        ps = ns.get("page_start")
+        pe = ns.get("page_end")
+        if not sec_is_paginated:
+            if ps is not None or pe is not None:
+                add_issue(
+                    "ERROR",
+                    "page_range_validity",
+                    "INVALID_PAGE_RANGE",
+                    path,
+                    f"Non-paginated section '{sid}' has fabricated page_start={ps}/page_end={pe}; must be null.",
+                    "Set page_start and page_end to null for non-paginated formats (.md/.txt/.tex/.html/.docx/.json).",
+                )
+        else:
+            doc_pg_cnt = sec_doc.get("page_count")
+            bad_types = (
+                isinstance(ps, bool)
+                or isinstance(pe, bool)
+                or not isinstance(ps, int)
+                or not isinstance(pe, int)
+            )
+            if bad_types or ps < 1 or pe < ps or (isinstance(doc_pg_cnt, int) and doc_pg_cnt > 0 and pe > doc_pg_cnt):
+                add_issue(
+                    "ERROR",
+                    "page_range_validity",
+                    "INVALID_PAGE_RANGE",
+                    path,
+                    f"Section '{sid}' has invalid page range {ps}-{pe} (indexed: {native_sec.get('page_start')}-{native_sec.get('page_end')}, doc pages: {doc_pg_cnt}).",
+                    f"Set page_start={native_sec.get('page_start')} and page_end={native_sec.get('page_end')}.",
+                )
+
         if _is_placeholder(ns.get("purpose")) or _is_placeholder(ns.get("core_argument_and_methods")):
             add_issue(
                 "ERROR",
@@ -344,6 +494,23 @@ def verify_notes(paper_index: Dict[str, Any], notes: Dict[str, Any]) -> Dict[str
                 f"Section '{sid}' still has empty or placeholder purpose/core_argument_and_methods.",
                 f"Read sections_text/{sid}.txt and fill grounded summary content.",
             )
+
+        # Audit the 4 remaining section_summaries scaffold fields for placeholder leaks
+        for sec_field in (
+            "key_evidence_and_results",
+            "transition_from_previous",
+            "transition_to_next",
+            "conditions_and_caveats",
+        ):
+            if _is_placeholder(ns.get(sec_field)):
+                add_issue(
+                    "ERROR",
+                    "placeholder_discipline",
+                    "PLACEHOLDER_LEAK",
+                    f"{path}.{sec_field}",
+                    f"Section '{sid}' field '{sec_field}' is blank or still contains a placeholder sentinel.",
+                    f"Replace '{sec_field}' with grounded content (or explicit 'not_applicable' / 'Opening section' / 'Closing section').",
+                )
 
         if ns.get("verification_mode") not in VERIFICATION_MODES:
             add_issue(
@@ -357,13 +524,26 @@ def verify_notes(paper_index: Dict[str, Any], notes: Dict[str, Any]) -> Dict[str
 
     for req_sec in required_native_secs:
         if req_sec["section_id"] not in covered_required:
+            pg_desc = f"p.{req_sec['page_start']}" if req_sec.get("page_start") is not None else "unpaginated"
             add_issue(
                 "ERROR",
                 "section_alignment",
                 "MISSING_NATIVE_SECTION",
                 "section_summaries",
-                f"Required native section '{req_sec['section_id']}' ('{req_sec['raw_heading']}', p.{req_sec['page_start']}) is missing from section_summaries.",
+                f"Required native section '{req_sec['section_id']}' ('{req_sec['raw_heading']}', {pg_desc}) is missing from section_summaries.",
                 f"Add a grounded summary entry for '{req_sec['section_id']}' in its exact native order.",
+            )
+
+    # Heading-only parent sections (e.g. '2 Methods' immediately followed by '2.1 Materials') downgrade to WARNING
+    for hp_sec in heading_only_parent_secs:
+        if hp_sec["section_id"] not in seen_note_sec_ids:
+            add_issue(
+                "WARNING",
+                "section_alignment",
+                "MISSING_HEADING_ONLY_PARENT_SECTION",
+                "section_summaries",
+                f"Heading-only parent section '{hp_sec['section_id']}' ('{hp_sec['raw_heading']}') has no body paragraphs of its own and was omitted from section_summaries.",
+                "Optional: add a brief framing summary for this parent container section, or rely on its child subsections.",
             )
 
     sections_in_order = not any(i["code"] == "SECTION_ORDER_VIOLATION" for i in issues)
@@ -439,18 +619,33 @@ def verify_notes(paper_index: Dict[str, Any], notes: Dict[str, Any]) -> Dict[str
             resolved_paras.append(para)
             anchor_ok = True
 
-            # Page check
+            # Page check (strictly enforces page=null for non-paginated docs and exact integer page for PDFs)
             anc_page = anc.get("page")
-            if anc_page != para["page"]:
+            expected_page = para.get("page")
+            page_bad = (
+                isinstance(anc_page, bool)
+                or anc_page != expected_page
+            )
+            if page_bad:
                 anchor_ok = False
-                add_issue(
-                    "ERROR",
-                    "anchor_grounding",
-                    "WRONG_PAGE_NUMBER",
-                    f"{a_path}.page",
-                    f"Anchor page '{anc_page}' does not match indexed page {para['page']} for paragraph '{pid}'.",
-                    f"Update page to {para['page']}.",
-                )
+                if expected_page is None:
+                    add_issue(
+                        "ERROR",
+                        "page_range_validity",
+                        "WRONG_PAGE_NUMBER",
+                        f"{a_path}.page",
+                        f"Anchor page '{anc_page}' is fabricated for non-paginated paragraph '{pid}' (expected null).",
+                        "Set page to null for non-paginated formats (.md/.txt/.tex/.html/.docx/.json).",
+                    )
+                else:
+                    add_issue(
+                        "ERROR",
+                        "page_range_validity",
+                        "WRONG_PAGE_NUMBER",
+                        f"{a_path}.page",
+                        f"Anchor page '{anc_page}' does not match indexed page {expected_page} for paragraph '{pid}'.",
+                        f"Update page to {expected_page}.",
+                    )
 
             # Section check (allow exact section or its direct parent section)
             anc_sec = str(anc.get("section_id") or "").strip()
@@ -606,7 +801,20 @@ def verify_notes(paper_index: Dict[str, Any], notes: Dict[str, Any]) -> Dict[str
     for idx, ns in enumerate(note_secs):
         path = f"section_summaries[{idx}]"
         _count_vmode(ns.get("verification_mode"))
-        cited_paras = _audit_anchors(ns.get("anchors"), path, required=True, owner_vmode=ns.get("verification_mode"))
+        sid = str(ns.get("section_id") or "").strip()
+        is_hp = sid in sec_by_id and _is_heading_only_parent(sec_by_id[sid])
+        if is_hp and not ns.get("anchors"):
+            add_issue(
+                "WARNING",
+                "anchor_grounding",
+                "HEADING_ONLY_PARENT_NO_ANCHOR",
+                f"{path}.anchors",
+                f"Heading-only parent section '{sid}' has no anchors (downgraded to WARNING).",
+                "Optional: cite the parent heading or a representative child paragraph.",
+            )
+            cited_paras = []
+        else:
+            cited_paras = _audit_anchors(ns.get("anchors"), path, required=True, owner_vmode=ns.get("verification_mode"))
         ev_text = str(ns.get("key_evidence_and_results") or "")
         if not _is_placeholder(ev_text):
             _audit_numbers(ev_text, cited_paras, f"{path}.key_evidence_and_results")
@@ -680,8 +888,17 @@ def verify_notes(paper_index: Dict[str, Any], notes: Dict[str, Any]) -> Dict[str
                     "discipline_and_completeness",
                     "EMPTY_REPORTED_FIELD",
                     f"{fpath}.value",
-                    f"paper_card.{fkey} is marked 'reported' but value is blank or still a TODO placeholder.",
+                    f"paper_card.{fkey} is marked 'reported' but value is blank or still a placeholder sentinel.",
                     "Fill grounded value from source text, or change reporting_status to 'not_reported'/'cannot_determine' with searched scope.",
+                )
+            if reason and _is_placeholder(reason):
+                add_issue(
+                    "ERROR",
+                    "placeholder_discipline",
+                    "PLACEHOLDER_LEAK",
+                    f"{fpath}.reason_if_unreported",
+                    f"paper_card.{fkey}.reason_if_unreported contains a placeholder sentinel.",
+                    "Clear reason_if_unreported when reporting_status is 'reported'.",
                 )
             cited = _audit_anchors(fobj.get("anchors"), fpath, required=True, owner_vmode=vmode)
             if fkey in numeric_card_fields and not _is_placeholder(val):
@@ -694,7 +911,7 @@ def verify_notes(paper_index: Dict[str, Any], notes: Dict[str, Any]) -> Dict[str
                     "discipline_and_completeness",
                     "MISSING_UNREPORTED_REASON",
                     f"{fpath}.reason_if_unreported",
-                    f"paper_card.{fkey} is marked '{rstat}' without explaining searched scope/reason in reason_if_unreported.",
+                    f"paper_card.{fkey} is marked '{rstat}' without a concrete searched scope/reason in reason_if_unreported.",
                     "Explain what sections/pages were checked and why the field is unreported or cannot be determined.",
                 )
             # Audit any optional supporting anchors if provided (e.g. pointing to a conflicting passage)
@@ -751,6 +968,16 @@ def verify_notes(paper_index: Dict[str, Any], notes: Dict[str, Any]) -> Dict[str
         else:
             _count_vmode(vmode)
 
+        if _is_placeholder(cb.get("claim_ref")):
+            add_issue(
+                "ERROR",
+                "placeholder_discipline",
+                "PLACEHOLDER_LEAK",
+                f"{cpath}.claim_ref",
+                "Condition boundary entry has blank or placeholder claim_ref.",
+                "Provide a concise reference to the quantitative finding or conclusion.",
+            )
+
         if _is_placeholder(cb.get("finding_statement")):
             add_issue(
                 "ERROR",
@@ -761,19 +988,39 @@ def verify_notes(paper_index: Dict[str, Any], notes: Dict[str, Any]) -> Dict[str
                 "Fill the finding/conclusion statement linked to this validity condition.",
             )
 
+        if _is_placeholder(cb.get("failure_or_exclusion_regime")):
+            add_issue(
+                "ERROR",
+                "placeholder_discipline",
+                "PLACEHOLDER_LEAK",
+                f"{cpath}.failure_or_exclusion_regime",
+                "Condition boundary entry has blank or placeholder failure_or_exclusion_regime.",
+                "Record the failure/exclusion regime or explicitly state 'not_reported in source'.",
+            )
+
+        cb_reason = str(cb.get("reason_if_unreported") or "").strip()
         if ctype == "not_specified" or rstat in {"not_reported", "cannot_determine"}:
-            if not str(cb.get("reason_if_unreported") or "").strip():
+            if not cb_reason or _is_placeholder(cb_reason):
                 add_issue(
                     "ERROR",
                     "discipline_and_completeness",
                     "MISSING_UNREPORTED_REASON",
                     f"{cpath}.reason_if_unreported",
-                    "Condition boundary marked not_specified/not_reported without searched scope explanation.",
+                    "Condition boundary marked not_specified/not_reported without concrete searched scope explanation.",
                     "Fill reason_if_unreported with the sections checked.",
                 )
             if cb.get("anchors"):
                 _audit_anchors(cb.get("anchors"), cpath, required=False, owner_vmode=vmode)
         else:
+            if cb_reason and _is_placeholder(cb_reason):
+                add_issue(
+                    "ERROR",
+                    "placeholder_discipline",
+                    "PLACEHOLDER_LEAK",
+                    f"{cpath}.reason_if_unreported",
+                    "Condition boundary reason_if_unreported contains a placeholder sentinel.",
+                    "Clear reason_if_unreported when reporting_status is 'reported'.",
+                )
             if _is_placeholder(cb.get("enabling_conditions")):
                 add_issue(
                     "ERROR",
@@ -852,6 +1099,15 @@ def verify_notes(paper_index: Dict[str, Any], notes: Dict[str, Any]) -> Dict[str
                 f"Knowledge item '{iid}' has blank or placeholder canonical_term/summary.",
                 "Fill a concrete grounded canonical_term and reusable summary.",
             )
+        if _is_placeholder(ki.get("conditions_of_validity")):
+            add_issue(
+                "ERROR",
+                "placeholder_discipline",
+                "PLACEHOLDER_LEAK",
+                f"{kpath}.conditions_of_validity",
+                f"Knowledge item '{iid}' has blank or placeholder conditions_of_validity.",
+                "State the conditions/scope under which this item holds (or 'not_specified in source').",
+            )
 
         cited = _audit_anchors(ki.get("anchors"), kpath, required=True, owner_vmode=vmode)
         qvals = str(ki.get("quantitative_values") or "").strip()
@@ -876,7 +1132,7 @@ def verify_notes(paper_index: Dict[str, Any], notes: Dict[str, Any]) -> Dict[str
             else:
                 seen_canonical_keys[tkey] = iid
 
-        # Acronym / alias equivalence cluster check
+        # Acronym / alias equivalence cluster check (WARNING rather than hard ERROR to support polysemous acronyms like RT)
         aliases = [str(a).strip() for a in (ki.get("aliases") or []) if str(a).strip()]
         all_forms = [term] + aliases
         matched_clusters = set()
@@ -891,12 +1147,12 @@ def verify_notes(paper_index: Dict[str, Any], notes: Dict[str, Any]) -> Dict[str
                 other_id, other_term = alias_owner[fk]
                 duplicate_splits_found += 1
                 add_issue(
-                    "ERROR",
+                    "WARNING",
                     "knowledge_consistency",
                     "ACRONYM_SYNONYM_SPLIT",
                     f"{kpath}.canonical_term",
                     f"Item '{iid}' ('{term}') overlaps alias/term '{form}' already owned by '{other_id}' ('{other_term}').",
-                    f"Merge '{iid}' and '{other_id}' into one canonical item and store synonyms/acronyms in aliases.",
+                    f"Merge '{iid}' and '{other_id}' into one canonical item unless '{form}' is genuinely polysemous.",
                 )
             else:
                 alias_owner[fk] = (iid, term)
@@ -906,12 +1162,12 @@ def verify_notes(paper_index: Dict[str, Any], notes: Dict[str, Any]) -> Dict[str
                 other_id, other_term = cluster_owner[ckey]
                 duplicate_splits_found += 1
                 add_issue(
-                    "ERROR",
+                    "WARNING",
                     "knowledge_consistency",
                     "ACRONYM_SYNONYM_SPLIT",
                     f"{kpath}.canonical_term",
-                    f"Item '{iid}' ('{term}') and item '{other_id}' ('{other_term}') refer to the same acronym/expansion pair ('{ckey}') detected in the paper.",
-                    f"Merge '{iid}' and '{other_id}' into a single canonical knowledge item with both forms in canonical_term + aliases.",
+                    f"Item '{iid}' ('{term}') and item '{other_id}' ('{other_term}') share acronym cluster '{ckey}' detected in the paper.",
+                    f"Merge '{iid}' and '{other_id}' if identical, or keep separate with disambiguating canonical terms if polysemous.",
                 )
             else:
                 cluster_owner[ckey] = (iid, term)
@@ -976,6 +1232,19 @@ def verify_notes(paper_index: Dict[str, Any], notes: Dict[str, Any]) -> Dict[str
             continue
         rstat = qa.get("reporting_status", "reported")
         vmode = qa.get("verification_mode")
+        qa_reason = str(qa.get("reason_if_unreported") or "").strip()
+
+        if rstat not in REPORTING_STATUSES:
+            add_issue(
+                "ERROR",
+                "discipline_and_completeness",
+                "INVALID_REPORTING_STATUS",
+                f"{qpath}.reporting_status",
+                f"Invalid reporting_status '{rstat}' on task_specific_answers[{idx}].",
+                "Set reporting_status to 'reported', 'not_reported', or 'cannot_determine'.",
+            )
+            continue
+
         if vmode not in VERIFICATION_MODES:
             add_issue(
                 "ERROR",
@@ -998,19 +1267,30 @@ def verify_notes(paper_index: Dict[str, Any], notes: Dict[str, Any]) -> Dict[str
                     f"Task answer '{qa.get('question_id')}' is blank or placeholder.",
                     "Provide an evidence-grounded answer or mark not_reported/cannot_determine.",
                 )
+            if qa_reason and _is_placeholder(qa_reason):
+                add_issue(
+                    "ERROR",
+                    "placeholder_discipline",
+                    "PLACEHOLDER_LEAK",
+                    f"{qpath}.reason_if_unreported",
+                    f"Task answer '{qa.get('question_id')}' has placeholder reason_if_unreported.",
+                    "Clear reason_if_unreported when reporting_status is 'reported'.",
+                )
             cited = _audit_anchors(qa.get("anchors"), qpath, required=True, owner_vmode=vmode)
             if not _is_placeholder(qa.get("answer")):
                 _audit_numbers(str(qa.get("answer")), cited, f"{qpath}.answer")
-        elif rstat in {"not_reported", "cannot_determine"}:
-            if not str(qa.get("reason_if_unreported") or "").strip():
+        else:
+            if not qa_reason or _is_placeholder(qa_reason):
                 add_issue(
                     "ERROR",
                     "discipline_and_completeness",
                     "MISSING_UNREPORTED_REASON",
                     f"{qpath}.reason_if_unreported",
-                    f"Task answer '{qa.get('question_id')}' marked '{rstat}' without reason_if_unreported.",
+                    f"Task answer '{qa.get('question_id')}' marked '{rstat}' without concrete reason_if_unreported.",
                     "State what sections were searched and why the answer cannot be confirmed from the paper.",
                 )
+            if qa.get("anchors"):
+                _audit_anchors(qa.get("anchors"), qpath, required=False, owner_vmode=vmode)
 
     # ------------------------------------------------------------------
     # Audit extraction-limit transparency
@@ -1050,6 +1330,98 @@ def verify_notes(paper_index: Dict[str, Any], notes: Dict[str, Any]) -> Dict[str
     errors = [i for i in issues if i["severity"] == "ERROR"]
     warnings = [i for i in issues if i["severity"] == "WARNING"]
 
+    def _check_entry(err_codes: Set[str], warn_codes: Optional[Set[str]] = None, pass_detail: str = "Passed") -> Dict[str, Any]:
+        e_cnt = sum(1 for i in errors if i["code"] in err_codes)
+        w_cnt = sum(1 for i in warnings if warn_codes and i["code"] in warn_codes)
+        return {
+            "status": "pass" if e_cnt == 0 else "fail",
+            "errors": e_cnt,
+            "warnings": w_cnt,
+            "detail": pass_detail if e_cnt == 0 else f"{e_cnt} error(s), {w_cnt} warning(s)",
+        }
+
+    checks: Dict[str, Dict[str, Any]] = {
+        "required_fields": _check_entry(
+            {
+                "MISSING_PAPER_CARD",
+                "MALFORMED_CARD_FIELD",
+                "EMPTY_REPORTED_FIELD",
+                "EMPTY_SECTION_SUMMARY",
+                "EMPTY_KNOWLEDGE_ITEM",
+                "EMPTY_TASK_ANSWER",
+                "INCOMPLETE_CONDITION_BOUNDARY",
+                "MISSING_CONDITION_BOUNDARIES",
+                "INVALID_VERIFICATION_MODE",
+                "INVALID_REPORTING_STATUS",
+            },
+            pass_detail="All required note fields are populated with valid status and verification_mode.",
+        ),
+        "output_contract_integrity": {
+            "status": "pass",
+            "errors": 0,
+            "warnings": 0,
+            "leaked_fields": [],
+            "detail": "Evaluated definitively against output_contract during export.",
+        },
+        "native_section_alignment": _check_entry(
+            {
+                "FABRICATED_SECTION_ID",
+                "DUPLICATE_SECTION_SUMMARY",
+                "SECTION_ORDER_VIOLATION",
+                "MISSING_NATIVE_SECTION",
+                "EMPTY_SECTION_SUMMARY",
+            },
+            {"SECTION_TITLE_DRIFT", "MISSING_HEADING_ONLY_PARENT_SECTION"},
+            pass_detail=f"{len(covered_required)}/{len(required_native_secs)} required native sections covered in order.",
+        ),
+        "page_range_validity": _check_entry(
+            {"WRONG_PAGE_NUMBER", "INVALID_PAGE_RANGE"},
+            pass_detail="All paginated page numbers and non-paginated null page locators match paper_index.json.",
+        ),
+        "anchor_and_quote_grounding": _check_entry(
+            {
+                "MISSING_ANCHOR",
+                "MALFORMED_ANCHOR",
+                "INVALID_PARAGRAPH_ID",
+                "WRONG_SECTION_ID",
+                "MISSING_SECTION_ID",
+                "WRONG_DOC_ID",
+                "EMPTY_EVIDENCE_QUOTE",
+                "QUOTE_NOT_GROUNDED",
+            },
+            {"VISUAL_REF_MISMATCH", "HEADING_ONLY_PARENT_NO_ANCHOR", "OCR_REQUIRES_HUMAN_REVIEW"},
+            pass_detail=f"{valid_anchors}/{total_anchors} anchors and {quote_grounded_anchors}/{total_anchors} verbatim quotes grounded.",
+        ),
+        "numeric_grounding": _check_entry(
+            {"UNGROUNDED_NUMBER"},
+            pass_detail=f"{numeric_claims_grounded}/{numeric_claims_checked} quantitative claims verified with unit compatibility.",
+        ),
+        "knowledge_dedup_and_consistency": _check_entry(
+            {"DUPLICATE_ITEM_ID", "DUPLICATE_CANONICAL_TERM"},
+            {"ACRONYM_SYNONYM_SPLIT", "NEAR_DUPLICATE_TERM", "POTENTIAL_CONTRADICTION"},
+            pass_detail=f"{len(knowledge_items)} knowledge items checked for exact duplicates, acronym splits, and polarity conflicts.",
+        ),
+        "unreported_and_missing_info_discipline": _check_entry(
+            {"INVALID_REPORTING_STATUS", "MISSING_UNREPORTED_REASON"},
+            pass_detail="All not_reported/cannot_determine fields carry valid reporting_status and searched-scope reasons.",
+        ),
+        "placeholder_leak_free": _check_entry(
+            {
+                "PLACEHOLDER_LEAK",
+                "EMPTY_SECTION_SUMMARY",
+                "EMPTY_REPORTED_FIELD",
+                "EMPTY_KNOWLEDGE_ITEM",
+                "EMPTY_TASK_ANSWER",
+                "INCOMPLETE_CONDITION_BOUNDARY",
+            },
+            pass_detail="Zero Tier-1 placeholder sentinels found across all scaffold and authored fields.",
+        ),
+        "extraction_limit_disclosure": _check_entry(
+            {"UNACKNOWLEDGED_EXTRACTION_LIMIT"},
+            pass_detail="All encrypted/scanned/garbled extraction limits are transparently disclosed.",
+        ),
+    }
+
     metrics = {
         "required_native_sections": len(required_native_secs),
         "covered_native_sections": len(covered_required),
@@ -1074,10 +1446,11 @@ def verify_notes(paper_index: Dict[str, Any], notes: Dict[str, Any]) -> Dict[str
     }
 
     return {
-        "schema_version": "1.0.0",
+        "schema_version": "1.1.0",
         "verified_at": utc_now_iso(),
         "passed": len(errors) == 0,
         "summary_metrics": metrics,
+        "checks": checks,
         "issues": issues,
     }
 
@@ -1106,6 +1479,23 @@ def render_verification_markdown(report: Dict[str, Any]) -> str:
         f"| Errors / Warnings | **{m['errors_count']}** / {m['warnings_count']} |",
         "",
     ]
+
+    checks = report.get("checks") or {}
+    if isinstance(checks, dict) and checks:
+        lines.extend(
+            [
+                "## Verification Checks Ledger",
+                "",
+                "| Check | Status | Errors | Warnings | Detail |",
+                "| --- | --- | ---: | ---: | --- |",
+            ]
+        )
+        for cname, cobj in checks.items():
+            lines.append(
+                f"| `{cname}` | `{cobj.get('status', 'unknown')}` | {cobj.get('errors', 0)} | "
+                f"{cobj.get('warnings', 0)} | {cobj.get('detail', '')} |"
+            )
+        lines.append("")
 
     if not report["issues"]:
         lines.append("## Issues\n\nNo errors or warnings detected. Ready for final export.")

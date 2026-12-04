@@ -18,6 +18,8 @@ import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence
 
+sys.dont_write_bytecode = True
+
 SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
@@ -146,6 +148,24 @@ def build_notes_scaffold(
     sections = paper_index.get("sections", [])
     diag = paper_index.get("diagnostics", {})
 
+    # Detect whether ALL indexed documents are unreadable (encrypted / scanned without OCR / empty / failed)
+    unreadable_statuses = {"encrypted_locked", "scanned_no_ocr", "extraction_failed", "empty"}
+    all_unreadable = (
+        not docs
+        or all(d.get("extraction_status") in unreadable_statuses for d in docs)
+        or int(diag.get("total_paragraphs", 0)) == 0
+    )
+    unreadable_reason = ""
+    if all_unreadable:
+        if docs:
+            doc_summary = ", ".join(f"{d.get('filename', '?')} ({d.get('extraction_status', 'unknown')})" for d in docs)
+            unreadable_reason = (
+                f"Checked all indexed source document(s): {doc_summary}. "
+                "No extractable text layer was available (encrypted, image-only without OCR, or empty)."
+            )
+        else:
+            unreadable_reason = "No readable source documents were indexed."
+
     # Determine which sections require structured summaries
     non_ref_sections = [s for s in sections if s.get("section_role") != "references"]
     has_substantive_sections = any(
@@ -168,8 +188,8 @@ def build_notes_scaffold(
                 "raw_heading": sec.get("raw_heading", ""),
                 "level": sec.get("level", 1),
                 "section_role": role,
-                "page_start": sec.get("page_start", 1),
-                "page_end": sec.get("page_end", 1),
+                "page_start": sec.get("page_start"),
+                "page_end": sec.get("page_end"),
                 "paragraph_id_range": f"{pids[0]}..{pids[-1]}" if pids else "",
                 "source_text_file": f"sections_text/{sec['section_id']}.txt",
                 "purpose": "TODO: State the role/objective of this section in the paper's argument.",
@@ -183,47 +203,82 @@ def build_notes_scaffold(
             }
         )
 
-    # Build Paper Card skeleton
+    # Build Paper Card skeleton (never emit fake 'reported' items when all docs are encrypted/unreadable)
     paper_card: Dict[str, Any] = {}
     for spec in STANDARD_PAPER_CARD_FIELDS:
-        paper_card[spec["key"]] = {
-            "label": spec["label"],
-            "value": "TODO: Fill strictly from source text or set reporting_status to not_reported/cannot_determine.",
-            "reporting_status": "reported",
-            "reason_if_unreported": "",
-            "verification_mode": spec["default_verification_mode"],
-            "anchors": [],
-            "_guidance": spec["guidance"],
-        }
+        if all_unreadable:
+            paper_card[spec["key"]] = {
+                "label": spec["label"],
+                "value": "",
+                "reporting_status": "cannot_determine",
+                "reason_if_unreported": unreadable_reason,
+                "verification_mode": "human_review_required",
+                "anchors": [],
+                "_guidance": spec["guidance"],
+            }
+        else:
+            paper_card[spec["key"]] = {
+                "label": spec["label"],
+                "value": "TODO: Fill strictly from source text or set reporting_status to not_reported/cannot_determine.",
+                "reporting_status": "reported",
+                "reason_if_unreported": "",
+                "verification_mode": spec["default_verification_mode"],
+                "anchors": [],
+                "_guidance": spec["guidance"],
+            }
 
     # Add custom fields requested by case.json
     for cf in manifest.get("custom_fields", []):
         key = cf.strip().lower().replace(" ", "_")
         if key and key not in paper_card:
-            paper_card[key] = {
-                "label": cf,
-                "value": "TODO: Fill strictly from source text or mark not_reported/cannot_determine.",
-                "reporting_status": "reported",
-                "reason_if_unreported": "",
-                "verification_mode": "human_review_required",
-                "anchors": [],
-                "_guidance": f"Case-specified custom field: {cf}",
-            }
+            if all_unreadable:
+                paper_card[key] = {
+                    "label": cf,
+                    "value": "",
+                    "reporting_status": "cannot_determine",
+                    "reason_if_unreported": unreadable_reason,
+                    "verification_mode": "human_review_required",
+                    "anchors": [],
+                    "_guidance": f"Case-specified custom field: {cf}",
+                }
+            else:
+                paper_card[key] = {
+                    "label": cf,
+                    "value": "TODO: Fill strictly from source text or mark not_reported/cannot_determine.",
+                    "reporting_status": "reported",
+                    "reason_if_unreported": "",
+                    "verification_mode": "human_review_required",
+                    "anchors": [],
+                    "_guidance": f"Case-specified custom field: {cf}",
+                }
 
     # Pre-seed task_specific_answers from bootstrap_manifest.json
     task_answers: List[Dict[str, Any]] = []
     for q in manifest.get("task_questions", []):
-        task_answers.append(
-            {
-                "question_id": q["question_id"],
-                "question": q["question"],
-                "answer": "TODO: Answer directly from indexed source text with verbatim anchors.",
-                "reporting_status": "reported",
-                "reason_if_unreported": "",
-                "verification_mode": "human_review_required",
-                "anchors": [],
-            }
-        )
+        if all_unreadable:
+            task_answers.append(
+                {
+                    "question_id": q["question_id"],
+                    "question": q["question"],
+                    "answer": "",
+                    "reporting_status": "cannot_determine",
+                    "reason_if_unreported": unreadable_reason,
+                    "verification_mode": "human_review_required",
+                    "anchors": [],
+                }
+            )
+        else:
+            task_answers.append(
+                {
+                    "question_id": q["question_id"],
+                    "question": q["question"],
+                    "answer": "TODO: Answer directly from indexed source text with verbatim anchors.",
+                    "reporting_status": "reported",
+                    "reason_if_unreported": "",
+                    "verification_mode": "human_review_required",
+                    "anchors": [],
+                }
+            )
 
     # Auto-populate extraction limitations in uncertainty_and_conflicts so they are never missed
     uncertainty_and_conflicts: List[Dict[str, Any]] = []
@@ -289,7 +344,7 @@ def build_notes_scaffold(
         issue_idx += 1
 
     scaffold = {
-        "schema_version": "1.0.0",
+        "schema_version": "1.1.0",
         "metadata": {
             "case_id": manifest.get("case_id", "standalone_case"),
             "generated_at": utc_now_iso(),
@@ -298,7 +353,8 @@ def build_notes_scaffold(
                 {
                     "doc_id": d["doc_id"],
                     "filename": d["filename"],
-                    "page_count": d["page_count"],
+                    "is_paginated": bool(d.get("is_paginated", True)),
+                    "page_count": d.get("page_count"),
                     "extraction_status": d["extraction_status"],
                     "backend": d["backend"],
                 }
@@ -314,41 +370,49 @@ def build_notes_scaffold(
                 "canonical_expansion": a["canonical_expansion"],
                 "aliases": a["aliases"],
                 "first_paragraph_id": a["first_paragraph_id"],
-                "first_page": a["first_page"],
+                "first_page": a.get("first_page"),
             }
             for a in paper_index.get("acronyms", [])
         ],
         "paper_card": paper_card,
         "section_summaries": section_summaries,
-        "condition_boundaries": [
-            {
-                "boundary_id": "cb_01",
-                "claim_ref": "TODO: Short title/reference to the quantitative finding or conclusion",
-                "finding_statement": "TODO: Concise statement of the claim whose validity conditions are recorded.",
-                "condition_type": "experimental_setup",
-                "enabling_conditions": "TODO: Specific parameters, atmosphere, temperature, dataset split, sample criteria, or theoretical assumptions making the claim hold.",
-                "failure_or_exclusion_regime": "TODO: Regime where the claim fails, degrades, or was not tested (or state not_reported in source).",
-                "reporting_status": "reported",
-                "reason_if_unreported": "",
-                "verification_mode": "machine_checkable",
-                "anchors": [],
-            }
-        ],
-        "knowledge_items": [
-            {
-                "item_id": "ki_01",
-                "item_type": "concept",
-                "canonical_term": "TODO: Canonical term (merge acronyms/synonyms into aliases instead of creating duplicate items)",
-                "aliases": [],
-                "summary": "TODO: Atomic, self-contained, reusable explanation grounded in the paper.",
-                "quantitative_values": "",
-                "conditions_of_validity": "TODO: Conditions/scope under which this knowledge item holds.",
-                "related_items": [],
-                "tags": [],
-                "verification_mode": "machine_checkable",
-                "anchors": [],
-            }
-        ],
+        "condition_boundaries": (
+            []
+            if all_unreadable
+            else [
+                {
+                    "boundary_id": "cb_01",
+                    "claim_ref": "TODO: Short title/reference to the quantitative finding or conclusion",
+                    "finding_statement": "TODO: Concise statement of the claim whose validity conditions are recorded.",
+                    "condition_type": "experimental_setup",
+                    "enabling_conditions": "TODO: Specific parameters, atmosphere, temperature, dataset split, sample criteria, or theoretical assumptions making the claim hold.",
+                    "failure_or_exclusion_regime": "TODO: Regime where the claim fails, degrades, or was not tested (or state not_reported in source).",
+                    "reporting_status": "reported",
+                    "reason_if_unreported": "",
+                    "verification_mode": "machine_checkable",
+                    "anchors": [],
+                }
+            ]
+        ),
+        "knowledge_items": (
+            []
+            if all_unreadable
+            else [
+                {
+                    "item_id": "ki_01",
+                    "item_type": "concept",
+                    "canonical_term": "TODO: Canonical term (merge acronyms/synonyms into aliases instead of creating duplicate items)",
+                    "aliases": [],
+                    "summary": "TODO: Atomic, self-contained, reusable explanation grounded in the paper.",
+                    "quantitative_values": "",
+                    "conditions_of_validity": "TODO: Conditions/scope under which this knowledge item holds.",
+                    "related_items": [],
+                    "tags": [],
+                    "verification_mode": "machine_checkable",
+                    "anchors": [],
+                }
+            ]
+        ),
         "task_specific_answers": task_answers,
         "uncertainty_and_conflicts": uncertainty_and_conflicts,
     }

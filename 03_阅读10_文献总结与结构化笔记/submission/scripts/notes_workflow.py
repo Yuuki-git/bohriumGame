@@ -18,6 +18,8 @@ import sys
 from pathlib import Path
 from typing import Optional, Sequence
 
+sys.dont_write_bytecode = True
+
 SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
@@ -44,11 +46,30 @@ def cmd_prepare(args: argparse.Namespace) -> int:
     manifest_path = Path(boot["manifest_path"])
     manifest = read_json(manifest_path)
 
+    if manifest.get("case_parse_error"):
+        print(
+            json.dumps(
+                {
+                    "stage": "prepare",
+                    "parse_status": "failed",
+                    "case_status": "blocked",
+                    "status": "failed",
+                    "bootstrap": boot,
+                    "error": manifest["case_parse_error"],
+                },
+                ensure_ascii=False,
+                indent=2,
+            )
+        )
+        return 1
+
     if not manifest.get("source_files"):
         print(
             json.dumps(
                 {
                     "stage": "prepare",
+                    "parse_status": "failed",
+                    "case_status": "blocked",
                     "status": "failed",
                     "bootstrap": boot,
                     "error": "No supported source documents discovered; stopping before indexing.",
@@ -182,9 +203,12 @@ def cmd_export(args: argparse.Namespace) -> int:
         output_dir=args.output_dir,
         verification_path=args.verification,
         manifest_path=args.manifest,
+        contract_answers_path=args.contract_answers,
+        strict=args.strict,
+        allow_partial=args.allow_partial,
     )
     print(json.dumps(summary, ensure_ascii=False, indent=2))
-    return 0
+    return 1 if summary.get("gate_failed") else 0
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -242,9 +266,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_exp = sub.add_parser("export", help="Stage 5: Export reusable notes & Harbor result.json.")
     p_exp.add_argument("--notes", type=Path, default=Path("/app/work/notes_draft.json"))
     p_exp.add_argument("--index", type=Path, default=Path("/app/work/paper_index.json"))
-    p_exp.add_argument("--verification", type=Path, default=Path("/app/work/verification_report.json"))
+    p_exp.add_argument("--verification", type=Path, default=None)
     p_exp.add_argument("--manifest", type=Path, default=Path("/app/work/bootstrap_manifest.json"))
+    p_exp.add_argument("--contract-answers", type=Path, default=None)
     p_exp.add_argument("--output-dir", type=Path, default=Path("/app/output"))
+    p_exp.add_argument("--strict", action="store_true")
+    p_exp.add_argument("--allow-partial", action="store_true")
     p_exp.set_defaults(func=cmd_export)
 
     return parser

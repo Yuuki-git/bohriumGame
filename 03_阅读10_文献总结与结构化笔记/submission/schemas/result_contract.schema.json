@@ -1,12 +1,23 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "HarborResultContract",
-  "description": "Minimum Harbor /app/output/result.json contract; preserves all additional fields declared in /input/case.json output_contract.",
+  "description": "Topic #108 Harbor /app/output/result.json contract with decoupled parse_status/case_status/status, missing_information, compact document_structure, and 10-check verification ledger; preserves all additional fields declared in /input/case.json output_contract without fabricating defaults.",
   "type": "object",
-  "required": ["case_id", "status", "sources", "uncertainty", "change_records"],
+  "required": [
+    "case_id",
+    "parse_status",
+    "case_status",
+    "status",
+    "sources",
+    "uncertainty",
+    "missing_information",
+    "change_records"
+  ],
   "additionalProperties": true,
   "properties": {
     "case_id": { "type": "string" },
+    "parse_status": { "type": "string", "enum": ["ok", "partial", "failed"] },
+    "case_status": { "type": "string", "enum": ["completed", "partial", "blocked", "failed"] },
     "status": { "type": "string", "enum": ["completed", "partial", "cannot_determine", "failed"] },
     "partial_limits": { "type": "array", "items": { "type": "string" } },
     "sources": {
@@ -20,9 +31,51 @@
           "path": { "type": "string" },
           "sha256": { "type": "string" },
           "backend": { "type": "string" },
-          "page_count": { "type": "integer" },
+          "is_paginated": { "type": "boolean" },
+          "page_count": { "type": ["integer", "null"], "minimum": 0 },
           "extraction_status": { "type": "string" }
         }
+      }
+    },
+    "document_structure": {
+      "type": "object",
+      "properties": {
+        "title": { "type": ["string", "null"] },
+        "authors": { "type": ["string", "null"] },
+        "abstract": { "type": ["string", "null"] },
+        "is_paginated": { "type": "boolean" },
+        "page_count": { "type": ["integer", "null"], "minimum": 0 },
+        "sections": { "type": "array", "items": { "type": "object" } },
+        "figures": { "type": "array", "items": { "type": "object" } },
+        "tables": { "type": "array", "items": { "type": "object" } },
+        "equations": { "type": "array", "items": { "type": "object" } },
+        "references_count": { "type": "integer", "minimum": 0 },
+        "documents": { "type": "array", "items": { "type": "object" } }
+      }
+    },
+    "missing_information": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["field", "reason_code", "detail"],
+        "properties": {
+          "field": { "type": "string" },
+          "reason_code": { "type": "string" },
+          "detail": { "type": "string" }
+        }
+      }
+    },
+    "verification": {
+      "type": "object",
+      "required": ["status", "passed", "total_checks", "passed_checks", "failed_checks", "checks", "output_contract_integrity"],
+      "properties": {
+        "status": { "type": "string", "enum": ["pass", "fail", "pending"] },
+        "passed": { "type": "boolean" },
+        "total_checks": { "type": "integer", "minimum": 0 },
+        "passed_checks": { "type": "integer", "minimum": 0 },
+        "failed_checks": { "type": "integer", "minimum": 0 },
+        "checks": { "type": "object" },
+        "output_contract_integrity": { "type": "object" }
       }
     },
     "uncertainty": { "type": "array", "items": { "type": "object" } },
@@ -30,6 +83,8 @@
     "structured_notes_summary": { "type": "object" },
     "verification_summary": { "type": "object" },
     "preserved_contract_fields": { "type": "array", "items": { "type": "string" } },
+    "required_contract_fields": { "type": "array", "items": { "type": "string" } },
+    "optional_contract_fields": { "type": "array", "items": { "type": "string" } },
     "change_records": {
       "type": "array",
       "items": {

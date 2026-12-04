@@ -33,6 +33,8 @@ from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
+sys.dont_write_bytecode = True
+
 SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
@@ -273,7 +275,7 @@ def _detect_heading(
         title = m_app.group("title").strip() or m_app.group("num").strip()
         return m_app.group("num").strip(), title, 1
 
-    # 3. Numbered heading (e.g., "1 Introduction", "2.1 Materials and Apparatus")
+    # 3. Numbered heading (e.g., "1 Introduction", "2.1 Materials and Apparatus", "1 C-rate Cycling Stability")
     m_num = RE_NUMBERED_HEADING.match(s)
     if m_num:
         num_str = m_num.group("num").strip().rstrip(".")
@@ -281,7 +283,16 @@ def _detect_heading(
         # Reject years or numeric quantities like "2023 results..." or "10 mg sample..."
         if re.match(r"^(?:19|20)\d{2}$", num_str):
             return None
-        if re.match(r"^(?:mg|g|kg|ml|l|cm|mm|nm|um|%|mV|V|K|C|s|h|min|wt%|mol%)\b", title_str, re.IGNORECASE):
+        # Case-sensitive unit guard: do NOT reject hyphenated technical headings like "1 C-rate Cycling Stability"
+        if re.match(
+            r"^(?:mg|kg|ml|mL|cm|mm|nm|um|μm|mV|mA|mS|MPa|GPa|kPa|kHz|MHz|GHz|wt%|mol%|at%|ppm|ppb|min|rpm|hrs|hours|days|weeks|months|years|cycles)\b(?!-)",
+            title_str,
+        ):
+            return None
+        if re.match(r"^(?:g|l|L|V|K|C|s|h|M|W|J|m|%)(?=\s|/|$|[.,;)])", title_str):
+            return None
+        # Always reject bare integers > 20 even when font_size is None (e.g. "100 Subjects were enrolled")
+        if re.match(r"^\d+$", num_str) and int(num_str) > 20:
             return None
         # Reject lowercase narrative continuations unless bold or larger font
         typo_heading = bool(
@@ -290,13 +301,16 @@ def _detect_heading(
         starts_upper_or_cjk = bool(title_str and (title_str[0].isupper() or "\u4e00" <= title_str[0] <= "\u9fff"))
         ends_like_sentence = title_str.endswith(".") and not title_str.endswith("etc.")
         if starts_upper_or_cjk and (not ends_like_sentence or typo_heading):
-            # Guard against standalone numbered list items inside body when font metadata proves normal body text
-            if font_size is not None and body_font_size is not None:
-                # If integer only > 20, probably not a section number
-                if re.match(r"^\d+$", num_str) and int(num_str) > 20:
+            if not typo_heading:
+                if len(title_str) > 85:
                     return None
-                if not typo_heading and len(title_str) > 85:
-                    return None
+                # When font metadata is unavailable, reject prose sentences like "12 Subjects were enrolled"
+                if font_size is None and re.match(r"^\d+$", num_str):
+                    if re.search(
+                        r"\b(?:were|was|are|is|have|had|been|enrolled|included|selected|randomized|tested|measured)\b",
+                        title_str,
+                    ):
+                        return None
             level = _heading_level_from_number(num_str)
             return num_str, title_str, level
 
@@ -475,6 +489,8 @@ def _run_ocr_on_page_pymupdf(page: Any, dpi: int = 200) -> Optional[str]:
                     ["tesseract", str(tmp_path), "stdout", "-l", lang],
                     capture_output=True,
                     text=True,
+                    encoding="utf-8",
+                    errors="replace",
                     timeout=45,
                 )
                 if proc.returncode == 0 and proc.stdout.strip():
@@ -507,6 +523,7 @@ def _extract_pdf_pymupdf(
             if not unlocked:
                 return {
                     "backend": "pymupdf",
+                    "is_paginated": True,
                     "extraction_status": "encrypted_locked",
                     "page_count": len(doc),
                     "pages": [],
@@ -769,6 +786,7 @@ def _extract_pdf_pymupdf(
 
         return {
             "backend": "pymupdf",
+            "is_paginated": True,
             "extraction_status": status,
             "page_count": page_count,
             "pages": final_pages,
@@ -777,6 +795,25 @@ def _extract_pdf_pymupdf(
         }
     finally:
         doc.close()
+
+
+def _compute_pdf_extraction_status(pages: List[Dict[str, Any]]) -> Tuple[str, List[str]]:
+    """Compute honest overall PDF extraction_status and collect page warnings."""
+    page_count = len(pages)
+    qualities = [p.get("quality", "empty_page") for p in pages]
+    doc_warnings: List[str] = []
+    for p in pages:
+        for w in p.get("warnings") or []:
+            doc_warnings.append(f"Page {p.get('page')}: {w}")
+    if page_count == 0 or all(q == "empty_page" for q in qualities):
+        status = "empty"
+    elif all(q == "scanned_or_image_only" for q in qualities):
+        status = "scanned_no_ocr"
+    elif any(q in {"scanned_or_image_only", "garbled_encoding", "ocr_recovered", "empty_page"} for q in qualities):
+        status = "partial_quality_issues"
+    else:
+        status = "ok"
+    return status, doc_warnings
 
 
 def _extract_pdf_fallback(pdf_path: Path) -> Dict[str, Any]:
@@ -816,13 +853,15 @@ def _extract_pdf_fallback(pdf_path: Path) -> Dict[str, Any]:
                         "blocks": blocks,
                     }
                 )
+        status, doc_warns = _compute_pdf_extraction_status(pages)
         return {
             "backend": "pdfplumber",
-            "extraction_status": "ok" if pages else "empty",
+            "is_paginated": True,
+            "extraction_status": status,
             "page_count": len(pages),
             "pages": pages,
             "stripped_headers_footers": [],
-            "warnings": [],
+            "warnings": doc_warns,
         }
     except Exception:
         pass
@@ -834,6 +873,8 @@ def _extract_pdf_fallback(pdf_path: Path) -> Dict[str, Any]:
                 ["pdftotext", str(pdf_path), "-"],
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
+                errors="replace",
                 timeout=60,
             )
             if proc.returncode == 0:
@@ -869,13 +910,15 @@ def _extract_pdf_fallback(pdf_path: Path) -> Dict[str, Any]:
                             "blocks": blocks,
                         }
                     )
+                status, doc_warns = _compute_pdf_extraction_status(pages)
                 return {
                     "backend": "pdftotext",
-                    "extraction_status": "ok" if pages else "empty",
+                    "is_paginated": True,
+                    "extraction_status": status,
                     "page_count": len(pages),
                     "pages": pages,
                     "stripped_headers_footers": [],
-                    "warnings": [],
+                    "warnings": doc_warns,
                 }
         except Exception:
             pass
@@ -891,6 +934,7 @@ def _extract_pdf_fallback(pdf_path: Path) -> Dict[str, Any]:
                 if not res:
                     return {
                         "backend": "pypdf",
+                        "is_paginated": True,
                         "extraction_status": "encrypted_locked",
                         "page_count": 0,
                         "pages": [],
@@ -900,6 +944,7 @@ def _extract_pdf_fallback(pdf_path: Path) -> Dict[str, Any]:
             except Exception:
                 return {
                     "backend": "pypdf",
+                    "is_paginated": True,
                     "extraction_status": "encrypted_locked",
                     "page_count": 0,
                     "pages": [],
@@ -910,7 +955,8 @@ def _extract_pdf_fallback(pdf_path: Path) -> Dict[str, Any]:
         pages = []
         for idx, page in enumerate(reader.pages, start=1):
             txt = page.extract_text() or ""
-            quality, q_warns = _detect_page_quality(txt, 0)
+            img_cnt = len(getattr(page, "images", [])) if hasattr(page, "images") else 0
+            quality, q_warns = _detect_page_quality(txt, img_cnt)
             blocks = [
                 {
                     "bbox": None,
@@ -930,24 +976,27 @@ def _extract_pdf_fallback(pdf_path: Path) -> Dict[str, Any]:
                     "width": 0.0,
                     "height": 0.0,
                     "layout_mode": "single_column",
-                    "image_count": 0,
+                    "image_count": img_cnt,
                     "quality": quality,
                     "ocr_applied": False,
                     "warnings": q_warns,
                     "blocks": blocks,
                 }
             )
+        status, doc_warns = _compute_pdf_extraction_status(pages)
         return {
             "backend": "pypdf",
-            "extraction_status": "ok" if pages else "empty",
+            "is_paginated": True,
+            "extraction_status": status,
             "page_count": len(pages),
             "pages": pages,
             "stripped_headers_footers": [],
-            "warnings": [],
+            "warnings": doc_warns,
         }
     except Exception as exc:
         return {
             "backend": "none",
+            "is_paginated": True,
             "extraction_status": "extraction_failed",
             "page_count": 0,
             "pages": [],
@@ -1052,12 +1101,13 @@ def _extract_markdown_or_text(path: Path) -> Dict[str, Any]:
     warnings = [] if blocks else [f"Text document '{path.name}' contains no readable text blocks."]
     return {
         "backend": "utf8_text_parser",
+        "is_paginated": False,
         "extraction_status": status,
-        "page_count": 1 if blocks else 0,
+        "page_count": None,
         "pages": (
             [
                 {
-                    "page": 1,
+                    "page": None,
                     "width": 0.0,
                     "height": 0.0,
                     "layout_mode": "single_column",
@@ -1148,12 +1198,13 @@ def _extract_html(path: Path) -> Dict[str, Any]:
     status = "ok" if blocks else "empty"
     return {
         "backend": "stdlib_html_parser",
+        "is_paginated": False,
         "extraction_status": status,
-        "page_count": 1 if blocks else 0,
+        "page_count": None,
         "pages": (
             [
                 {
-                    "page": 1,
+                    "page": None,
                     "width": 0.0,
                     "height": 0.0,
                     "layout_mode": "single_column",
@@ -1251,8 +1302,9 @@ def _extract_docx(path: Path) -> Dict[str, Any]:
         except Exception as exc:
             return {
                 "backend": backend,
+                "is_paginated": False,
                 "extraction_status": "extraction_failed",
-                "page_count": 0,
+                "page_count": None,
                 "pages": [],
                 "stripped_headers_footers": [],
                 "warnings": [f"Failed to parse DOCX '{path.name}': {exc}"],
@@ -1260,12 +1312,13 @@ def _extract_docx(path: Path) -> Dict[str, Any]:
 
     return {
         "backend": backend,
+        "is_paginated": False,
         "extraction_status": "ok" if blocks else "empty",
-        "page_count": 1 if blocks else 0,
+        "page_count": None,
         "pages": (
             [
                 {
-                    "page": 1,
+                    "page": None,
                     "width": 0.0,
                     "height": 0.0,
                     "layout_mode": "single_column",
@@ -1291,8 +1344,9 @@ def _extract_json_doc(path: Path) -> Dict[str, Any]:
     except Exception as exc:
         return {
             "backend": "json_parser",
+            "is_paginated": False,
             "extraction_status": "extraction_failed",
-            "page_count": 0,
+            "page_count": None,
             "pages": [],
             "stripped_headers_footers": [],
             "warnings": [f"Malformed JSON '{path.name}': {exc}"],
@@ -1347,12 +1401,13 @@ def _extract_json_doc(path: Path) -> Dict[str, Any]:
     _walk(data)
     return {
         "backend": "json_parser",
+        "is_paginated": False,
         "extraction_status": "ok" if blocks else "empty",
-        "page_count": 1 if blocks else 0,
+        "page_count": None,
         "pages": (
             [
                 {
-                    "page": 1,
+                    "page": None,
                     "width": 0.0,
                     "height": 0.0,
                     "layout_mode": "single_column",
@@ -1376,7 +1431,14 @@ def extract_document(path: Path, ocr_fallback: bool, render_dir: Optional[Path])
     ext = path.suffix.lower()
     if ext == ".pdf":
         if import_pymupdf() is not None:
-            return _extract_pdf_pymupdf(path, ocr_fallback=ocr_fallback, render_dir=render_dir)
+            try:
+                return _extract_pdf_pymupdf(path, ocr_fallback=ocr_fallback, render_dir=render_dir)
+            except Exception as exc:
+                fb = _extract_pdf_fallback(path)
+                fb.setdefault("warnings", []).insert(
+                    0, f"pymupdf extraction raised {type(exc).__name__} ({exc}); fell back to {fb.get('backend', 'none')}."
+                )
+                return fb
         return _extract_pdf_fallback(path)
     if ext in {".md", ".markdown", ".txt", ".tex"}:
         return _extract_markdown_or_text(path)
@@ -1404,6 +1466,253 @@ def _compute_body_font_size(pages: List[Dict[str, Any]]) -> Optional[float]:
     return round(statistics.median(samples), 2)
 
 
+def _format_page_range_label(page_start: Optional[int], page_end: Optional[int], line_start: Optional[int] = None, line_end: Optional[int] = None) -> str:
+    if page_start is not None:
+        return f"{page_start}-{page_end if page_end is not None else page_start}"
+    if line_start is not None:
+        return f"L{line_start}-L{line_end if line_end is not None else line_start}"
+    return "unpaginated"
+
+
+def build_document_structure(
+    documents: List[Dict[str, Any]],
+    sections: List[Dict[str, Any]],
+    paragraphs: List[Dict[str, Any]],
+    figures_and_tables: List[Dict[str, Any]],
+) -> Dict[str, Any]:
+    """Extract compact, traceable document_structure (title, authors, abstract, sections tree, figures, tables, equations, references_count)."""
+    para_by_id = {p["paragraph_id"]: p for p in paragraphs}
+    secs_by_doc: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
+    for sec in sections:
+        secs_by_doc[sec["doc_id"]].append(sec)
+    paras_by_doc: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
+    for p in paragraphs:
+        paras_by_doc[p["doc_id"]].append(p)
+    vis_by_doc: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
+    for ft in figures_and_tables:
+        vis_by_doc[ft["doc_id"]].append(ft)
+
+    re_disp_eq = re.compile(r"(?:^|\s)\((\d+[A-Za-z]?)\)\s*$")
+    re_ref_item = re.compile(r"(?:^|\n)\s*(?:\[(\d+)\]|(\d+)\.\s+[A-Z\u4e00-\u9fff])")
+
+    doc_structures: List[Dict[str, Any]] = []
+
+    for doc in documents:
+        did = doc["doc_id"]
+        d_secs = secs_by_doc.get(did, [])
+        d_paras = paras_by_doc.get(did, [])
+        d_vis = vis_by_doc.get(did, [])
+
+        # 1. Title & Authors from frontmatter or leading title block before Abstract
+        title_text: Optional[str] = None
+        title_loc: Optional[Dict[str, Any]] = None
+        authors_text: Optional[str] = None
+        authors_loc: Optional[Dict[str, Any]] = None
+
+        front_paras: List[Dict[str, Any]] = []
+        for p in d_paras[:10]:
+            psec = next((s for s in d_secs if s["section_id"] == p["section_id"]), None)
+            role = psec.get("section_role") if psec else "body"
+            if role in {"abstract", "references"}:
+                break
+            if role == "frontmatter" or (p["is_heading"] and psec and psec.get("level") == 1 and psec.get("order_index") == 0):
+                front_paras.append(p)
+            elif front_paras and len(front_paras) < 4 and not p["is_heading"]:
+                # Allow immediate metadata/author line right under first H1 title in Markdown/HTML
+                if psec and psec.get("order_index") == 0:
+                    front_paras.append(p)
+                else:
+                    break
+            else:
+                break
+
+        for fp in front_paras:
+            txt = fp["text"].strip()
+            if not txt:
+                continue
+            low = txt.lower()
+            if low.startswith(("<!--", "[illustrative")):
+                continue
+            if title_text is None:
+                title_text = txt
+                title_loc = {"page": fp.get("page"), "paragraph_id": fp["paragraph_id"], "line_start": fp.get("line_start")}
+            elif authors_text is None:
+                if (
+                    low.startswith(("authors:", "author:", "作者"))
+                    or ("," in txt and len(txt) <= 260)
+                    or ("—" in txt or "department" in low or "university" in low or "institute" in low)
+                ):
+                    authors_text = re.sub(r"^(?:authors?|作者)\s*[:：]\s*", "", txt, flags=re.IGNORECASE).strip()
+                    authors_loc = {"page": fp.get("page"), "paragraph_id": fp["paragraph_id"], "line_start": fp.get("line_start")}
+
+        # 2. Abstract (compact excerpt + locator)
+        abstract_text: Optional[str] = None
+        abstract_loc: Optional[Dict[str, Any]] = None
+        abs_secs = [s for s in d_secs if s.get("section_role") == "abstract"]
+        if abs_secs:
+            asec = abs_secs[0]
+            abs_body_paras = [
+                para_by_id[pid]
+                for pid in asec.get("paragraph_ids", [])
+                if pid in para_by_id and not para_by_id[pid].get("is_heading")
+            ]
+            if abs_body_paras:
+                joined_abs = " ".join(p["text"] for p in abs_body_paras).strip()
+                abstract_text = joined_abs if len(joined_abs) <= 600 else (joined_abs[:597].rstrip() + "...")
+                abstract_loc = {
+                    "section_id": asec["section_id"],
+                    "page_start": asec.get("page_start"),
+                    "page_end": asec.get("page_end"),
+                    "paragraph_ids": [p["paragraph_id"] for p in abs_body_paras],
+                }
+
+        # 3. Sections tree with page/locator ranges
+        node_by_id: Dict[str, Dict[str, Any]] = {}
+        root_nodes: List[Dict[str, Any]] = []
+        for s in d_secs:
+            pids = s.get("paragraph_ids") or []
+            node = {
+                "section_id": s["section_id"],
+                "doc_id": did,
+                "number": s.get("number", ""),
+                "title": s.get("title", ""),
+                "raw_heading": s.get("raw_heading", ""),
+                "level": s.get("level", 1),
+                "section_role": s.get("section_role", "body"),
+                "page_start": s.get("page_start"),
+                "page_end": s.get("page_end"),
+                "line_start": s.get("line_start"),
+                "line_end": s.get("line_end"),
+                "paragraph_id_range": f"{pids[0]}..{pids[-1]}" if pids else "",
+                "paragraph_count": len(pids),
+                "children": [],
+            }
+            node_by_id[s["section_id"]] = node
+
+        for s in d_secs:
+            node = node_by_id[s["section_id"]]
+            pid_parent = s.get("parent_section_id")
+            if pid_parent and pid_parent in node_by_id:
+                node_by_id[pid_parent]["children"].append(node)
+            else:
+                root_nodes.append(node)
+
+        # 4. Figures & Tables (compact + traceable)
+        figures_out: List[Dict[str, Any]] = []
+        tables_out: List[Dict[str, Any]] = []
+        for ft in d_vis:
+            cap = str(ft.get("caption") or "")
+            rec = {
+                "visual_id": ft["visual_id"],
+                "doc_id": did,
+                "page": ft.get("page"),
+                "section_id": ft["section_id"],
+                "paragraph_id": ft["paragraph_id"],
+                "caption_preview": cap if len(cap) <= 180 else (cap[:177].rstrip() + "..."),
+            }
+            if ft.get("type") == "figure":
+                figures_out.append(rec)
+            elif ft.get("type") == "table":
+                tables_out.append(rec)
+
+        # 5. Equations (from explicit equation refs + numbered display equations)
+        equations_out: List[Dict[str, Any]] = []
+        seen_eq: set = set()
+        for p in d_paras:
+            for eq_ref in p.get("equation_refs") or []:
+                ekey = re.sub(r"\s+", " ", eq_ref.strip().lower())
+                if ekey and ekey not in seen_eq:
+                    seen_eq.add(ekey)
+                    equations_out.append(
+                        {
+                            "equation_id": eq_ref.strip(),
+                            "doc_id": did,
+                            "page": p.get("page"),
+                            "section_id": p["section_id"],
+                            "paragraph_id": p["paragraph_id"],
+                        }
+                    )
+            m_disp = re_disp_eq.search(p["text"])
+            if m_disp and ("=" in p["text"] or "≈" in p["text"] or "∝" in p["text"]):
+                eq_label = f"Eq. ({m_disp.group(1)})"
+                ekey = eq_label.lower()
+                if ekey not in seen_eq:
+                    seen_eq.add(ekey)
+                    equations_out.append(
+                        {
+                            "equation_id": eq_label,
+                            "doc_id": did,
+                            "page": p.get("page"),
+                            "section_id": p["section_id"],
+                            "paragraph_id": p["paragraph_id"],
+                        }
+                    )
+
+        # 6. References count
+        ref_count = 0
+        ref_secs = [s for s in d_secs if s.get("section_role") == "references"]
+        for rsec in ref_secs:
+            rparas = [
+                para_by_id[pid]
+                for pid in rsec.get("paragraph_ids", [])
+                if pid in para_by_id and not para_by_id[pid].get("is_heading")
+            ]
+            numbered_hits = set()
+            for rp in rparas:
+                for m_ref in re_ref_item.finditer(rp["text"]):
+                    num = m_ref.group(1) or m_ref.group(2)
+                    if num:
+                        numbered_hits.add(num)
+            if numbered_hits:
+                ref_count += len(numbered_hits)
+            else:
+                ref_count += len(rparas)
+
+        doc_structures.append(
+            {
+                "doc_id": did,
+                "filename": doc["filename"],
+                "is_paginated": bool(doc.get("is_paginated", True)),
+                "page_count": doc.get("page_count"),
+                "title": title_text,
+                "title_locator": title_loc,
+                "authors": authors_text,
+                "authors_locator": authors_loc,
+                "abstract": abstract_text,
+                "abstract_locator": abstract_loc,
+                "sections": root_nodes,
+                "figures": figures_out,
+                "tables": tables_out,
+                "equations": equations_out,
+                "references_count": ref_count,
+            }
+        )
+
+    primary = doc_structures[0] if doc_structures else {}
+    all_sec_trees = [node for ds in doc_structures for node in ds["sections"]]
+    all_figs = [f for ds in doc_structures for f in ds["figures"]]
+    all_tabs = [t for ds in doc_structures for t in ds["tables"]]
+    all_eqs = [e for ds in doc_structures for e in ds["equations"]]
+    total_refs = sum(int(ds["references_count"]) for ds in doc_structures)
+
+    return {
+        "title": primary.get("title"),
+        "title_locator": primary.get("title_locator"),
+        "authors": primary.get("authors"),
+        "authors_locator": primary.get("authors_locator"),
+        "abstract": primary.get("abstract"),
+        "abstract_locator": primary.get("abstract_locator"),
+        "is_paginated": bool(primary.get("is_paginated", False)) if doc_structures else False,
+        "page_count": primary.get("page_count") if len(doc_structures) == 1 else None,
+        "sections": all_sec_trees,
+        "figures": all_figs,
+        "tables": all_tabs,
+        "equations": all_eqs,
+        "references_count": total_refs,
+        "documents": doc_structures,
+    }
+
+
 def build_paper_index(
     source_entries: List[Dict[str, Any]],
     work_dir: Path,
@@ -1413,6 +1722,9 @@ def build_paper_index(
     """Extract, segment, and index one or more documents into paper_index.json + reading aids."""
     ensure_dir(work_dir)
     sections_dir = ensure_dir(work_dir / "sections_text")
+    # Clear stale per-section text files from any previous run
+    for old_txt in sections_dir.glob("*.txt"):
+        old_txt.unlink(missing_ok=True)
     render_dir = (work_dir / "renders") if render_problem_pages else None
     multi_doc = len(source_entries) > 1
 
@@ -1435,6 +1747,7 @@ def build_paper_index(
         doc_id = entry.get("doc_id") or f"d{doc_idx}"
         doc_path = Path(entry["path"])
         raw_ext = extract_document(doc_path, ocr_fallback=ocr_fallback, render_dir=render_dir)
+        is_paginated = bool(raw_ext.get("is_paginated", doc_path.suffix.lower() == ".pdf"))
 
         pages = raw_ext.get("pages", [])
         body_fs = _compute_body_font_size(pages)
@@ -1453,8 +1766,10 @@ def build_paper_index(
             raw_heading: str,
             level: int,
             role: str,
-            page: int,
+            page: Optional[int],
             parent_id: Optional[str],
+            line_start: Optional[int] = None,
+            line_end: Optional[int] = None,
         ) -> Dict[str, Any]:
             nonlocal sec_counter
             sid = f"{sec_prefix}sec_{sec_counter:02d}"
@@ -1471,6 +1786,8 @@ def build_paper_index(
                 "section_role": role,
                 "page_start": page,
                 "page_end": page,
+                "line_start": line_start,
+                "line_end": line_end,
                 "paragraph_ids": [],
                 "char_count": 0,
                 "estimated_tokens": 0,
@@ -1481,10 +1798,11 @@ def build_paper_index(
         in_references = False
         doc_para_count = 0
         doc_char_count = 0
+        doc_est_tokens = 0
         doc_section_ids: List[str] = []
 
         for pg in pages:
-            page_num = pg["page"]
+            page_num: Optional[int] = pg.get("page") if is_paginated else None
             if pg.get("quality") == "scanned_or_image_only":
                 scanned_pages.append({"doc_id": doc_id, "filename": doc_path.name, "page": page_num})
             elif pg.get("quality") == "garbled_encoding":
@@ -1494,7 +1812,10 @@ def build_paper_index(
 
             for b_idx, blk in enumerate(pg.get("blocks", []), start=1):
                 text = blk["text"]
-                para_id = f"{doc_id}_p{page_num}_b{b_idx:03d}" if multi_doc else f"p{page_num}_b{b_idx:03d}"
+                if is_paginated and page_num is not None:
+                    para_id = f"{doc_id}_p{page_num}_b{b_idx:03d}" if multi_doc else f"p{page_num}_b{b_idx:03d}"
+                else:
+                    para_id = f"{doc_id}_b{b_idx:03d}" if multi_doc else f"b{b_idx:03d}"
 
                 # Check if this block is a native section heading
                 heading_hit = _detect_heading(
@@ -1504,8 +1825,11 @@ def build_paper_index(
                     body_font_size=body_fs,
                     in_references=in_references,
                     explicit_level=blk.get("explicit_level"),
-                    allow_unnumbered_typo=not (page_num == 1 and b_idx <= 2 and current_section is None),
+                    allow_unnumbered_typo=not ((page_num in (1, None)) and b_idx <= 2 and current_section is None),
                 )
+
+                blk_ls = blk.get("line_start")
+                blk_le = blk.get("line_end")
 
                 is_heading = False
                 if heading_hit is not None:
@@ -1529,6 +1853,8 @@ def build_paper_index(
                         role=role,
                         page=page_num,
                         parent_id=parent_id,
+                        line_start=blk_ls,
+                        line_end=blk_le,
                     )
                     all_sections.append(sec_obj)
                     doc_section_ids.append(sec_obj["section_id"])
@@ -1545,6 +1871,8 @@ def build_paper_index(
                         role="frontmatter",
                         page=page_num,
                         parent_id=None,
+                        line_start=blk_ls,
+                        line_end=blk_le,
                     )
                     all_sections.append(sec_obj)
                     doc_section_ids.append(sec_obj["section_id"])
@@ -1553,6 +1881,7 @@ def build_paper_index(
                 is_cap, cap_type, cap_id = _detect_caption(text)
                 refs = extract_refs(text)
                 nums = extract_numbers(text, ignore_structural_labels=True)
+                para_tokens = estimate_tokens(text)
 
                 para_obj = {
                     "paragraph_id": para_id,
@@ -1562,8 +1891,8 @@ def build_paper_index(
                     "section_id": current_section["section_id"],
                     "column": blk.get("column", "unknown"),
                     "bbox": blk.get("bbox"),
-                    "line_start": blk.get("line_start"),
-                    "line_end": blk.get("line_end"),
+                    "line_start": blk_ls,
+                    "line_end": blk_le,
                     "is_heading": is_heading,
                     "is_caption": is_cap,
                     "caption_type": cap_type,
@@ -1580,12 +1909,26 @@ def build_paper_index(
                 all_paragraphs.append(para_obj)
 
                 current_section["paragraph_ids"].append(para_id)
-                current_section["page_end"] = max(current_section["page_end"], page_num)
+                if page_num is not None:
+                    if current_section["page_start"] is None:
+                        current_section["page_start"] = page_num
+                    if current_section["page_end"] is None:
+                        current_section["page_end"] = page_num
+                    else:
+                        current_section["page_end"] = max(current_section["page_end"], page_num)
+                if blk_ls is not None and current_section.get("line_start") is None:
+                    current_section["line_start"] = blk_ls
+                if blk_le is not None:
+                    if current_section.get("line_end") is None:
+                        current_section["line_end"] = blk_le
+                    else:
+                        current_section["line_end"] = max(current_section["line_end"], blk_le)
                 current_section["char_count"] += len(text)
-                current_section["estimated_tokens"] += estimate_tokens(text)
+                current_section["estimated_tokens"] += para_tokens
 
                 doc_para_count += 1
                 doc_char_count += len(text)
+                doc_est_tokens += para_tokens
 
                 # Track figures/tables captions
                 if is_cap and cap_id:
@@ -1639,13 +1982,14 @@ def build_paper_index(
                 "path": str(doc_path),
                 "sha256": entry.get("sha256") or sha256_file(doc_path),
                 "backend": raw_ext["backend"],
+                "is_paginated": is_paginated,
                 "extraction_status": raw_ext["extraction_status"],
                 "page_count": raw_ext["page_count"],
                 "body_font_size": body_fs,
                 "paragraph_count": doc_para_count,
                 "section_ids": doc_section_ids,
                 "char_count": doc_char_count,
-                "estimated_tokens": estimate_tokens("x" * doc_char_count),
+                "estimated_tokens": doc_est_tokens,
                 "warnings": raw_ext.get("warnings", []),
             }
         )
@@ -1665,22 +2009,29 @@ def build_paper_index(
             )
 
     total_chars = sum(d["char_count"] for d in documents)
-    total_tokens = sum(s["estimated_tokens"] for s in all_sections)
+    total_tokens = sum(d["estimated_tokens"] for d in documents)
     needs_batched_reading = total_chars > 25000 or total_tokens > 7500
 
     # Write per-section annotated text files for clean, low-token Agent reading
     para_by_id = {p["paragraph_id"]: p for p in all_paragraphs}
     for sec in all_sections:
+        loc_lbl = _format_page_range_label(sec.get("page_start"), sec.get("page_end"), sec.get("line_start"), sec.get("line_end"))
         lines_out = [
             f"# Section {sec['section_id']}: {sec['raw_heading']}",
-            f"# Role: {sec['section_role']} | Level: {sec['level']} | Pages: {sec['page_start']}-{sec['page_end']} | Chars: {sec['char_count']}",
+            f"# Role: {sec['section_role']} | Level: {sec['level']} | Location: {loc_lbl} | Chars: {sec['char_count']}",
             "",
         ]
         for pid in sec["paragraph_ids"]:
             p = para_by_id[pid]
-            tag = f"[{pid} | p.{p['page']}]"
+            if p.get("page") is not None:
+                loc_part = f"p.{p['page']}"
+            elif p.get("line_start") is not None:
+                loc_part = f"L{p['line_start']}-L{p['line_end'] or p['line_start']}"
+            else:
+                loc_part = f"block {p['block_index']}"
+            tag = f"[{pid} | {loc_part}]"
             if p["extraction_source"] == "ocr":
-                tag = f"[{pid} | p.{p['page']} | OCR]"
+                tag = f"[{pid} | {loc_part} | OCR]"
             lines_out.append(f"{tag} {p['text']}")
             lines_out.append("")
         write_text_utf8(sections_dir / f"{sec['section_id']}.txt", "\n".join(lines_out))
@@ -1713,10 +2064,13 @@ def build_paper_index(
             }
         )
 
+    doc_structure = build_document_structure(documents, all_sections, all_paragraphs, all_figures_tables)
+
     index_payload = {
-        "schema_version": "1.0.0",
+        "schema_version": "1.1.0",
         "indexed_at": utc_now_iso(),
         "documents": documents,
+        "document_structure": doc_structure,
         "sections": all_sections,
         "paragraphs": all_paragraphs,
         "figures_and_tables": all_figures_tables,
@@ -1747,13 +2101,14 @@ def build_paper_index(
         "",
         "## Document Summary",
         "",
-        "| Doc ID | File | Backend | Status | Pages | Sections | Paragraphs | Est. Tokens |",
-        "| --- | --- | --- | --- | ---: | ---: | ---: | ---: |",
+        "| Doc ID | File | Backend | Status | Paginated | Pages | Sections | Paragraphs | Est. Tokens |",
+        "| --- | --- | --- | --- | --- | ---: | ---: | ---: | ---: |",
     ]
     for d in documents:
+        pg_disp = str(d["page_count"]) if (d["is_paginated"] and d["page_count"] is not None) else "N/A"
         outline_lines.append(
             f"| `{d['doc_id']}` | {d['filename']} | `{d['backend']}` | `{d['extraction_status']}` | "
-            f"{d['page_count']} | {len(d['section_ids'])} | {d['paragraph_count']} | {d['estimated_tokens']} |"
+            f"`{d['is_paginated']}` | {pg_disp} | {len(d['section_ids'])} | {d['paragraph_count']} | {d['estimated_tokens']} |"
         )
 
     outline_lines.extend(["", "## Diagnostics & Edge-Case Alerts", ""])
@@ -1778,7 +2133,7 @@ def build_paper_index(
             "",
             "## Native Section Hierarchy (Preserve This Exact Order!)",
             "",
-            "| Section ID | Native Heading | Level | Role | Pages | Paragraphs | Chars | Text File |",
+            "| Section ID | Native Heading | Level | Role | Location | Paragraphs | Chars | Text File |",
             "| --- | --- | ---: | --- | --- | --- | ---: | --- |",
         ]
     )
@@ -1786,9 +2141,10 @@ def build_paper_index(
         pids = sec["paragraph_ids"]
         prange = f"`{pids[0]}..{pids[-1]}` ({len(pids)})" if pids else "(empty)"
         indent = "  " * max(0, sec["level"] - 1)
+        loc_lbl = _format_page_range_label(sec.get("page_start"), sec.get("page_end"), sec.get("line_start"), sec.get("line_end"))
         outline_lines.append(
             f"| `{sec['section_id']}` | {indent}{sec['raw_heading']} | {sec['level']} | `{sec['section_role']}` | "
-            f"{sec['page_start']}-{sec['page_end']} | {prange} | {sec['char_count']} | `sections_text/{sec['section_id']}.txt` |"
+            f"{loc_lbl} | {prange} | {sec['char_count']} | `sections_text/{sec['section_id']}.txt` |"
         )
 
     if reading_batches:
@@ -1803,16 +2159,18 @@ def build_paper_index(
         outline_lines.extend(["", "## Extracted Figures & Tables", ""])
         for ft in all_figures_tables:
             cap_preview = ft["caption"][:140] + ("..." if len(ft["caption"]) > 140 else "")
+            pg_lbl = f"p.{ft['page']}" if ft.get("page") is not None else "unpaginated"
             outline_lines.append(
-                f"- **{ft['visual_id']}** (`{ft['paragraph_id']}` | p.{ft['page']} | `{ft['section_id']}`): {cap_preview}"
+                f"- **{ft['visual_id']}** (`{ft['paragraph_id']}` | {pg_lbl} | `{ft['section_id']}`): {cap_preview}"
             )
 
     if index_payload["acronyms"]:
         outline_lines.extend(["", "## Detected Acronym / Synonym Candidates (Merge Into Single Knowledge Items)", ""])
         for acr in index_payload["acronyms"][:30]:
+            pg_lbl = f"p.{acr['first_page']}" if acr.get("first_page") is not None else "unpaginated"
             outline_lines.append(
                 f"- **`{acr['acronym']}`** = {acr['canonical_expansion']} "
-                f"(first at `{acr['first_paragraph_id']}`, p.{acr['first_page']}, count={acr['occurrences']})"
+                f"(first at `{acr['first_paragraph_id']}`, {pg_lbl}, count={acr['occurrences']})"
             )
 
     outline_path = work_dir / "reading_outline.md"
@@ -1828,6 +2186,7 @@ def build_paper_index(
                 "doc_id": d["doc_id"],
                 "filename": d["filename"],
                 "backend": d["backend"],
+                "is_paginated": d["is_paginated"],
                 "extraction_status": d["extraction_status"],
                 "page_count": d["page_count"],
                 "paragraph_count": d["paragraph_count"],
