@@ -38,7 +38,7 @@ Deliver publication-ready **Introduction** and **Related Work** sections while p
 Run the unified preparation command first:
 
 ```bash
-python3 /skills/weekly-skill/scripts/intro_workflow.py prepare \
+python3 -B /skills/weekly-skill/scripts/intro_workflow.py prepare \
   --input-dir /input \
   --work-dir /app/work \
   --output-dir /app/output
@@ -80,12 +80,13 @@ Populate every field of `/app/work/argument_blueprint.json` (conforming to `sche
    - Always cite prior works in `section_prose` using `[cite:work_id]` or `[cite:id1, id2]` where `work_id` is in `literature_catalog.json`. Never invent external citekeys!
    - Verify narrative author names and years (`Surname et al. (YYYY) [cite:work_id]`) match `literature_catalog.json` exactly, and only attribute quantitative numbers to prior works if present in `literature_catalog.reported_numbers`.
 
-### Stage 4 (Turn 5): Run the 8-Axis Deterministic Audit
+### Stage 4 (Turn 5): Run the 8-Axis Strict Deterministic Audit
 Validate the authored blueprint and prose before exporting:
 
 ```bash
-python3 /skills/weekly-skill/scripts/intro_workflow.py audit \
-  --work-dir /app/work
+python3 -B /skills/weekly-skill/scripts/intro_workflow.py audit \
+  --work-dir /app/work \
+  --strict
 ```
 
 `audit_intro_related.py` deterministically checks all 8 axes:
@@ -99,19 +100,19 @@ python3 /skills/weekly-skill/scripts/intro_workflow.py audit \
 8. `EMPTY_OR_SPARSE_MATERIAL_HONESTY`
 
 ### Stage 5 (Turn 6, if needed): Surgical Blueprint Repair
-If `audit` reports `overall_status == "FAIL"` (`total_errors > 0`), read `issues` in `/app/work/audit_report.json` (each contains `code`, `location`, `message`, and `fix_hint`), surgically patch `/app/work/argument_blueprint.json`, append the fix to `change_log`, and re-run `audit` until `overall_status == "PASS"` (`0` errors).
-- **Anti-loop rule**: Run at most 2 targeted repair passes; if an error reflects genuinely absent source evidence rather than a blueprint defect, disclose it honestly and proceed to `export` (non-blocking by default; emits honest `status: "partial"` with `unresolved_audit_errors`) instead of looping.
+If `audit --strict` exits `1` (`overall_status == "FAIL"`), read `issues` in `/app/work/audit_report.json` (`code`, `location`, `message`, `fix_hint`), surgically patch `/app/work/argument_blueprint.json`, append the fix to `change_log`, and re-run `audit --strict` until `overall_status == "PASS"` (`0` errors).
+- **Escape hatch (only after >= 2 targeted repairs)**: Pass `export --allow-partial` **only** when a remaining error stems from genuinely absent/unfixable source inputs — never to skip fixable cliché, laundry-list, citation, or metric defects.
 
 ### Stage 6 (Final Turn): Compile Citations, Render Previews & Export Package
-Export the verified manuscript, matrices, traceability ledgers, and Harbor `result.json` (non-blocking by default: always writes deliverables and honest `result.json` <= 58 KB without leaking `output_contract` placeholders):
+Export the verified manuscript, matrices, traceability ledgers, and Harbor `result.json` (`export` enforces `0` audit errors by default, prevents `output_contract` placeholder leaks, and never truncates `output_contract` or contract-declared fields):
 
 ```bash
-python3 /skills/weekly-skill/scripts/intro_workflow.py export \
+python3 -B /skills/weekly-skill/scripts/intro_workflow.py export \
   --work-dir /app/work \
   --output-dir /app/output
 ```
 
-*(Optional flags: `--formats docx,tex` for additional editable formats; `--contract-values /app/work/contract_values.json` to supply explicit custom `output_contract` values beyond auto-populated semantic fields.)*
+*(Optional flags: `--formats docx,tex` for extra editable formats; `--contract-values /app/work/contract_values.json` for explicit custom contract fields; `--allow-partial` escape hatch only for unfixable missing-input cases.)*
 
 Verify `/app/output/` contains:
 - Primary editable manuscript (`introduction_and_related_work.md` / `.tex` + `references.bib` / `.docx` / `.txt`, plus custom `target_filename` if specified in `case.json`).

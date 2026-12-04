@@ -1480,7 +1480,7 @@ ER  -
             self.assertIn(73.1, own_vals_ov)
             self.assertNotIn(91.2, own_vals_ov)
 
-    def test_09_nonblocking_export_and_v31_output_contract(self) -> None:
+    def test_09_hard_gate_export_and_v31_output_contract(self) -> None:
         sys.path.insert(0, str(SUBMISSION_DIR / "scripts"))
         from common import find_contract_placeholder_leaks  # type: ignore
 
@@ -1553,12 +1553,12 @@ ER  -
             root = Path(tmp)
 
             # -----------------------------------------------------------------
-            # 9A: Default export is non-blocking on audit errors; --strict exits 1
+            # 9A: Default export hard-gates audit errors (exit 1); --allow-partial escape hatch exits 0
             # -----------------------------------------------------------------
             in_a, work_a, out_a = root / "in_9a", root / "work_9a", root / "out_9a"
             in_a.mkdir(parents=True)
             (in_a / "case.json").write_text(json.dumps({
-                "case_id": "case_9a_nonblocking",
+                "case_id": "case_9a_hard_gate",
                 "language": "en",
                 "citation_style": "ieee",
                 "own_materials": own_prose,
@@ -1566,8 +1566,14 @@ ER  -
             }), encoding="utf-8")
             run_cli(["prepare", "--input-dir", str(in_a), "--work-dir", str(work_a), "--output-dir", str(out_a)])
 
-            # Scaffold blueprint has unresolved audit errors -> default export MUST exit 0 and emit deliverables + partial result.json
-            run_cli(["export", "--work-dir", str(work_a), "--output-dir", str(out_a)], expect_code=0)
+            # Flawed scaffold blueprint -> default export MUST exit 1 and name offending audit codes + escape hatch
+            proc_blocked = run_cli(["export", "--work-dir", str(work_a), "--output-dir", str(out_a)], expect_code=1)
+            self.assertIn("UNFILLED_SCAFFOLD_PLACEHOLDER", proc_blocked.stderr)
+            self.assertIn("--allow-partial", proc_blocked.stderr)
+            run_cli(["export", "--work-dir", str(work_a), "--output-dir", str(out_a), "--strict"], expect_code=1)
+
+            # Explicit --allow-partial escape hatch -> exits 0, writes all deliverables + honest partial result.json
+            run_cli(["export", "--work-dir", str(work_a), "--output-dir", str(out_a), "--allow-partial"], expect_code=0)
             self.assertTrue((out_a / "introduction_and_related_work.md").exists())
             self.assertTrue((out_a / "related_work_comparison_matrix.md").exists())
             self.assertTrue((out_a / "related_work_comparison_matrix.csv").exists())
@@ -1581,21 +1587,30 @@ ER  -
             self.assertIsInstance(res_9a["audit_summary"], dict)
             self.assertTrue(any(u.get("type") == "unresolved_audit_errors" for u in res_9a["uncertainty"]))
 
-            # Strict export MUST exit 1 when audit has errors (and --strict --allow-partial exits 0)
-            run_cli(["export", "--work-dir", str(work_a), "--output-dir", str(out_a), "--strict"], expect_code=1)
-            run_cli(["export", "--work-dir", str(work_a), "--output-dir", str(out_a), "--strict", "--allow-partial"], expect_code=0)
+            # Clean blueprint -> default export exits 0 with status == "completed"
+            lit_a = json.loads((work_a / "literature_catalog.json").read_text(encoding="utf-8"))
+            bp_a = _make_clean_bp(work_a, "case_9a_hard_gate", lit_a["works"][0]["work_id"])
+            (work_a / "argument_blueprint.json").write_text(json.dumps(bp_a, indent=2), encoding="utf-8")
+            run_cli(["export", "--work-dir", str(work_a), "--output-dir", str(out_a)], expect_code=0)
+            res_9a_clean = json.loads((out_a / "result.json").read_text(encoding="utf-8"))
+            self.assertEqual(res_9a_clean["status"], "completed")
+            self.assertEqual(res_9a_clean["audit_overall_status"], "PASS")
 
             # -----------------------------------------------------------------
-            # 9B: Flat description-map output_contract covering all 5 placeholder classes
-            #     + real literal tag + --contract-values -> ZERO placeholder leaks
+            # 9B: Flat description-map + ['string'] array-template placeholders + real literals
+            #     + --contract-values -> ZERO placeholder leaks (plus synthetic leak detection)
             # -----------------------------------------------------------------
             in_b, work_b, out_b = root / "in_9b", root / "work_9b", root / "out_9b"
             in_b.mkdir(parents=True)
             flat_contract = {
                 "introduction_draft": "完整的引言文本",
                 "related_work_draft": "分组综述正文",
-                "research_gaps": "work_id + limitation + gap",
-                "contributions": "array",
+                "research_gaps": ["string"],
+                "contributions": ["string"],
+                "artifacts": ["file"],
+                "uncertainties": ["待补充"],
+                "gap_records": [{"work_id": "string", "limitation": "string"}],
+                "custom_empty_arr": ["string"],
                 "references": "list of verified references",
                 "verdict": "pass|partial|fail",
                 "output_files": "files",
@@ -1603,6 +1618,7 @@ ER  -
                 "custom_note": "string",
                 "empty_placeholder_text": "string",
                 "custom_tag": "v2-literal",
+                "static_tags": ["zzu_p1", "ieee_track"],
             }
             (in_b / "case.json").write_text(json.dumps({
                 "case_id": "case_9b_flat_contract",
@@ -1614,9 +1630,12 @@ ER  -
             }, ensure_ascii=False, indent=2), encoding="utf-8")
             run_cli(["prepare", "--input-dir", str(in_b), "--work-dir", str(work_b), "--output-dir", str(out_b)])
 
-            # Even early Turn-1 partial checkpoint must have ZERO placeholder leaks!
+            # Even early Turn-1 partial checkpoint must have ZERO placeholder leaks (including ['string'])!
             early_9b = json.loads((out_b / "result.json").read_text(encoding="utf-8"))
             self.assertEqual(find_contract_placeholder_leaks(early_9b), [], f"Early checkpoint leaked placeholders: {find_contract_placeholder_leaks(early_9b)}")
+            self.assertEqual(early_9b["custom_empty_arr"], [])
+            self.assertEqual(early_9b["gap_records"], [])
+            self.assertEqual(early_9b["static_tags"], ["zzu_p1", "ieee_track"])
 
             lit_b = json.loads((work_b / "literature_catalog.json").read_text(encoding="utf-8"))
             bp_b = _make_clean_bp(work_b, "case_9b_flat_contract", lit_b["works"][0]["work_id"])
@@ -1625,7 +1644,7 @@ ER  -
             cv_b_path = work_b / "contract_values_9b.json"
             cv_b_path.write_text(json.dumps({"custom_note": "Verified against DustBench-3D table."}), encoding="utf-8")
 
-            run_cli(["export", "--work-dir", str(work_b), "--output-dir", str(out_b), "--strict", "--contract-values", str(cv_b_path)], expect_code=0)
+            run_cli(["export", "--work-dir", str(work_b), "--output-dir", str(out_b), "--contract-values", str(cv_b_path)], expect_code=0)
             res_9b = json.loads((out_b / "result.json").read_text(encoding="utf-8"))
 
             leaks_9b = find_contract_placeholder_leaks(res_9b)
@@ -1634,8 +1653,15 @@ ER  -
             self.assertIn("Early Radar-LiDAR Point Fusion", res_9b["related_work_draft"])
             self.assertIsInstance(res_9b["research_gaps"], list)
             self.assertEqual(len(res_9b["research_gaps"]), 1)
+            self.assertEqual(res_9b["research_gaps"][0]["gap_id"], "GAP1")
             self.assertIsInstance(res_9b["contributions"], list)
             self.assertEqual(len(res_9b["contributions"]), 1)
+            self.assertEqual(res_9b["contributions"][0]["contrib_id"], "C1")
+            self.assertIsInstance(res_9b["artifacts"], list)
+            self.assertTrue(all(isinstance(a, dict) and a.get("path") for a in res_9b["artifacts"]))
+            self.assertIsInstance(res_9b["uncertainties"], list)
+            self.assertEqual(res_9b["gap_records"], [])
+            self.assertEqual(res_9b["custom_empty_arr"], [])
             self.assertIsInstance(res_9b["references"], list)
             self.assertEqual(len(res_9b["references"]), 1)
             self.assertEqual(res_9b["verdict"], "pass")
@@ -1645,11 +1671,23 @@ ER  -
             self.assertEqual(res_9b["custom_note"], "Verified against DustBench-3D table.")
             self.assertEqual(res_9b["empty_placeholder_text"], "")
             self.assertEqual(res_9b["custom_tag"], "v2-literal")
+            self.assertEqual(res_9b["static_tags"], ["zzu_p1", "ieee_track"])
             self.assertFalse(any(v is None for v in res_9b.values()), f"Found top-level None in result.json: {res_9b}")
+
+            # Verify find_contract_placeholder_leaks() catches synthetic leaked ['string'] and [{'k': 'string'}]
+            synthetic_leaked = {
+                "output_contract": {"a": ["string"], "b": [{"k": "string"}], "c": ["file"]},
+                "a": ["string"],
+                "b": [{"k": "string"}],
+                "c": ["file"],
+            }
+            syn_leaks = find_contract_placeholder_leaks(synthetic_leaked)
+            self.assertEqual({lk["field"] for lk in syn_leaks}, {"a", "b", "c"})
 
             # -----------------------------------------------------------------
             # 9C: JSON Schema coercion + list-shaped contract + filename mirroring
-            #     + oversized >150 KB manuscript compaction (result.json <= 58 KB)
+            #     + strict protection of output_contract & contract-declared / --contract-values fields
+            #       from truncation while compacting non-contract internal telemetry
             # -----------------------------------------------------------------
             in_c, work_c, out_c = root / "in_9c", root / "work_9c", root / "out_9c"
             in_c.mkdir(parents=True)
@@ -1663,12 +1701,18 @@ ER  -
                     "precision_score": {"type": "number"},
                     "tag_list": {"type": "array", "items": {"type": "string"}},
                     "uncoercible_num": {"type": "number"},
-                    "full_text": {"type": "string"},
+                    "introduction_draft": {"type": "string"},
+                    "related_work_draft": {"type": "string"},
+                    "research_gaps": {"type": "array"},
+                    "contributions": {"type": "array"},
                 },
-                "required": ["case_id", "status", "passed_flag", "retry_count", "precision_score", "tag_list", "full_text"],
+                "required": [
+                    "case_id", "status", "passed_flag", "retry_count", "precision_score",
+                    "tag_list", "introduction_draft", "related_work_draft", "research_gaps", "contributions",
+                ],
             }
             (in_c / "case.json").write_text(json.dumps({
-                "case_id": "case_9c_schema_compact",
+                "case_id": "case_9c_schema_protect",
                 "language": "en",
                 "citation_style": "ieee",
                 "own_materials": own_prose,
@@ -1682,11 +1726,16 @@ ER  -
             )
             run_cli(["prepare", "--input-dir", str(in_c), "--work-dir", str(work_c), "--output-dir", str(out_c)])
             lit_c = json.loads((work_c / "literature_catalog.json").read_text(encoding="utf-8"))
-            # Pad introduction prose > 160 KB to exercise compaction guard
-            huge_pad = ("Airborne dust attenuation modeling preserves sparse pillar geometry across gusts. " * 2200)
-            bp_c = _make_clean_bp(work_c, "case_9c_schema_compact", lit_c["works"][0]["work_id"], intro_pad=huge_pad)
+            # Large ~16 KB introduction prose + >55 KB verbose non-contract change_log telemetry -> raw payload > 70 KB
+            intro_pad = ("Airborne dust attenuation modeling preserves sparse pillar geometry across gusts. " * 200)
+            bp_c = _make_clean_bp(work_c, "case_9c_schema_protect", lit_c["works"][0]["work_id"], intro_pad=intro_pad)
+            bp_c["change_log"] = [
+                f"Telemetry revision entry #{idx:02d}: " + ("verified internal anchor alignment and cross-checked citations. " * 15)
+                for idx in range(60)
+            ]
             (work_c / "argument_blueprint.json").write_text(json.dumps(bp_c, indent=2), encoding="utf-8")
 
+            custom_memo_full = "Reviewer verification memo: " + ("Confirmed exact 94.2% precision and 11.4 ms latency on DustBench-3D. " * 60)
             cv_c_path = work_c / "contract_values_9c.json"
             cv_c_path.write_text(json.dumps({
                 "passed_flag": "true",
@@ -1694,14 +1743,14 @@ ER  -
                 "precision_score": "94.2",
                 "tag_list": "single_tag_scalar",
                 "uncoercible_num": "not_a_number",
+                "reviewer_memo": custom_memo_full,
             }), encoding="utf-8")
 
-            run_cli(["export", "--work-dir", str(work_c), "--output-dir", str(out_c), "--strict", "--contract-values", str(cv_c_path)], expect_code=0)
+            run_cli(["export", "--work-dir", str(work_c), "--output-dir", str(out_c), "--contract-values", str(cv_c_path)], expect_code=0)
 
             # Verify requested output mirrors exist and match primary deliverables
             self.assertTrue((out_c / "custom_intro.md").exists())
             self.assertTrue((out_c / "custom_matrix.csv").exists())
-            self.assertGreater((out_c / "introduction_and_related_work.md").stat().st_size, 150000)
             self.assertEqual(
                 (out_c / "custom_intro.md").read_text(encoding="utf-8"),
                 (out_c / "introduction_and_related_work.md").read_text(encoding="utf-8"),
@@ -1711,21 +1760,36 @@ ER  -
                 (out_c / "related_work_comparison_matrix.csv").read_text(encoding="utf-8"),
             )
 
-            # Verify compaction <= 58 KB AND schema coercions preserved!
+            # Verify non-contract telemetry was compacted to bring result.json <= 58 KB
+            # WHILE output_contract, ALL contract-declared fields, and --contract-values fields remain 100% UNTRUNCATED!
             res_c_bytes = (out_c / "result.json").stat().st_size
-            self.assertLessEqual(res_c_bytes, 58000, f"result.json exceeded 58 KB cap: {res_c_bytes} bytes")
+            self.assertLessEqual(res_c_bytes, 58000, f"result.json exceeded 58 KB cap after compacting telemetry: {res_c_bytes} bytes")
             res_c = json.loads((out_c / "result.json").read_text(encoding="utf-8"))
-            self.assertEqual(res_c["case_id"], "case_9c_schema_compact")
+            self.assertEqual(res_c["case_id"], "case_9c_schema_protect")
             self.assertEqual(res_c["status"], "completed")
             self.assertEqual(res_c["audit_overall_status"], "PASS")
+            self.assertEqual(res_c["output_contract"], schema_contract)
             self.assertIs(res_c["passed_flag"], True)
             self.assertEqual(res_c["retry_count"], 4)
             self.assertIsInstance(res_c["retry_count"], int)
             self.assertAlmostEqual(res_c["precision_score"], 94.2, places=2)
             self.assertEqual(res_c["tag_list"], ["single_tag_scalar"])
             self.assertEqual(res_c["uncoercible_num"], "not_a_number")
-            self.assertIn("[truncated; see ", res_c["full_text"])
+
+            # Strict non-truncation assertions on every contract-declared field + --contract-values field
+            self.assertNotIn("[truncated", res_c["introduction_draft"])
+            self.assertGreater(len(res_c["introduction_draft"]), 15000)
+            self.assertNotIn("[truncated", res_c["related_work_draft"])
+            self.assertEqual(res_c["reviewer_memo"], custom_memo_full)
+            self.assertNotIn("[truncated", json.dumps(res_c["research_gaps"], ensure_ascii=False))
+            self.assertNotIn("[truncated", json.dumps(res_c["contributions"], ensure_ascii=False))
+
+            # Verify non-contract internal telemetry WAS compacted
             self.assertTrue(res_c["artifacts"])
+            self.assertNotIn("abs_path", res_c["artifacts"][0])
+            self.assertNotIn("sha256", res_c["artifacts"][0])
+            self.assertIn("citation_ledger_file", res_c["fact_and_source_mapping"])
+            self.assertLess(len(res_c["change_records"]), 60)
 
             # Verify list-shaped output_contract works cleanly without crashing
             in_d, work_d, out_d = root / "in_9d", root / "work_9d", root / "out_9d"
@@ -1742,13 +1806,85 @@ ER  -
             lit_d = json.loads((work_d / "literature_catalog.json").read_text(encoding="utf-8"))
             bp_d = _make_clean_bp(work_d, "case_9d_list_contract", lit_d["works"][0]["work_id"])
             (work_d / "argument_blueprint.json").write_text(json.dumps(bp_d, indent=2), encoding="utf-8")
-            run_cli(["export", "--work-dir", str(work_d), "--output-dir", str(out_d), "--strict"], expect_code=0)
+            run_cli(["export", "--work-dir", str(work_d), "--output-dir", str(out_d)], expect_code=0)
             res_d = json.loads((out_d / "result.json").read_text(encoding="utf-8"))
             self.assertEqual(find_contract_placeholder_leaks(res_d), [])
             self.assertIn("AeroFilter-Net", res_d["introduction_draft"])
             self.assertIn("Early Radar-LiDAR Point Fusion", res_d["related_work_draft"])
             self.assertEqual(len(res_d["references"]), 1)
             self.assertEqual(len(res_d["research_gaps"]), 1)
+
+            # Verify empty-container flat contract templates ([] / {}) populate from semantic_context
+            # and >58 KB contract-protected prose never crushes summary/uncertainty/sources/fact_and_source_mapping
+            from common import compact_result_payload, preserve_output_contract
+
+            empty_tpl_case = {
+                "case_id": "case_9e_empty_containers",
+                "output_contract": {
+                    "introduction": "string",
+                    "research_gaps": [],
+                    "citation_map": {},
+                    "deliverables": ["string"],
+                },
+            }
+            sem_9e = {
+                "introduction": "Grounded intro text.",
+                "research_gaps": [{"gap_id": "GAP1", "gap_statement": "Real gap."}],
+                "citation_map": {"total_unique_cited": 2},
+                "deliverables": ["introduction_and_related_work.md"],
+            }
+            res_9e = preserve_output_contract(
+                empty_tpl_case,
+                {"case_id": "case_9e_empty_containers", "status": "completed", "summary": "OK"},
+                semantic_context=sem_9e,
+            )
+            self.assertEqual(res_9e["research_gaps"], sem_9e["research_gaps"])
+            self.assertEqual(res_9e["citation_map"], sem_9e["citation_map"])
+            self.assertEqual(res_9e["deliverables"], sem_9e["deliverables"])
+            self.assertEqual(find_contract_placeholder_leaks(res_9e), [])
+
+            # Even when an empty-container field legitimately has 0 items, leak detector must not false-positive
+            res_9e_empty_actual = preserve_output_contract(
+                empty_tpl_case,
+                {"case_id": "case_9e_empty_containers", "status": "partial", "summary": "Empty"},
+                semantic_context={"introduction": "", "research_gaps": [], "citation_map": {}, "deliverables": []},
+            )
+            self.assertEqual(find_contract_placeholder_leaks(res_9e_empty_actual), [])
+
+            big_case = {
+                "case_id": "case_9f_big_contract",
+                "output_contract": {"introduction": "string", "related_work": "string"},
+            }
+            full_summary = "Generated introduction_and_related_work.md with 3 routes, 2 gaps, 3 contributions, and 12 verified citations."
+            full_unc = [{"type": "metadata_only", "detail": "Paper w3 provided only title and venue metadata; no quantitative metrics extracted."}]
+            res_9f = preserve_output_contract(
+                big_case,
+                {
+                    "case_id": "case_9f_big_contract",
+                    "status": "completed",
+                    "stage": "exported",
+                    "summary": full_summary,
+                    "sources": [{"role": "own_material", "path": f"doc_{i}.md", "sha256": "a" * 64} for i in range(6)],
+                    "fact_and_source_mapping": {
+                        "citation_ledger_file": "citation_mapping_ledger.json",
+                        "research_gaps_map": [{"gap_id": "GAP1", "derived_from_work_ids": ["w1"]}],
+                    },
+                    "uncertainty": full_unc,
+                    "change_records": [{"stage": "edit", "detail": "Verified GAP1 anchor."}],
+                    "artifacts": [{"role": "manuscript_markdown", "path": "introduction_and_related_work.md", "size_bytes": 70000}],
+                },
+                semantic_context={
+                    "introduction": "Intro sentence with verified metric 93.4%. " * 850,
+                    "related_work": "Related work comparative synthesis [1, 2]. " * 850,
+                },
+            )
+            comp_9f = compact_result_payload(res_9f, max_bytes=58000, primary_file_hint="introduction_and_related_work.md")
+            self.assertNotIn("[truncated", comp_9f["introduction"])
+            self.assertNotIn("[truncated", comp_9f["related_work"])
+            self.assertEqual(comp_9f["summary"], full_summary)
+            self.assertEqual(comp_9f["uncertainty"], full_unc)
+            self.assertIn("research_gaps_map", comp_9f["fact_and_source_mapping"])
+            self.assertEqual(len(comp_9f["sources"]), 6)
 
 
 if __name__ == "__main__":

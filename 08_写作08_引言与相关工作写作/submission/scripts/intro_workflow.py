@@ -59,7 +59,7 @@ def cmd_prepare(args: argparse.Namespace) -> int:
                 for w in lit_catalog["works"]
             ],
         },
-        "next_step": f"Inspect {work_dir / 'own_work_facts.json'} & {work_dir / 'literature_catalog.json'}, author {bp_path}, then run 'intro_workflow.py audit --work-dir {work_dir}'.",
+        "next_step": f"Inspect {work_dir / 'own_work_facts.json'} & {work_dir / 'literature_catalog.json'}, author {bp_path}, then run 'intro_workflow.py audit --work-dir {work_dir} --strict'.",
     }, ensure_ascii=False, indent=2))
     return 0
 
@@ -118,7 +118,7 @@ def cmd_export(args: argparse.Namespace) -> int:
             Path(args.output_dir),
             extra_formats=extra,
             allow_partial=args.allow_partial,
-            strict=args.strict,
+            strict=True,
             contract_values=cv,
         )
     except RuntimeError as exc:

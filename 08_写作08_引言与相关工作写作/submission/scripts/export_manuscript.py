@@ -866,7 +866,7 @@ def run_export(
     output_dir: Path,
     extra_formats: Optional[Sequence[str]] = None,
     allow_partial: bool = False,
-    strict: bool = False,
+    strict: bool = True,
     contract_values: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -876,11 +876,20 @@ def run_export(
     blueprint = read_json(work_dir / "argument_blueprint.json")
 
     audit_report = run_audit(work_dir)
-    if strict and not allow_partial and audit_report["total_errors"] > 0:
+    if strict and audit_report["total_errors"] > 0 and not allow_partial:
+        err_codes = sorted({
+            str(iss.get("code") or "UNKNOWN_ERROR")
+            for iss in (audit_report.get("issues") or [])
+            if iss.get("severity") == "error"
+        })
+        codes_preview = ", ".join(err_codes[:10])
+        if len(err_codes) > 10:
+            codes_preview += f", ... (+{len(err_codes) - 10} more)"
         raise RuntimeError(
-            f"Strict 8-axis audit FAILED with {audit_report['total_errors']} error(s). "
-            "Fix reported issues in argument_blueprint.json and re-run audit before strict export, "
-            "or run default non-blocking export (without --strict) for an honest partial deliverable."
+            f"Export BLOCKED: 8-axis audit FAILED with {audit_report['total_errors']} error(s) "
+            f"[{codes_preview}]. Inspect {work_dir / 'audit_report.json'}, repair argument_blueprint.json, "
+            f"and re-run 'audit --strict' until overall_status == 'PASS' (0 errors). "
+            f"Pass '--allow-partial' ONLY as an escape hatch when errors stem from genuinely missing/unfixable source inputs."
         )
 
     case_data = manifest.get("case_data") or {}
@@ -1237,6 +1246,7 @@ def run_export(
         result_payload,
         max_bytes=58000,
         primary_file_hint=primary_manuscript_path.name,
+        protected_extra_keys=set(contract_values.keys()) if isinstance(contract_values, dict) else None,
     )
     write_json_atomic(output_dir / "result.json", result_payload)
     return result_payload
@@ -1247,8 +1257,8 @@ def main() -> int:
     parser.add_argument("--work-dir", default="/app/work", help="Working directory containing blueprint and ledgers.")
     parser.add_argument("--output-dir", default="/app/output", help="Destination directory for final artifacts and result.json.")
     parser.add_argument("--formats", default="", help="Optional comma-separated formats to export in addition to primary (e.g. md,tex,docx,txt).")
-    parser.add_argument("--allow-partial", action="store_true", help="Allow exporting partial checkpoint even when --strict is set.")
-    parser.add_argument("--strict", action="store_true", help="Fail with exit code 1 if audit reports errors (unless --allow-partial is passed).")
+    parser.add_argument("--allow-partial", action="store_true", help="Escape hatch: allow exporting partial deliverables with audit errors when source inputs are genuinely missing/unfixable.")
+    parser.add_argument("--strict", action="store_true", help="Enforce strict 0-error audit gate (default behavior unless --allow-partial is passed).")
     parser.add_argument("--contract-values", default=None, help="Optional path to a JSON object file supplying explicit custom output_contract field values.")
     args = parser.parse_args()
 
@@ -1260,7 +1270,7 @@ def main() -> int:
             Path(args.output_dir),
             extra_formats=extra,
             allow_partial=args.allow_partial,
-            strict=args.strict,
+            strict=True,
             contract_values=cv,
         )
     except RuntimeError as exc:

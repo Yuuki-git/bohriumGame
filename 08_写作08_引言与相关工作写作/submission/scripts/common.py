@@ -2311,7 +2311,7 @@ _ZH_SCHEMA_KEYWORDS_RE = re.compile(
     r"(?:完整的|完整|结构化|文本|正文|初稿|草稿|段落|章节|引言|相关工作|综述|"
     r"列表|数组|集合|映射|字典|对象|表格|矩阵|文件列表|输出文件|路径|清单|"
     r"参考文献|引用|研究空白|空白|贡献|核验|审计|结论|说明|记录|日志|"
-    r"未报告|缺失|待确认|数量|总数|计数|布尔|是否|字符串|整数|数值|格式)"
+    r"未报告|缺失|待确认|待补充|待填写|待完善|占位|数量|总数|计数|布尔|是否|字符串|整数|数值|格式)"
 )
 
 
@@ -2352,15 +2352,7 @@ def _infer_type_from_key_name(key_name: str) -> str:
     return "string"
 
 
-def classify_contract_spec(val: Any, key_name: str = "") -> Dict[str, Any]:
-    """Classify whether a flat output_contract value is a schema placeholder vs a real literal tag."""
-    if not isinstance(val, str):
-        return {
-            "is_placeholder": False,
-            "placeholder_class": "",
-            "expected_type": "any",
-            "enum_values": None,
-        }
+def _classify_scalar_contract_str(val: str, key_name: str = "") -> Dict[str, Any]:
     s = val.strip()
     if not s:
         return {
@@ -2470,6 +2462,71 @@ def classify_contract_spec(val: Any, key_name: str = "") -> Dict[str, Any]:
         "is_placeholder": False,
         "placeholder_class": "",
         "expected_type": "string",
+        "enum_values": None,
+    }
+
+
+def _is_placeholder_template_value(val: Any, key_name: str = "") -> bool:
+    """Recursively check whether a scalar, list, or dict represents a schema placeholder template."""
+    if isinstance(val, str):
+        return bool(_classify_scalar_contract_str(val, key_name=key_name)["is_placeholder"])
+    if isinstance(val, list):
+        return bool(val) and all(_is_placeholder_template_value(el, key_name=key_name) for el in val)
+    if isinstance(val, dict):
+        return bool(val) and all(_is_placeholder_template_value(vv, key_name=str(kk)) for kk, vv in val.items())
+    return False
+
+
+def classify_contract_spec(val: Any, key_name: str = "") -> Dict[str, Any]:
+    """Classify whether a flat output_contract value is a schema placeholder vs a real literal tag."""
+    if isinstance(val, str):
+        return _classify_scalar_contract_str(val, key_name=key_name)
+    if isinstance(val, list):
+        if not val:
+            return {
+                "is_placeholder": True,
+                "placeholder_class": "empty_array_template",
+                "expected_type": "array",
+                "enum_values": None,
+            }
+        if all(_is_placeholder_template_value(el, key_name=key_name) for el in val):
+            return {
+                "is_placeholder": True,
+                "placeholder_class": "array_template",
+                "expected_type": "array",
+                "enum_values": None,
+            }
+        return {
+            "is_placeholder": False,
+            "placeholder_class": "",
+            "expected_type": "array",
+            "enum_values": None,
+        }
+    if isinstance(val, dict):
+        if not val:
+            return {
+                "is_placeholder": True,
+                "placeholder_class": "empty_object_template",
+                "expected_type": "object",
+                "enum_values": None,
+            }
+        if all(_is_placeholder_template_value(vv, key_name=str(kk)) for kk, vv in val.items()):
+            return {
+                "is_placeholder": True,
+                "placeholder_class": "object_template",
+                "expected_type": "object",
+                "enum_values": None,
+            }
+        return {
+            "is_placeholder": False,
+            "placeholder_class": "",
+            "expected_type": "object",
+            "enum_values": None,
+        }
+    return {
+        "is_placeholder": False,
+        "placeholder_class": "",
+        "expected_type": "any",
         "enum_values": None,
     }
 
@@ -2636,11 +2693,40 @@ def _lookup_semantic_value(
     return (True, copy.deepcopy(val))
 
 
+def extract_contract_declared_keys(output_contract: Any) -> Set[str]:
+    """Collect all top-level field names declared by any output_contract shape."""
+    keys: Set[str] = set()
+    if isinstance(output_contract, dict):
+        if isinstance(output_contract.get("properties"), dict):
+            keys.update(str(k) for k in output_contract["properties"].keys())
+        if isinstance(output_contract.get("fields"), dict):
+            keys.update(str(k) for k in output_contract["fields"].keys())
+        for rk in ("required", "required_fields"):
+            req = output_contract.get(rk)
+            if isinstance(req, list):
+                for item in req:
+                    if isinstance(item, str) and item.strip():
+                        keys.add(item.strip())
+        for k in output_contract.keys():
+            ks = str(k)
+            if ks not in _SCHEMA_META_KEYS:
+                keys.add(ks)
+    elif isinstance(output_contract, list):
+        for item in output_contract:
+            if isinstance(item, str) and item.strip():
+                keys.add(item.strip())
+            elif isinstance(item, dict):
+                fname = str(item.get("name") or item.get("field") or item.get("key") or "").strip()
+                if fname:
+                    keys.add(fname)
+    return keys
+
+
 def find_contract_placeholder_leaks(
     payload: Dict[str, Any],
     output_contract: Any = None,
 ) -> List[Dict[str, Any]]:
-    """Detect any flat-contract schema placeholders that leaked verbatim into result.json."""
+    """Detect any flat-contract, array-template, or object-template schema placeholders leaked into result.json."""
     contract = output_contract if output_contract is not None else payload.get("output_contract")
     leaks: List[Dict[str, Any]] = []
     seen_keys: Set[str] = set()
@@ -2659,14 +2745,44 @@ def find_contract_placeholder_leaks(
             return
         if spec_val is not None:
             spec_info = classify_contract_spec(spec_val, key_name=k)
-            if spec_info["is_placeholder"] and isinstance(actual, str) and actual.strip() == str(spec_val).strip():
+            if spec_info["is_placeholder"]:
+                is_exact_leak = (
+                    (isinstance(actual, str) and isinstance(spec_val, str) and bool(spec_val.strip()) and actual.strip() == spec_val.strip())
+                    or (isinstance(actual, (list, dict)) and bool(spec_val) and actual == spec_val)
+                )
+                if is_exact_leak:
+                    leaks.append({
+                        "field": k,
+                        "reason": f"verbatim_{spec_info['placeholder_class']}_leak",
+                        "value": actual,
+                    })
+                    return
+        if isinstance(actual, str) and actual.strip():
+            act_info = classify_contract_spec(actual, key_name=k)
+            if act_info["is_placeholder"]:
                 leaks.append({
                     "field": k,
-                    "reason": f"verbatim_{spec_info['placeholder_class']}_leak",
+                    "reason": act_info["placeholder_class"],
                     "value": actual,
                 })
-                return
-        if isinstance(actual, str) and actual.strip():
+        elif isinstance(actual, list) and actual:
+            act_info = classify_contract_spec(actual, key_name=k)
+            if act_info["is_placeholder"]:
+                leaks.append({
+                    "field": k,
+                    "reason": act_info["placeholder_class"],
+                    "value": actual,
+                })
+            else:
+                for el in actual:
+                    if isinstance(el, (dict, list)) and _is_placeholder_template_value(el, key_name=k):
+                        leaks.append({
+                            "field": k,
+                            "reason": "nested_placeholder_template",
+                            "value": el,
+                        })
+                        break
+        elif isinstance(actual, dict) and actual:
             act_info = classify_contract_spec(actual, key_name=k)
             if act_info["is_placeholder"]:
                 leaks.append({
@@ -2699,6 +2815,11 @@ def find_contract_placeholder_leaks(
                 _check_field(item.strip(), None)
             elif isinstance(item, dict) and item.get("name"):
                 _check_field(str(item["name"]), item.get("type"))
+    else:
+        skip_sys = {"case_id", "status", "stage", "summary", "generated_at", "output_contract"}
+        for k in payload.keys():
+            if str(k) not in skip_sys:
+                _check_field(str(k), None)
 
     return leaks
 
@@ -2890,41 +3011,35 @@ def compact_result_payload(
     payload: Dict[str, Any],
     max_bytes: int = 58000,
     primary_file_hint: str = "",
+    protected_extra_keys: Optional[Iterable[str]] = None,
 ) -> Dict[str, Any]:
-    """Ensure serialized result.json stays <= max_bytes while keeping all core & required contract keys intact."""
+    """Compact non-contract internal telemetry when result.json exceeds max_bytes.
+
+    Strictly protects output_contract, core Harbor metadata, ALL contract-declared keys,
+    and any explicit protected_extra_keys (--contract-values) from truncation.
+    """
     out = copy.deepcopy(payload)
     if _json_byte_len(out) <= max_bytes:
         return out
 
     hint = primary_file_hint or str(out.get("primary_manuscript_output") or "introduction_and_related_work.md")
-    protected_keys: Set[str] = {
-        "case_id", "status", "stage", "primary_manuscript_output",
+    core_protected: Set[str] = {
+        "case_id", "status", "stage", "summary", "primary_manuscript_output",
         "audit_overall_status", "audit_summary", "generated_at", "output_contract",
     }
+    contract_keys = extract_contract_declared_keys(out.get("output_contract"))
+    extra_protected = {str(k) for k in (protected_extra_keys or ())}
+    protected_keys = core_protected | contract_keys | extra_protected
 
-    # Stage 1: Progressively trim large top-level prose strings (keep file pointer!)
-    for str_cap in (6000, 3000, 1500, 700, 320):
-        if _json_byte_len(out) <= max_bytes:
-            return out
-        for k, v in list(out.items()):
-            if k in protected_keys:
-                continue
-            if isinstance(v, str) and len(v) > str_cap:
-                out[k] = _truncate_str_with_hint(v, str_cap, hint)
+    # Never crush core telemetry (uncertainty/sources/fact_and_source_mapping) solely because
+    # protected contract-declared prose fields alone already exceed max_bytes.
+    protected_bytes = _json_byte_len({k: out[k] for k in protected_keys if k in out})
+    target_bytes = max(max_bytes, protected_bytes + 16000)
+    if _json_byte_len(out) <= target_bytes:
+        return out
 
-    # Stage 2: Trim large lists and nested objects (preserving artifacts intact first)
-    for str_cap, list_cap in ((400, 25), (220, 12), (120, 6)):
-        if _json_byte_len(out) <= max_bytes:
-            return out
-        for k, v in list(out.items()):
-            if k in protected_keys or k == "artifacts":
-                continue
-            if isinstance(v, (list, dict)):
-                field_hint = "citation_mapping_ledger.json" if "citation" in k.lower() else hint
-                out[k] = _trim_nested_obj(v, max_str=str_cap, max_list=list_cap, file_hint=field_hint)
-
-    # Stage 3: Compact artifacts metadata if still above cap (keep role/path/size_bytes)
-    if _json_byte_len(out) > max_bytes and isinstance(out.get("artifacts"), list):
+    # Step 1: Compact internal artifacts metadata (strip verbose abs_path/sha256) if not contract-protected
+    if "artifacts" not in protected_keys and isinstance(out.get("artifacts"), list):
         out["artifacts"] = [
             {
                 "role": a.get("role", ""),
@@ -2934,10 +3049,44 @@ def compact_result_payload(
             if isinstance(a, dict) else a
             for a in out["artifacts"]
         ]
+        if _json_byte_len(out) <= target_bytes:
+            return out
 
-    # Stage 4: Final safety shrink on non-protected fields
-    for str_cap, list_cap in ((80, 3), (48, 2)):
-        if _json_byte_len(out) <= max_bytes:
+    # Step 2: Compact fact_and_source_mapping (preserve file pointers, trim redundant inline sub-arrays)
+    if "fact_and_source_mapping" not in protected_keys and isinstance(out.get("fact_and_source_mapping"), dict):
+        fsm = out["fact_and_source_mapping"]
+        trace_hint = str(fsm.get("traceability_ledger_file") or hint)
+        for subk in ("research_gaps_map", "contributions_map"):
+            if isinstance(fsm.get(subk), list):
+                fsm[subk] = _trim_nested_obj(fsm[subk], max_str=140, max_list=8, file_hint=trace_hint)
+        if _json_byte_len(out) <= target_bytes:
+            return out
+        compacted_fsm: Dict[str, Any] = {}
+        for fk, fv in fsm.items():
+            if isinstance(fv, str):
+                compacted_fsm[fk] = fv
+            elif isinstance(fv, list):
+                compacted_fsm[f"{fk}_count"] = len(fv)
+            else:
+                compacted_fsm[fk] = fv
+        out["fact_and_source_mapping"] = compacted_fsm
+        if _json_byte_len(out) <= target_bytes:
+            return out
+
+    # Step 3: Compact sources (strip verbose sha256) if not contract-protected
+    if "sources" not in protected_keys and isinstance(out.get("sources"), list):
+        out["sources"] = [
+            {"role": s.get("role", ""), "path": s.get("path", "")}
+            if isinstance(s, dict) else s
+            for s in out["sources"]
+        ]
+        if _json_byte_len(out) <= target_bytes:
+            return out
+
+    # Step 4: Progressively compact remaining non-protected internal telemetry fields
+    # (change_records, uncertainty, and any non-contract extra keys)
+    for str_cap, list_cap in ((400, 15), (220, 8), (120, 4)):
+        if _json_byte_len(out) <= target_bytes:
             return out
         for k, v in list(out.items()):
             if k in protected_keys or k == "artifacts":
@@ -2945,6 +3094,7 @@ def compact_result_payload(
             if isinstance(v, str) and len(v) > str_cap:
                 out[k] = _truncate_str_with_hint(v, str_cap, hint)
             elif isinstance(v, (list, dict)):
-                out[k] = _trim_nested_obj(v, max_str=str_cap, max_list=list_cap, file_hint=hint)
+                field_hint = "citation_mapping_ledger.json" if "citation" in k.lower() else hint
+                out[k] = _trim_nested_obj(v, max_str=str_cap, max_list=list_cap, file_hint=field_hint)
 
     return out
