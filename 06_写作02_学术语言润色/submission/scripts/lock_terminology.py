@@ -65,7 +65,7 @@ def _parse_markdown_glossary_tables(text: str, source_label: str) -> List[Dict[s
                             if any(w in hk for w in ("acronym", "abbr", "缩写", "简称")):
                                 acr = val
                             if any(w in hk for w in ("forbidden", "avoid", "wrong", "variant", "禁用", "避免", "混用")):
-                                forb.extend([x.strip() for x in re.split(r"[,;；、/]", val) if x.strip()])
+                                forb.extend([x.strip() for x in re.split(r"[,;；、|]", val) if x.strip()])
                             if any(w in hk for w in ("note", "remark", "说明", "备注")):
                                 note = val
                         if pref or src:
@@ -102,7 +102,7 @@ def _parse_glossary_file(path: Path) -> List[Dict[str, Any]]:
             pref = low.get("preferred") or low.get("preferred_form") or low.get("target") or low.get("en") or concept
             acr = low.get("acronym") or low.get("abbreviation") or ""
             forb_raw = low.get("forbidden") or low.get("forbidden_variants") or low.get("avoid") or ""
-            forb = [x.strip() for x in re.split(r"[;；,|/]", forb_raw) if x.strip()]
+            forb = [x.strip() for x in re.split(r"[;；,|]", forb_raw) if x.strip()]
             if pref:
                 out.append(
                     {
@@ -122,7 +122,7 @@ def _parse_glossary_file(path: Path) -> List[Dict[str, Any]]:
     # Simple key: value or key -> value lines
     entries: List[Dict[str, Any]] = []
     for ln in text.splitlines():
-        m = re.match(r"^\s*[-*]?\s*([^:=->]+?)\s*(?:->|=>|:|=)\s*(.+?)\s*$", ln)
+        m = re.match(r"^\s*[-*]?\s*((?:(?!->|=>)[^:=])+?)\s*(?:->|=>|:|=)\s*(.+?)\s*$", ln)
         if m:
             entries.append(
                 {

@@ -19,6 +19,8 @@ from audit_polishing import audit_polishing, load_polished_edits, render_audit_m
 from common import (
     SCHEMA_VERSION,
     SKILL_NAME,
+    build_document_structure,
+    build_verification_ledger,
     classify_epistemic_strength,
     compact_result_payload,
     compute_edit_ratio,
@@ -86,7 +88,9 @@ def _export_docx_manuscript(
             if meta.get("kind") == "paragraph":
                 idx = int(meta["index"])
                 if 0 <= idx < len(doc.paragraphs):
-                    doc.paragraphs[idx].text = new_text
+                    para = doc.paragraphs[idx]
+                    if new_text != para.text:
+                        para.text = new_text
             elif meta.get("kind") == "table_cell":
                 t_idx = int(meta["table_idx"])
                 r_idx = int(meta["row_idx"])
@@ -95,7 +99,9 @@ def _export_docx_manuscript(
                 if t_idx < len(doc.tables):
                     cell = doc.tables[t_idx].rows[r_idx].cells[c_idx]
                     if p_idx < len(cell.paragraphs):
-                        cell.paragraphs[p_idx].text = new_text
+                        para = cell.paragraphs[p_idx]
+                        if new_text != para.text:
+                            para.text = new_text
         doc.save(str(out_docx))
         return True, None
 
@@ -344,7 +350,10 @@ def export_polished(
         "preview_artifacts": [],
     }
 
-    if fmt == "docx":
+    parse_status_early = str(units.get("parse_status") or manifest.get("parse_status") or "ok")
+    if parse_status_early == "failed" and not sentences:
+        pass
+    elif fmt == "docx":
         out_docx = output_dir / "polished_manuscript.docx"
         ok, err = _export_docx_manuscript(src_path, out_docx, blocks, sent_by_id, edit_by_id)
         if ok:
@@ -502,13 +511,35 @@ def export_polished(
     deliverables["audit_report_md"] = str(audit_md_out)
     deliverables["audit_report_json"] = str(audit_json_out)
 
-    # 4. Determine honest run status
+    # 4. Determine decoupled parse_status, case_status, and honest run status
     aud_sum = audit_report["summary"]
+    parse_status = str(units.get("parse_status") or manifest.get("parse_status") or "ok")
+    missing_information: List[str] = []
+    for mi in list(manifest.get("missing_information", [])) + list(units.get("missing_information", [])):
+        if mi and mi not in missing_information:
+            missing_information.append(mi)
+
+    doc_structure = units.get("document_structure") or manifest.get("document_structure") or build_document_structure(
+        source_format=fmt,
+        encoding=str(manifest.get("primary_manuscript", {}).get("encoding", "utf-8")),
+        language_profile=manifest.get("language_profile", {}),
+        blocks=blocks,
+        sentences=sentences,
+        page_count=units.get("page_count") or manifest.get("primary_manuscript", {}).get("page_count"),
+    )
+
     fully_covered = aud_sum["covered_sentences"] == aud_sum["total_sentences"] and aud_sum["total_sentences"] > 0
-    if fully_covered and audit_report["passed"]:
+    if parse_status == "failed" or (aud_sum["total_sentences"] == 0 and not src_path):
+        status = "failed"
+        case_status = "blocked"
+        if not missing_information:
+            missing_information.append("Primary manuscript is missing or unreadable.")
+    elif fully_covered and audit_report["passed"]:
         status = "completed"
+        case_status = "completed"
     elif allow_partial or aud_sum["covered_sentences"] > 0:
         status = "partial"
+        case_status = "partial"
         if not fully_covered:
             uncertainties.append(
                 {
@@ -533,8 +564,9 @@ def export_polished(
             )
     else:
         status = "failed"
+        case_status = "failed"
 
-    # 5. Auto-mirror explicit deliverable filenames requested in case.json / task.md
+    # 5. Auto-mirror explicit deliverable filenames requested in case.json / task.md (always refresh on repeated export)
     case_data = manifest.get("case_data", {})
     task_text = str(manifest.get("task_text") or "")
     requested_files = discover_requested_output_files(case_data, task_text)
@@ -554,8 +586,6 @@ def export_polished(
         if rel in standard_names:
             continue
         dst = output_dir / rel
-        if dst.exists():
-            continue
         ext = dst.suffix.lower()
         low = dst.name.lower()
         if ext in (".md", ".txt", ".tex"):
@@ -616,14 +646,14 @@ def export_polished(
         "author_confirmation_count": len(confirm_items),
     }
     audit_summary_obj = {
-        "passed": audit_report["passed"],
+        "passed": audit_report["passed"] and parse_status != "failed",
         "critical_count": aud_sum["critical_count"],
         "error_count": aud_sum["error_count"],
         "warning_count": aud_sum["warning_count"],
         "pillar_summary": audit_report.get("pillar_summary", {}),
         "axis_counts": audit_report["axis_counts"],
     }
-    verdict_val = "pass" if (status == "completed" and audit_report["passed"]) else ("partial" if status == "partial" else "fail")
+    verdict_val = "pass" if (status == "completed" and audit_summary_obj["passed"]) else ("partial" if status == "partial" else "fail")
     deliverable_file_list: List[str] = []
     for dv in deliverables.values():
         if isinstance(dv, str) and dv.strip():
@@ -644,19 +674,48 @@ def export_polished(
         }
         for r in ev_source_recs[:25]
     ]
+    # Keep aliased change lists compact for long manuscripts (>25 sentences) so protected contract keys stay <58 KB
+    if len(change_records) > 25:
+        mod_recs = [r for r in change_records if r.get("modified")]
+        compact_alias_changes = mod_recs[:25] if mod_recs else [
+            {
+                "sent_id": r["sent_id"],
+                "section_path": r["section_path"],
+                "modified": r["modified"],
+                "edit_types": r["edit_types"],
+                "rationale": r["rationale"][:240],
+                "needs_author_confirmation": r["needs_author_confirmation"],
+            }
+            for r in change_records[:25]
+        ]
+    else:
+        compact_alias_changes = change_records
+
+    initial_verification = build_verification_ledger(
+        audit_report=audit_report,
+        contract_leaks=[],
+        parse_status=parse_status,
+        stage="export",
+    )
+
     auto_alias_pool = {
         "verdict": verdict_val,
+        "parse_status": parse_status,
+        "case_status": case_status,
+        "missing_information": missing_information,
+        "document_structure": doc_structure,
+        "verification": initial_verification,
         "polished_text": main_text_for_mirror[:12000],
         "polished_manuscript": main_text_for_mirror[:12000],
         "polished_manuscript_path": deliverables.get("polished_manuscript") or "",
         "revised_text": main_text_for_mirror[:12000],
         "polished_draft": main_text_for_mirror[:12000],
         "output_text": main_text_for_mirror[:12000],
-        "change_records": change_records,
-        "change_log": change_records,
-        "changes": change_records,
-        "edit_log": change_records,
-        "edits": change_records,
+        "change_records": compact_alias_changes,
+        "change_log": compact_alias_changes,
+        "changes": compact_alias_changes,
+        "edit_log": compact_alias_changes,
+        "edits": compact_alias_changes,
         "terminology": locked,
         "glossary": locked,
         "terminology_registry": locked,
@@ -665,10 +724,11 @@ def export_polished(
         "confirmation_checklist": confirm_items,
         "audit_summary": audit_summary_obj,
         "audit_report": audit_summary_obj,
-        "audit_passed": audit_report["passed"],
+        "audit_passed": audit_summary_obj["passed"],
         "summary": summary_metrics_obj,
         "summary_metrics": summary_metrics_obj,
         "total_sentences": aud_sum["total_sentences"],
+        "covered_sentences": aud_sum["covered_sentences"],
         "modified_sentences": aud_sum["modified_sentences"],
         "total_modified": aud_sum["modified_sentences"],
         "unchanged_sentences": aud_sum["unchanged_sentences"],
@@ -694,12 +754,17 @@ def export_polished(
         {
             "case_id": manifest["case_id"],
             "status": status,
+            "parse_status": parse_status,
+            "case_status": case_status,
+            "missing_information": missing_information,
             "skill_name": SKILL_NAME,
             "schema_version": SCHEMA_VERSION,
             "target_genre": manifest["target_genre"],
             "polishing_mode": manifest["polishing_mode"],
             "language_profile": manifest["language_profile"],
             "sources": manifest.get("sources", []),
+            "document_structure": doc_structure,
+            "verification": initial_verification,
             "deliverables": deliverables,
             "summary_metrics": summary_metrics_obj,
             "terminology_summary": {
@@ -716,9 +781,58 @@ def export_polished(
         auto_alias_pool=auto_alias_pool,
         contract_values=explicit_cv if isinstance(explicit_cv, dict) else None,
     )
-    leaks = find_contract_placeholder_leaks(case_data, payload)
-    if leaks and isinstance(payload.get("audit_summary"), dict):
-        payload["audit_summary"]["contract_placeholder_leaks"] = leaks
+
+    # Two-tier zero-leak contract integrity gate
+    contract_leaks = find_contract_placeholder_leaks(payload, case_data.get("output_contract"))
+    verification = build_verification_ledger(
+        audit_report=audit_report,
+        contract_leaks=contract_leaks,
+        parse_status=parse_status,
+        stage="export",
+    )
+
+    if contract_leaks:
+        if status == "completed":
+            status = "partial"
+        if case_status == "completed":
+            case_status = "partial"
+        payload["status"] = status
+        payload["case_status"] = case_status
+
+        for pk in list(payload.keys()):
+            pk_low = pk.strip().lower()
+            if pk_low in ("audit_summary", "audit_report") and isinstance(payload[pk], dict):
+                payload[pk]["passed"] = False
+                payload[pk]["contract_placeholder_leaks"] = contract_leaks
+            elif pk_low == "audit_passed":
+                payload[pk] = False
+            elif pk_low == "verdict" and payload[pk] == "pass":
+                payload[pk] = "partial"
+
+        leak_unc = {
+            "category": "output_contract_placeholder_leak",
+            "severity": "error",
+            "detail": (
+                f"Unresolved output_contract fields or placeholder leaks ({len(contract_leaks)}): "
+                + "; ".join(contract_leaks[:10])
+            ),
+            "leaks": contract_leaks,
+        }
+        if isinstance(payload.get("uncertainty"), list):
+            payload["uncertainty"].append(leak_unc)
+        else:
+            uncertainties.append(leak_unc)
+
+        for lk in contract_leaks:
+            if lk not in missing_information:
+                missing_information.append(lk)
+
+    payload["parse_status"] = parse_status
+    payload["case_status"] = case_status
+    payload["missing_information"] = missing_information
+    payload["document_structure"] = doc_structure
+    payload["verification"] = verification
+
     payload, _, _ = compact_result_payload(
         payload,
         max_bytes=58000,
@@ -729,12 +843,25 @@ def export_polished(
     return payload
 
 
+def _should_fail_strict_export(res: Dict[str, Any]) -> bool:
+    ver = res.get("verification") if isinstance(res.get("verification"), dict) else {}
+    oci = ver.get("output_contract_integrity") if isinstance(ver.get("output_contract_integrity"), dict) else {}
+    if oci.get("status") == "fail":
+        return True
+    if ver.get("status") != "pass":
+        return True
+    if res.get("case_status") != "completed" or res.get("status") != "completed":
+        return True
+    return False
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(description="Export clean polished manuscript, change ledger, and Harbor result.json.")
     parser.add_argument("--work-dir", default="/app/work", type=Path)
     parser.add_argument("--output-dir", default="/app/output", type=Path)
     parser.add_argument("--polished-file", default=None, type=Path)
     parser.add_argument("--allow-partial", action="store_true")
+    parser.add_argument("--strict", action="store_true", help="Exit 1 if any output_contract leak or audit/verification check fails.")
     parser.add_argument("--contract-values", default=None, type=Path)
     args = parser.parse_args(argv)
     res = export_polished(args.work_dir, args.output_dir, args.polished_file, args.allow_partial, args.contract_values)
@@ -742,11 +869,14 @@ def main(argv: Optional[List[str]] = None) -> int:
     ms_out = deliv.get("polished_manuscript") if isinstance(deliv, dict) else (deliv[0] if isinstance(deliv, list) and deliv else deliv)
     aud_s = res.get("audit_summary")
     aud_passed = aud_s.get("passed") if isinstance(aud_s, dict) else res.get("audit_passed")
+    ver_st = res.get("verification", {}).get("status", "unknown") if isinstance(res.get("verification"), dict) else "unknown"
     print(
-        f"[export] case_id={res['case_id']} status={res['status']} "
-        f"manuscript={ms_out} "
-        f"audit_passed={aud_passed}"
+        f"[export] case_id={res['case_id']} status={res['status']} case_status={res.get('case_status')} "
+        f"parse_status={res.get('parse_status')} verification={ver_st} "
+        f"manuscript={ms_out} audit_passed={aud_passed}"
     )
+    if args.strict and _should_fail_strict_export(res):
+        return 1
     return 0
 
 

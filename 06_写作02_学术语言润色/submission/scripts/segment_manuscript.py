@@ -16,9 +16,11 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from common import (
     SCHEMA_VERSION,
+    build_document_structure,
     classify_causality,
     classify_epistemic_strength,
     detect_chinglish_cues,
+    detect_grammar_defects,
     detect_hype_phrases,
     detect_spelling_variants,
     extract_acronyms,
@@ -498,9 +500,14 @@ def _segment_docx(path: Path) -> List[Dict[str, Any]]:
             }
         )
 
+    seen_tc_ids: set[int] = set()
     for t_idx, table in enumerate(doc.tables):
         for r_idx, row in enumerate(table.rows):
             for c_idx, cell in enumerate(row.cells):
+                tc_id = id(cell._tc)
+                if tc_id in seen_tc_ids:
+                    continue
+                seen_tc_ids.add(tc_id)
                 for p_idx, para in enumerate(cell.paragraphs):
                     txt = para.text
                     # Only edit prose cells (>= 4 words), leave numeric/label cells untouched
@@ -563,7 +570,7 @@ def _segment_plain_text(text: str) -> List[Dict[str, Any]]:
     return blocks
 
 
-def _extract_pdf_text(path: Path) -> str:
+def _extract_pdf_text_with_meta(path: Path) -> Tuple[str, Optional[int]]:
     try:
         try:
             import pymupdf as fitz  # type: ignore
@@ -571,14 +578,21 @@ def _extract_pdf_text(path: Path) -> str:
             import fitz  # type: ignore
 
         doc = fitz.open(str(path))
+        page_count = len(doc)
         pages = [page.get_text("text") for page in doc]
         doc.close()
-        return "\n\n".join(pages)
+        return "\n\n".join(pages), page_count
     except Exception:
         import pypdf  # type: ignore
 
         reader = pypdf.PdfReader(str(path))
-        return "\n\n".join((p.extract_text() or "") for p in reader.pages)
+        page_count = len(reader.pages)
+        return "\n\n".join((p.extract_text() or "") for p in reader.pages), page_count
+
+
+def _extract_pdf_text(path: Path) -> str:
+    txt, _ = _extract_pdf_text_with_meta(path)
+    return txt
 
 
 def _diagnose_terminology_drift(sentences: List[Dict[str, Any]]) -> Dict[str, Any]:
@@ -709,6 +723,19 @@ def _diagnose_terminology_drift(sentences: List[Dict[str, Any]]) -> Dict[str, An
     }
 
 
+def _clean_stale_batch_files(work_dir: Path) -> None:
+    """Remove stale batch_*_polished.json and batch_*_scaffold.json files before rebuilding batches."""
+    batches_dir = work_dir / "batches"
+    if not batches_dir.is_dir():
+        return
+    for pattern in ("batch_*_polished.json", "batch_*_scaffold.json"):
+        for stale in batches_dir.glob(pattern):
+            try:
+                stale.unlink()
+            except OSError:
+                pass
+
+
 def _build_batch_plan(
     sentences: List[Dict[str, Any]],
     work_dir: Path,
@@ -717,6 +744,7 @@ def _build_batch_plan(
 ) -> List[Dict[str, Any]]:
     batches_dir = work_dir / "batches"
     batches_dir.mkdir(parents=True, exist_ok=True)
+    _clean_stale_batch_files(work_dir)
     plan: List[Dict[str, Any]] = []
 
     cur: List[Dict[str, Any]] = []
@@ -757,6 +785,9 @@ def _build_batch_plan(
                         "scope_families": s["negation_scope"]["scope_families"],
                         "hype_flags": s["hype_flags"],
                         "chinglish_flags": [c["matched"] for c in s["chinglish_flags"]],
+                        "grammar_flags": [
+                            f"{g['matched']} -> {g['suggested_fix']}" for g in s.get("grammar_flags", [])
+                        ],
                     },
                 }
                 for s in cur
@@ -790,10 +821,79 @@ def segment_manuscript(work_dir: Path, max_sents_per_batch: int = 25, max_chars_
     manifest = read_json(work_dir / "manifest.json")
     pm = manifest["primary_manuscript"]
     src_path_str = pm.get("path")
-    if not src_path_str:
-        raise FileNotFoundError("manifest.json has no primary_manuscript.path")
-    src_path = Path(src_path_str)
-    fmt = pm["format"]
+    fmt = pm.get("format", "text")
+    enc = pm.get("encoding", "utf-8")
+    page_count: Optional[int] = pm.get("page_count")
+    missing_information: List[str] = list(manifest.get("missing_information", []))
+
+    # Never crash with FileNotFoundError when primary manuscript is missing; emit honest blocked/failed output
+    src_path: Optional[Path] = Path(src_path_str) if src_path_str else None
+    if src_path is None or not src_path.is_file() or manifest.get("parse_status") == "failed":
+        _clean_stale_batch_files(work_dir)
+        if not missing_information:
+            missing_information.append(
+                f"Primary manuscript file is missing or unreadable: {src_path_str or '(none discovered)'}"
+            )
+        doc_structure = build_document_structure(
+            source_format=fmt,
+            encoding=enc,
+            language_profile=manifest.get("language_profile", {}),
+            blocks=[],
+            sentences=[],
+            page_count=None,
+        )
+        units_payload: Dict[str, Any] = {
+            "schema_version": SCHEMA_VERSION,
+            "case_id": manifest["case_id"],
+            "parse_status": "failed",
+            "case_status": "blocked",
+            "missing_information": missing_information,
+            "source_file": src_path_str,
+            "source_format": fmt,
+            "page_count": None,
+            "target_genre": manifest["target_genre"],
+            "polishing_mode": manifest["polishing_mode"],
+            "language_profile": manifest["language_profile"],
+            "document_structure": doc_structure,
+            "stats": {
+                "total_blocks": 0,
+                "editable_blocks": 0,
+                "total_sentences": 0,
+                "total_batches": 0,
+                "sentences_with_hype": 0,
+                "sentences_with_chinglish": 0,
+                "sentences_with_grammar_flags": 0,
+                "sentences_with_hedging": 0,
+                "sentences_with_correlation": 0,
+                "sentences_with_negation_or_scope": 0,
+            },
+            "blocks": [],
+            "sentences": [],
+            "batch_plan": [],
+        }
+        write_json_atomic(work_dir / "manuscript_units.json", units_payload)
+        write_json_atomic(
+            work_dir / "style_and_term_diagnostics.json",
+            {
+                "schema_version": SCHEMA_VERSION,
+                "case_id": manifest["case_id"],
+                "parse_status": "failed",
+                "case_status": "blocked",
+                "target_genre": manifest["target_genre"],
+                "spelling_recommendation": manifest["spelling"],
+                "diagnostics": {
+                    "hyphenation_and_compound_drift": [],
+                    "acronym_candidates": [],
+                    "acronym_anomalies": [],
+                    "spelling_variants": {"US": [], "UK": []},
+                    "spelling_mixed": False,
+                },
+                "hype_sentences": [],
+                "chinglish_sentences": [],
+                "grammar_sentences": [],
+            },
+        )
+        return units_payload
 
     if fmt == "markdown":
         if src_path.suffix.lower() in (".xml", ".nxml", ".html", ".htm"):
@@ -808,7 +908,8 @@ def segment_manuscript(work_dir: Path, max_sents_per_batch: int = 25, max_chars_
     elif fmt == "docx":
         raw_blocks = _segment_docx(src_path)
     elif fmt == "pdf":
-        raw_text = _extract_pdf_text(src_path)
+        raw_text, pdf_pages = _extract_pdf_text_with_meta(src_path)
+        page_count = pdf_pages
         raw_blocks = _segment_plain_text(raw_text)
     elif fmt == "json":
         from case_bootstrap import _extract_json_manuscript_text
@@ -853,6 +954,7 @@ def segment_manuscript(work_dir: Path, max_sents_per_batch: int = 25, max_chars_
                         "negation_scope": extract_negation_scope(stext),
                         "hype_flags": detect_hype_phrases(stext, profile),
                         "chinglish_flags": detect_chinglish_cues(stext, chinglish_patterns),
+                        "grammar_flags": detect_grammar_defects(stext),
                         "acronyms_defined": defs,
                         "acronyms_used": uses,
                         "spelling_variants": detect_spelling_variants(stext),
@@ -881,21 +983,41 @@ def segment_manuscript(work_dir: Path, max_sents_per_batch: int = 25, max_chars_
         max_chars_per_batch=max_chars_per_batch,
     )
 
+    parse_status = manifest.get("parse_status", "ok")
+    case_status = manifest.get("case_status", "partial")
+    if case_status == "completed":
+        case_status = "partial"
+    doc_structure = build_document_structure(
+        source_format=fmt,
+        encoding=enc,
+        language_profile=manifest["language_profile"],
+        blocks=blocks_out,
+        sentences=sentences_out,
+        page_count=page_count,
+    )
+
     units_payload: Dict[str, Any] = {
         "schema_version": SCHEMA_VERSION,
         "case_id": manifest["case_id"],
+        "parse_status": parse_status,
+        "case_status": case_status,
+        "missing_information": missing_information,
         "source_file": str(src_path),
         "source_format": fmt,
+        "page_count": page_count,
         "target_genre": manifest["target_genre"],
         "polishing_mode": manifest["polishing_mode"],
         "language_profile": manifest["language_profile"],
+        "document_structure": doc_structure,
         "stats": {
             "total_blocks": len(blocks_out),
             "editable_blocks": sum(1 for b in blocks_out if b["editable"]),
             "total_sentences": len(sentences_out),
             "total_batches": len(batch_plan),
+            "page_count": page_count,
             "sentences_with_hype": sum(1 for s in sentences_out if s["hype_flags"]),
             "sentences_with_chinglish": sum(1 for s in sentences_out if s["chinglish_flags"]),
+            "sentences_with_grammar_flags": sum(1 for s in sentences_out if s["grammar_flags"]),
             "sentences_with_hedging": sum(1 for s in sentences_out if s["epistemic"]["tier"] > 0),
             "sentences_with_correlation": sum(1 for s in sentences_out if s["causality"]["class"] in ("correlation", "mixed")),
             "sentences_with_negation_or_scope": sum(
@@ -925,6 +1047,11 @@ def segment_manuscript(work_dir: Path, max_sents_per_batch: int = 25, max_chars_
                 {"sent_id": s["sent_id"], "flags": s["chinglish_flags"], "original": s["original"]}
                 for s in sentences_out
                 if s["chinglish_flags"]
+            ],
+            "grammar_sentences": [
+                {"sent_id": s["sent_id"], "flags": s["grammar_flags"], "original": s["original"]}
+                for s in sentences_out
+                if s["grammar_flags"]
             ],
         },
     )

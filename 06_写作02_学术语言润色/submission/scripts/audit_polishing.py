@@ -1,15 +1,16 @@
 #!/usr/bin/env python3
-"""Stage 4: Deterministic 8-Axis Academic Polishing Auditor.
+"""Stage 4: Deterministic 9-Axis Academic Polishing Auditor.
 
 Audits polished batches against baseline manuscript units, locked terminology, and target register:
   1. STRUCTURE           - Sentence bijection, non-empty outputs, LaTeX brace balance & macros
-  2. INVARIANT           - 100% conservation of numbers, units, ±, %, p-values, citations, cross-refs, math
-  3. HEDGING             - 5-tier epistemic/hedging strength conservation
-  4. CAUSALITY           - Correlation vs. causation conservation
-  5. POLARITY_SCOPE      - Negation, null significance, restrictive scope & condition conservation
-  6. TERMINOLOGY         - Full-manuscript locked glossary, acronym first-mention lifecycle, spelling standard
-  7. REGISTER_HYPE       - Residual promotional hype, colloquialisms, inappropriate contractions
-  8. MINIMAL_EDIT_LEDGER - Edit ratio guard, controlled edit_types, and concrete rationale verification
+  2. GRAMMAR_CORRECTNESS - Unambiguous English academic grammar defects (agreement, existential, doubled words, articles)
+  3. INVARIANT           - 100% conservation of numbers, units, ±, %, p-values, citations, cross-refs, math
+  4. HEDGING             - 5-tier epistemic/hedging strength conservation
+  5. CAUSALITY           - Correlation vs. causation conservation
+  6. POLARITY_SCOPE      - Negation, null significance, restrictive scope & condition conservation
+  7. TERMINOLOGY         - Full-manuscript locked glossary, acronym first-mention lifecycle, spelling standard
+  8. REGISTER_HYPE       - Residual promotional hype, colloquialisms, inappropriate contractions
+  9. MINIMAL_EDIT_LEDGER - Edit ratio guard, controlled edit_types, and concrete rationale verification
 """
 
 from __future__ import annotations
@@ -32,13 +33,16 @@ from common import (
     classify_causality,
     classify_epistemic_strength,
     compute_edit_ratio,
-    detect_hype_phrases,
+    detect_grammar_defects,
+    detect_hype_phrases_by_severity,
     extract_acronyms,
     extract_invariants,
     extract_negation_scope,
+    has_equivalent_morphological_negation,
     load_style_profiles,
     multiset_diff,
     read_json,
+    tokenize_for_diff,
     write_json_atomic,
     write_text_atomic,
 )
@@ -46,8 +50,10 @@ from common import (
 
 def _normalize_author_year(item: str) -> str:
     s = item.lower().strip()
-    s = s.replace("&", "and")
-    s = re.sub(r"\s+", " ", s)
+    s = s.replace("&", " and ")
+    s = re.sub(r"\bet\s+al\.?", "et al", s)
+    s = re.sub(r",", " ", s)
+    s = re.sub(r"\s+", " ", s).strip()
     return s
 
 
@@ -57,14 +63,26 @@ def _normalize_rationale_check(text: str) -> str:
     return s
 
 
+_CONCRETE_ARROW_RATIONALE_RE = re.compile(
+    r"['\"`“‘]?[\w\u4e00-\u9fff\-]+['\"`”’]?\s*(?:->|→|=>)\s*['\"`“‘]?[\w\u4e00-\u9fff\-]+"
+)
+_QUOTED_TOKEN_RE = re.compile(r"['\"`“‘][^'\"`”’]{1,80}['\"`”’]")
+
+
 def _is_vague_rationale(rationale: str) -> bool:
     norm = _normalize_rationale_check(rationale)
     if not norm:
         return True
     if norm in VAGUE_RATIONALES:
         return True
+    # Concrete before -> after substitution evidence (e.g., "Fixed 'shows' -> 'show'")
+    if _CONCRETE_ARROW_RATIONALE_RE.search(rationale):
+        return False
     cjk_len = len(re.findall(r"[\u4e00-\u9fff]", norm))
     en_words = re.findall(r"[a-z]{2,}", norm)
+    # Concise rationale citing a specific quoted token (e.g., "Removed 'amazing'", "将“很厉害”改为“显著”")
+    if _QUOTED_TOKEN_RE.search(rationale) and (len(en_words) >= 2 or cjk_len >= 3):
+        return False
     if cjk_len >= 6:
         return False
     if len(en_words) >= 4 and len(norm) >= 18:
@@ -142,6 +160,7 @@ def audit_polishing(work_dir: Path, polished_file: Optional[Path] = None) -> Dic
     defects: List[Dict[str, Any]] = []
     axis_counts: Dict[str, int] = {
         "STRUCTURE": 0,
+        "GRAMMAR_CORRECTNESS": 0,
         "INVARIANT": 0,
         "HEDGING": 0,
         "CAUSALITY": 0,
@@ -176,6 +195,17 @@ def audit_polishing(work_dir: Path, polished_file: Optional[Path] = None) -> Dic
     baseline_sents: List[Dict[str, Any]] = units.get("sentences", [])
     baseline_by_id: Dict[str, Dict[str, Any]] = {s["sent_id"]: s for s in baseline_sents}
     edit_by_id: Dict[str, Dict[str, Any]] = {}
+
+    if units.get("parse_status") == "failed" or (not baseline_sents and not units.get("source_file")):
+        add_defect(
+            "STRUCTURE",
+            "MISSING_SOURCE_MANUSCRIPT",
+            "CRITICAL",
+            "DOCUMENT",
+            "Primary manuscript is missing or unreadable; no sentences available for polishing audit.",
+            {"missing_information": units.get("missing_information", [])},
+            "Provide a valid readable primary manuscript file and re-run prepare.",
+        )
 
     # Axis 1a: Check duplicates and orphan sent_ids
     for e in raw_edits:
@@ -317,6 +347,25 @@ def audit_polishing(work_dir: Path, polished_file: Optional[Path] = None) -> Dic
                 "Restore all protected LaTeX macros (\\cite, \\ref, \\label, etc.) verbatim.",
             )
 
+        # --- AXIS 1c: Deterministic Grammatical Correctness Guard ---
+        grammar_hits = detect_grammar_defects(pol)
+        for g in grammar_hits:
+            add_defect(
+                "GRAMMAR_CORRECTNESS",
+                "UNRESOLVED_GRAMMAR_ERROR",
+                "ERROR",
+                sid,
+                f"Unresolved grammatical defect ({g['rule']}) in '{sid}': '{g['matched']}' — {g['explanation']}",
+                {
+                    "rule": g["rule"],
+                    "matched": g["matched"],
+                    "explanation": g["explanation"],
+                    "suggested_fix": g["suggested_fix"],
+                    "polished": pol,
+                },
+                f"Fix '{g['matched']}' -> '{g['suggested_fix']}' via minimal grammar edit while preserving all invariants.",
+            )
+
         # --- AXIS 2: Protected Invariant Conservation ---
         invariant_checks = [
             ("math_spans", "MATH_SPAN_MUTATED", "Inline/display math expression altered or dropped."),
@@ -405,9 +454,33 @@ def audit_polishing(work_dir: Path, polished_file: Optional[Path] = None) -> Dic
                 {"before": orig_ep, "after": pol_ep, "original": orig, "polished": pol},
                 "Retain original tentative/speculative hedging modality (e.g. 'may', 'might', 'suggest').",
             )
+        elif t_before == 5 and t_after in (3, 4):
+            if "hype_removal" in set(edit_types) and needs_conf:
+                pass
+            elif t_after == 3:
+                add_defect(
+                    "HEDGING",
+                    "HEDGING_WEAKENED",
+                    "CRITICAL",
+                    sid,
+                    (
+                        f"Established claim strength weakened sharply in '{sid}': "
+                        f"Tier {t_before} ({orig_ep['label']}) -> Tier {t_after} ({pol_ep['label']})."
+                    ),
+                    {"before": orig_ep, "after": pol_ep, "original": orig, "polished": pol},
+                    "To soften a Tier 5 absolute/hype claim to Tier 3, include 'hype_removal' in edit_types and set needs_author_confirmation=true; otherwise restore Tier 5/4 confidence.",
+                )
+            elif not ({"hype_removal", "register_academic_tone"} & set(edit_types) and needs_conf):
+                add_defect(
+                    "HEDGING",
+                    "HYPE_SOFTENING_UNFLAGGED",
+                    "WARNING",
+                    sid,
+                    f"Tier 5 absolute claim softened to Tier 4 in '{sid}' without 'hype_removal' + needs_author_confirmation=true.",
+                    {"before": orig_ep, "after": pol_ep},
+                    "Include 'hype_removal' in edit_types and set needs_author_confirmation=true for author review.",
+                )
         elif t_before >= 3 and t_after > 0 and (t_before - t_after) >= 2:
-            # Allow Tier 5 hype softening to Tier 3/4 only if hype_removal + author confirmation?
-            # Strictly allow Tier 5 -> Tier 4 with hype_removal + author confirmation; >=2 tier drop is weakening.
             add_defect(
                 "HEDGING",
                 "HEDGING_WEAKENED",
@@ -420,17 +493,6 @@ def audit_polishing(work_dir: Path, polished_file: Optional[Path] = None) -> Dic
                 {"before": orig_ep, "after": pol_ep, "original": orig, "polished": pol},
                 f"Restore original confidence level Tier {t_before} ({orig_ep['label']}).",
             )
-        elif t_before == 5 and t_after == 4:
-            if not ({"hype_removal", "register_academic_tone"} & set(edit_types) and needs_conf):
-                add_defect(
-                    "HEDGING",
-                    "HYPE_SOFTENING_UNFLAGGED",
-                    "WARNING",
-                    sid,
-                    f"Tier 5 absolute claim softened to Tier 4 in '{sid}' without 'hype_removal' + needs_author_confirmation=true.",
-                    {"before": orig_ep, "after": pol_ep},
-                    "Include 'hype_removal' in edit_types and set needs_author_confirmation=true for author review.",
-                )
 
         # --- AXIS 4: Causality vs Correlation Conservation ---
         c_before = orig_caus["class"]
@@ -473,7 +535,7 @@ def audit_polishing(work_dir: Path, polished_file: Optional[Path] = None) -> Dic
                 {"before": orig_ns, "after": pol_ns, "original": orig, "polished": pol},
                 "Restore explicit non-significance phrasing (e.g., 'did not significantly reduce').",
             )
-        elif orig_ns["has_negation"] != pol_ns["has_negation"]:
+        elif orig_ns["has_negation"] != pol_ns["has_negation"] and not has_equivalent_morphological_negation(orig, pol):
             add_defect(
                 "POLARITY_SCOPE",
                 "NEGATION_POLARITY_DRIFT",
@@ -499,15 +561,17 @@ def audit_polishing(work_dir: Path, polished_file: Optional[Path] = None) -> Dic
         # --- AXIS 6a: Per-sentence Locked Terminology & Spelling Sweep ---
         for term in locked.get("terms", []):
             pref = term.get("preferred_form", "")
+            authority = str(term.get("authority", ""))
+            is_auto_mined = authority == "manuscript_auto_mined_majority"
             for fv in term.get("forbidden_variants", []):
                 if _contains_forbidden_variant(pol, fv, pref):
                     add_defect(
                         "TERMINOLOGY",
                         "TERMINOLOGY_DRIFT",
-                        "ERROR",
+                        "WARNING" if is_auto_mined else "ERROR",
                         sid,
                         f"Drifted/forbidden term variant '{fv}' remains in '{sid}'; locked canonical form is '{pref}'.",
-                        {"forbidden_variant": fv, "preferred_form": pref, "polished": pol},
+                        {"forbidden_variant": fv, "preferred_form": pref, "authority": authority, "polished": pol},
                         f"Replace '{fv}' with locked canonical term '{pref}'.",
                     )
 
@@ -518,34 +582,59 @@ def audit_polishing(work_dir: Path, polished_file: Optional[Path] = None) -> Dic
         for u in p_uses:
             pol_acr_uses[u].append(sid)
 
-        # Spelling standard enforcement
+        # Spelling standard enforcement (downgrade capitalized proper nouns like 'Gray et al.' to WARNING)
         sp_std = locked.get("spelling_standard", "unspecified")
         if sp_std in ("US", "UK"):
             for us_w, uk_w in US_UK_SPELLING_PAIRS:
                 bad_w = uk_w if sp_std == "US" else us_w
                 good_w = us_w if sp_std == "US" else uk_w
-                if re.search(rf"\b{re.escape(bad_w)}\b", pol, re.I):
-                    add_defect(
-                        "TERMINOLOGY",
-                        "SPELLING_STANDARD_VIOLATION",
-                        "ERROR",
-                        sid,
-                        f"Spelling '{bad_w}' violates locked {sp_std} spelling standard in '{sid}' (expected '{good_w}').",
-                        {"found": bad_w, "expected": good_w, "standard": sp_std},
-                        f"Standardize '{bad_w}' -> '{good_w}' to maintain {sp_std} spelling consistency.",
-                    )
+                matches = list(re.finditer(rf"\b{re.escape(bad_w)}\b", pol, re.I))
+                if not matches:
+                    continue
+                has_prose_error = False
+                for m_sp in matches:
+                    tok = m_sp.group(0)
+                    after = pol[m_sp.end():]
+                    is_proper_noun = False
+                    if tok[0].isupper() and not tok.isupper():
+                        if re.match(r"^\s*(?:et\s+al\.?|\(\s*(?:19|20)\d{2}|,\s*(?:19|20)\d{2}|(?:and|&)\s+[A-Z])", after):
+                            is_proper_noun = True
+                        elif m_sp.start() > 0 and not re.search(r"[.!?]\s*$", pol[: m_sp.start()]):
+                            is_proper_noun = True
+                    if not is_proper_noun:
+                        has_prose_error = True
+                        break
+                add_defect(
+                    "TERMINOLOGY",
+                    "SPELLING_STANDARD_VIOLATION",
+                    "ERROR" if has_prose_error else "WARNING",
+                    sid,
+                    f"Spelling '{bad_w}' violates locked {sp_std} spelling standard in '{sid}' (expected '{good_w}').",
+                    {"found": bad_w, "expected": good_w, "standard": sp_std, "proper_noun_candidate": not has_prose_error},
+                    f"Standardize '{bad_w}' -> '{good_w}' to maintain {sp_std} spelling consistency (ignore if proper name).",
+                )
 
         # --- AXIS 7: Register & Promotional Hype Guard ---
-        hype_hits = detect_hype_phrases(pol, profile)
-        if hype_hits:
+        hype_classified = detect_hype_phrases_by_severity(pol, profile)
+        if hype_classified["error"]:
             add_defect(
                 "REGISTER_HYPE",
                 "RESIDUAL_HYPE_OR_COLLOQUIALISM",
                 "ERROR",
                 sid,
-                f"Residual promotional hype / informal expression in '{sid}' for genre '{target_genre}': {hype_hits}.",
-                {"hype_hits": hype_hits, "polished": pol, "target_genre": target_genre},
+                f"Residual promotional hype / informal expression in '{sid}' for genre '{target_genre}': {hype_classified['error']}.",
+                {"hype_hits": hype_classified["error"], "polished": pol, "target_genre": target_genre},
                 "Replace hype/informal phrasing with objective scholarly register without inflating claim strength.",
+            )
+        if hype_classified["warning"]:
+            add_defect(
+                "REGISTER_HYPE",
+                "RESIDUAL_HYPE_OR_COLLOQUIALISM",
+                "WARNING",
+                sid,
+                f"Context-sensitive potential hype/informal term in '{sid}' for genre '{target_genre}': {hype_classified['warning']}.",
+                {"hype_hits": hype_classified["warning"], "polished": pol, "target_genre": target_genre},
+                "Verify whether this term is technical/mathematical (e.g., 'totally ordered') or informal hype.",
             )
 
         # --- AXIS 8: Minimal-Edit Discipline & Rationale Completeness ---
@@ -593,16 +682,17 @@ def audit_polishing(work_dir: Path, polished_file: Optional[Path] = None) -> Dic
                     {"rationale": rationale, "original": orig, "polished": pol},
                     "State specifically what grammatical, terminological, or register defect was corrected and confirm semantic preservation.",
                 )
+            orig_tokens = tokenize_for_diff(orig)
             is_allowed_structural = bool({"structural_chinglish_rewrite", "bilingual_translation"} & set(edit_types))
             if ratio > max_edit_ratio and not is_allowed_structural:
-                sev = "ERROR" if ratio > 0.72 else "WARNING"
+                sev = "ERROR" if (ratio > 0.72 and len(orig_tokens) >= 10) else "WARNING"
                 add_defect(
                     "MINIMAL_EDIT_LEDGER",
                     "UNJUSTIFIED_OVER_REWRITE" if sev == "ERROR" else "HIGH_EDIT_RATIO_REVIEW",
                     sev,
                     sid,
                     f"High token edit ratio ({ratio:.2f} > {max_edit_ratio:.2f}) in '{sid}' without structural rewrite justification.",
-                    {"edit_ratio": ratio, "threshold": max_edit_ratio, "edit_types": edit_types},
+                    {"edit_ratio": ratio, "threshold": max_edit_ratio, "orig_token_count": len(orig_tokens), "edit_types": edit_types},
                     "Prefer minimal targeted edits; if severe Chinglish/syntax required heavy restructuring, tag 'structural_chinglish_rewrite' and set needs_author_confirmation=true.",
                 )
 
@@ -654,7 +744,7 @@ def audit_polishing(work_dir: Path, polished_file: Optional[Path] = None) -> Dic
     mean_ratio = round(sum(edit_ratios) / len(edit_ratios), 4) if edit_ratios else 0.0
 
     pillar_axes = [
-        ("改得对", "True Correction & Structural Fidelity", ("STRUCTURE",)),
+        ("改得对", "True Correction & Structural Fidelity", ("STRUCTURE", "GRAMMAR_CORRECTNESS")),
         ("说得像", "Register & Full-Manuscript Consistency", ("TERMINOLOGY", "REGISTER_HYPE")),
         ("没改坏", "Zero Semantic Drift & Invariant Protection", ("INVARIANT", "HEDGING", "CAUSALITY", "POLARITY_SCOPE")),
         ("讲得清", "Auditable Minimal-Edit Ledger", ("MINIMAL_EDIT_LEDGER",)),
@@ -708,7 +798,7 @@ def render_audit_markdown(report: Dict[str, Any]) -> str:
     s = report["summary"]
     status_str = "PASS" if report["passed"] else "FAIL"
     lines: List[str] = [
-        f"# 8-Axis Deterministic Polishing Audit Report — {status_str}",
+        f"# 9-Axis Deterministic Polishing Audit Report — {status_str}",
         "",
         f"- **Case ID**: `{report['case_id']}`",
         f"- **Target Genre**: `{report['target_genre']}` | **Mode**: `{report['polishing_mode']}`",
@@ -728,7 +818,7 @@ def render_audit_markdown(report: Dict[str, Any]) -> str:
         # Backwards-compatible fallback if rendering an older audit_report dict
         defects = report.get("defects", [])
         for zh_name, en_name, axes in (
-            ("改得对", "True Correction & Structural Fidelity", ("STRUCTURE",)),
+            ("改得对", "True Correction & Structural Fidelity", ("STRUCTURE", "GRAMMAR_CORRECTNESS")),
             ("说得像", "Register & Full-Manuscript Consistency", ("TERMINOLOGY", "REGISTER_HYPE")),
             ("没改坏", "Zero Semantic Drift & Invariant Protection", ("INVARIANT", "HEDGING", "CAUSALITY", "POLARITY_SCOPE")),
             ("讲得清", "Auditable Minimal-Edit Ledger", ("MINIMAL_EDIT_LEDGER",)),
@@ -774,13 +864,13 @@ def render_audit_markdown(report: Dict[str, Any]) -> str:
     else:
         lines.append("## Result")
         lines.append("")
-        lines.append("All 8 deterministic audit axes passed with zero critical or error defects.")
+        lines.append("All 9 deterministic audit axes passed with zero critical or error defects.")
         lines.append("")
     return "\n".join(lines)
 
 
 def main(argv: Optional[List[str]] = None) -> int:
-    parser = argparse.ArgumentParser(description="Run 8-axis deterministic polishing audit.")
+    parser = argparse.ArgumentParser(description="Run 9-axis deterministic polishing audit.")
     parser.add_argument("--work-dir", default="/app/work", type=Path)
     parser.add_argument("--polished-file", default=None, type=Path)
     parser.add_argument("--strict", action="store_true", help="Exit 1 if any CRITICAL or ERROR defect exists.")

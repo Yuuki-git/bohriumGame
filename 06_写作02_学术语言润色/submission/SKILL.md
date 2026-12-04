@@ -1,50 +1,49 @@
 ---
 name: academic-language-polishing
-description: "Audit-verified academic language polishing for journal manuscripts, theses, grant proposals, rebuttals, English abstracts, and Chinese scholarly drafts (.md, .tex, .docx, .xml/.nxml, .html, .json, .txt, .pdf). Enforces sparse minimal-edit grammar/Chinglish fixes, genre register fidelity, full-manuscript terminology/acronym locking, 5-tier epistemic hedging and causality conservation, 100% numeric/citation/math invariant protection, and sentence-level change ledgers. TRIGGER when asked to polish, proofread, copyedit, refine tone, fix Chinglish, or unify terminology/acronyms. DO NOT TRIGGER or alter source prose on pure factual Q&A, literature summarization, or content-lookup requests without editing intent."
+description: "Audit-verified academic language polishing for journal manuscripts, theses, grant proposals, rebuttals, English abstracts, and Chinese scholarly drafts (.md, .tex, .docx, .xml/.nxml, .html, .json, .txt, .pdf). Enforces sparse minimal-edit grammar/Chinglish fixes, genre register fidelity, terminology/acronym locking, 5-tier epistemic hedging and causality conservation, 100% invariant protection, sentence-level change ledgers, and zero-leak output_contract integrity. Trigger when asked to polish, proofread, copyedit, refine tone, fix Chinglish, or unify terminology/acronyms. Do NOT trigger for pure factual Q&A, literature summarization, content lookup, or non-editing requests."
 ---
 
 # Academic Language Polishing (`academic-language-polishing`)
 
-Deliver **four-pillar scholarly polishing** (`改得对 / 说得像 / 没改坏 / 讲得清`):
-1. **改得对 (True Correction)**: Fix real grammar, subject-verb agreement, tense/voice, articles/prepositions, collocations, punctuation, and Chinglish syntax via targeted minimal edits—never loose whole-paragraph rewrites.
-2. **说得像 (Register & Term Lock)**: Match target genre (`journal_paper`, `thesis`, `grant_proposal`, `rebuttal_letter`, `english_abstract`, `chinese_academic`), lock cross-section terms/spelling, enforce `Full Term (ACR)` at first mention, and remove hype/colloquialisms.
-3. **没改坏 (Zero Semantic Drift & Invariant Lock)**: Preserve 100% of numbers, units, `±`, `%`, p-values, citations, cross-refs, math, 5-tier hedging strength, causality vs. correlation, and negation/null-significance/scope qualifiers.
-4. **讲得清 (Auditable Dual Deliverable)**: Export BOTH the clean ready-to-use manuscript (`.md`/`.tex`/`.txt`/`.docx` + real PDF/PNG preview when `.docx` is produced) AND sentence-level diffs, controlled edit tags, concrete rationales, confirmation checklist, and contract-compliant `/app/output/result.json`.
+Deliver four-pillar polishing: **改得对** (minimal grammar/Chinglish fixes), **说得像** (genre register, terminology/acronym lock, hype removal), **没改坏** (100% numeric/unit/citation/math, 5-tier hedging, causality, polarity/scope conservation), and **讲得清** (clean manuscript + change log, terminology registry, checklist, 10-item `verification`, `document_structure`, and `/app/output/result.json`).
 
-## Turn 1: Task-First Priority & Non-Trigger Boundary
+**Budget & Hygiene**: **64 requests / 900 s / 16,384 tokens/turn**. Every Python command MUST use `PYTHONDONTWRITEBYTECODE=1 python3 -B` (zero `__pycache__`/`.pyc`). Never fabricate metrics, citations, previews, or unfilled contract values.
 
-Before running any script, **read `/input/task.md` and `/input/case.json` FIRST**:
-- **Non-Trigger Check**: If the task is pure factual Q&A or summarization with no editing request, answer directly from `/input/` without modifying the manuscript.
-- **Contract & Deliverable Audit**: Note target genre/spelling/glossary rules, every explicit question, every requested output filename under `/app/output/`, and every key in `output_contract`.
-- **Budget & Hygiene**: Respect **64 requests / 900 s / 16,384 tokens per response**. Always invoke Python with `PYTHONDONTWRITEBYTECODE=1 python3 -B` (zero `__pycache__`). Never fabricate data, citations, software state, or previews.
+## Workflow
 
-## Lean V3 Workflow (`prepare` -> sparse `apply-edits` -> `audit` -> `export`)
+Set `SKILL_DIR` once (directory containing this `SKILL.md`).
 
-Set `SKILL_DIR` once (directory containing this `SKILL.md`, e.g., `/skills/weekly-skill`).
+### Step 1 — Read `/input/task.md` & `/input/case.json` `output_contract` Line-by-Line
+Start immediately before running any script by reading `/input/task.md` and `/input/case.json` (`output_contract`) line-by-line:
+- **Non-Trigger Gate**: For pure factual Q&A, summarization, or lookup without editing intent, answer directly from `/input/` without editing prose.
+- **Contract Extraction**: Record (a) every exact key/type in `output_contract`, separating literal constants (`"preserve-me-exact"`, `"format": "json"`) from fillable fields, (b) every bespoke key needing `/app/work/contract_values.json`, (c) every requested filename under `/app/output/`, and (d) genre, spelling (`US`/`UK`), or glossary rules.
 
-### Step 1 — Prepare & Pre-Lock (`prepare`)
-Discovers polymorphic inputs (`.tex`/`.md`/`.docx`/JATS `.xml`/`.nxml`/`.html`/`material.json`/`.txt`/`.pdf`/inline), detects genre/spelling/glossary, segments `P{para}_S{sent}` units, extracts baseline invariants, scaffolds `no_change` batches, locks terms, and saves an early `status: "partial"` checkpoint:
+### Step 2 — Prepare, Segment & Pre-Lock (`prepare`)
+Discovers `.tex`/`.md`/`.docx`/`.xml`/`.nxml`/`.html`/`material.json`/`.txt`/`.pdf`/inline, skips metadata (`readme.md`, `notes.md`, `metadata.json`, `schema.json`), deduplicates merged DOCX cells, cleans stale batches, preserves PDF `page_count`, segments `P{para}_S{sent}`, locks terms/acronyms, and writes an early honest checkpoint (`case_status`: `"partial"` or `"blocked"`, never `"completed"`):
 
 ```bash
 PYTHONDONTWRITEBYTECODE=1 python3 -B "$SKILL_DIR/scripts/polish_workflow.py" prepare \
   --input-dir /input --work-dir /app/work --output-dir /app/output
 ```
 
-Inspect `/app/work/manifest.json`, `/app/work/terminology_locked.json`, and `/app/work/style_and_term_diagnostics.json`. If `task.md` specifies extra glossary rules not auto-parsed, write `/app/work/terminology_overrides.json` and run `polish_workflow.py lock-terms --work-dir /app/work --overrides /app/work/terminology_overrides.json`. Flag any glossary `conflicts[]` via `needs_author_confirmation: true`.
+Inspect `/app/work/manifest.json`, `/app/work/manuscript_units.json` (`parse_status`, `case_status`, `missing_information`, `document_structure`), `/app/work/terminology_locked.json`, and `/app/work/style_and_term_diagnostics.json`. For extra glossary rules, write `/app/work/terminology_overrides.json` and run:
 
-### Step 2 — Sparse Minimal-Edit Patching (`apply-edits`)
-Read `/app/work/batches/batch_XX_scaffold.json` (note `_baseline_hints`). **NEVER re-emit unchanged `no_change` sentences!** All untouched `sent_id`s are automatically preserved verbatim as `no_change`.
+```bash
+PYTHONDONTWRITEBYTECODE=1 python3 -B "$SKILL_DIR/scripts/polish_workflow.py" lock-terms \
+  --work-dir /app/work --overrides /app/work/terminology_overrides.json
+```
 
-Write a **compact sparse patch JSON** (e.g. `/app/work/patch_01.json`) containing **ONLY modified `sent_id`s**:
+### Step 3 — Sparse Minimal-Edit Patching (`apply-edits`)
+Inspect `/app/work/batches/batch_XX_scaffold.json` (`_baseline_hints`). **Never re-emit unchanged sentences**—untouched `sent_id`s stay verbatim (`no_change`), and unmodified DOCX paragraphs keep original italic/superscript/subscript/equation runs intact. Write `/app/work/patch_01.json` with **ONLY modified `sent_id`s**:
 
 ```json
 {
   "edits": [
     {
       "sent_id": "P2_S1",
-      "polished": "Revised sentence preserving all numbers, citations, math, hedging, and scope.",
+      "polished": "Revised sentence preserving all numbers, units, citations, math, hedging, and scope.",
       "edit_types": ["grammar_agreement", "terminology_unification"],
-      "rationale": "Fixed subject-verb agreement ('data shows' -> 'data show') and unified locked term while preserving p = 0.032.",
+      "rationale": "Fixed 'data shows' -> 'data show' and unified locked term (p = 0.032 preserved).",
       "needs_author_confirmation": false,
       "confirmation_note": ""
     }
@@ -52,46 +51,59 @@ Write a **compact sparse patch JSON** (e.g. `/app/work/patch_01.json`) containin
 }
 ```
 
-Apply the sparse patch onto scaffold-backed batch files (omit `--batch` to patch across all batches at once, or pass `--batch batch_01` per batch on long manuscripts):
+Apply across all batches (or pass `--batch batch_01` on long drafts):
 
 ```bash
 PYTHONDONTWRITEBYTECODE=1 python3 -B "$SKILL_DIR/scripts/polish_workflow.py" apply-edits \
   --work-dir /app/work --edits-file /app/work/patch_01.json
 ```
 
-**Hard Editing Rules** (details in `$SKILL_DIR/references/`):
-- **100% Invariants**: Keep every number, sign, `±`, `%`, unit, p-value, `[1, 2]` / `(Author, 2020)` / `\cite{...}`, `Fig. 1` / `\ref{...}`, math span, and LaTeX `{...}` brace balance identical.
-- **Semantic Conservation**: Never upgrade hedging (`may suggest` -> `proves`), strip hedges, weaken confirmed claims, flip correlation (`associated with`) <-> causation (`causes`), or drop negation/null-significance/scope (`only`, `unless`, `did not significantly`).
-- **Auditable Ledger**: Use valid tags from `references/edit_taxonomy.md` and name the exact defect fixed (generic `"improved flow"` / `"润色表达"` fails audit). Set `needs_author_confirmation: true` with `confirmation_note` on ambiguity, glossary conflicts, hype softening (`Tier 5 -> 4`), suspected source typos, or `structural_chinglish_rewrite`.
+**Hard Rules** (`$SKILL_DIR/references/`):
+- **100% Invariants**: Keep numbers, signs, `±`, `%`, units (`mW cm^-2` ↔ `mW/cm^2`, `.05` ↔ `0.05`, `1e-4` ↔ `10^-4`), p-values, citations (`[1, 2]`, `(Author, 2020)`, `\cite`/`\citep`/`\citet`), cross-refs, math, and LaTeX `{...}` balance intact.
+- **Semantic Conservation**: Never upgrade/strip hedges, weaken confirmed claims, flip correlation ↔ causation, or drop negation/null-significance/scope. Tier 5 -> Tier 3/4 hype softening requires `hype_removal` + `needs_author_confirmation: true`.
+- **Auditable Ledger**: Use valid tags (`references/edit_taxonomy.md`) and concrete rationales (e.g., `"Fixed 'shows' -> 'show'"`; generic `"improved flow"` / `"润色表达"` fails). Flag ambiguities, glossary conflicts, hype softening, or `structural_chinglish_rewrite` via `needs_author_confirmation: true`.
 
-### Step 3 — Deterministic 8-Axis Audit & Surgical Repair (`audit`)
-Run the deterministic 8-axis auditor (`STRUCTURE`, `INVARIANT`, `HEDGING`, `CAUSALITY`, `POLARITY_SCOPE`, `TERMINOLOGY`, `REGISTER_HYPE`, `MINIMAL_EDIT_LEDGER`):
-
-```bash
-PYTHONDONTWRITEBYTECODE=1 python3 -B "$SKILL_DIR/scripts/polish_workflow.py" audit \
-  --work-dir /app/work
-```
-
-Inspect `/app/work/audit_report.md`:
-- `CRITICAL` / `ERROR` = real factual, invariant, semantic, terminology, or rationale defects -> write a tiny repair patch with ONLY the flagged `sent_id`s, re-run `apply-edits` + `audit` (1–2 targeted repair turns max).
-- `WARNING` = non-fatal stylistic/advisory notes; do not waste turns chasing zero warnings.
-
-### Step 4 — Non-Blocking Export & Contract Population (`export`)
-If `/input/case.json` `output_contract` or `/input/task.md` asks bespoke questions or custom fields not covered by automatic semantic mapping, write `/app/work/contract_values.json` (key -> real value, zero nulls/placeholders) and pass `--contract-values`:
+### Step 4 — Audit & Zero-Leak Export (`audit` + `export --strict`)
+`preserve_output_contract` maps ONLY exact canonical root keys and preserves literal constants verbatim—no substring guessing, no fabricated `""`/`[]`/`0`/`false`. Write `/app/work/contract_values.json` for bespoke `output_contract` keys (real English/Chinese prose yields zero false positives), then run:
 
 ```bash
+PYTHONDONTWRITEBYTECODE=1 python3 -B "$SKILL_DIR/scripts/polish_workflow.py" audit --work-dir /app/work
 PYTHONDONTWRITEBYTECODE=1 python3 -B "$SKILL_DIR/scripts/polish_workflow.py" export \
   --work-dir /app/work --output-dir /app/output \
-  --contract-values /app/work/contract_values.json
+  --contract-values /app/work/contract_values.json --strict
 ```
 
-*(Omit `--contract-values` when no bespoke overrides are needed; add `--allow-partial` only if genuinely constrained by budget or incomplete inputs.)*
+*(Omit `--contract-values` if no bespoke keys exist; inspect status via `PYTHONDONTWRITEBYTECODE=1 python3 -B "$SKILL_DIR/scripts/polish_workflow.py" status --work-dir /app/work`.)*
 
-**Non-Blocking Export Guarantees**:
-- `export` **ALWAYS** writes `/app/output/result.json` (`status: "completed"` when 0 critical/error and full coverage; `"partial"` with explicit `uncertainty` otherwise) plus all sibling deliverables—it never refuses export on warnings.
-- **Zero Placeholder/Null Leaks**: `preserve_output_contract` maps semantic aliases and coerces JSON Schema / flat description keys cleanly.
-- **Compact `result.json` (< 60 KB)**: Full polished text, sentence change ledger (`sentence_change_log.md/.json`), terminology registry (`terminology_registry.md/.json`), confirmation checklist (`author_confirmation_checklist.md`), audit report (`audit_report.md/.json`), real `.docx` previews (`previews/*.pdf|png` when LibreOffice is installed), and any requested filenames from `task.md`/`case.json` are written as sibling files under `/app/output/`.
+## Validation
+
+1. **9-Axis Audit (`/app/work/audit_report.md`)**:
+   - **改得对**: `STRUCTURE` (bijection, LaTeX braces/macros) + `GRAMMAR_CORRECTNESS` (agreement, existential, doubled words, articles).
+   - **说得像**: `TERMINOLOGY` (glossary `ERROR`; auto-mined hyphens & proper nouns like `Gray et al.` `WARNING`; acronyms) + `REGISTER_HYPE` (hype/contractions `ERROR`; ambiguous `totally` `WARNING`).
+   - **没改坏**: `INVARIANT` (numbers/units/p-values/citations/refs/math) + `HEDGING` (5-tier) + `CAUSALITY` (correlation vs. causation) + `POLARITY_SCOPE` (negation + morphological equivalences, null-significance, bounds).
+   - **讲得清**: `MINIMAL_EDIT_LEDGER` (edit tags, concrete rationales, `UNJUSTIFIED_OVER_REWRITE` at `ERROR` only when `>= 10` tokens).
+2. **10-Item `verification` Ledger & State (`result.json`)**:
+   - Emits `parse_status` (`ok`|`partial`|`failed`), `case_status` (`completed`|`partial`|`blocked`|`failed`), `missing_information`, compact `document_structure` (format, encoding, PDF `page_count`, zh/en word counts, block/sentence counts, sections with `sent_id` ranges, figure/table/equation/citation counts), and 10-item `verification` (`9 audit axes + output_contract_integrity`).
+3. **`export --strict` Zero-Leak Gate**:
+   - Two-tier leak detection flags missing keys, untouched template defaults, or strict sentinels (`None`, blank strings, `TBD`/`TODO`/`FIXME`, `<...>`, `{{...}}`, `a|b`, bare types, `请填写...`/`待填写...`/`待补充...`, recursing via `any(...)`).
+   - Any leak sets `output_contract_integrity.status="fail"`, `verification.status="fail"`, `audit_summary.passed=false`, downgrades `status`/`case_status` to `"partial"`, logs leaks in `uncertainty` + `missing_information`, and exits `1` under `--strict` (exit `0` under `--allow-partial` without `--strict`).
+   - `compact_result_payload` keeps `result.json` < 60 KB while permanently protecting all `output_contract` keys + `parse_status`, `case_status`, `missing_information`, `verification`, `document_structure`. Repeated `export` refreshes mirrored files.
+
+## Failure Modes & 900s Degradation Order
+
+| Symptom | Action |
+| --- | --- |
+| Primary manuscript missing (`parse_status="failed"`, `case_status="blocked"`) | Never fabricate prose; preserve `missing_information`, run `export --allow-partial`, and report missing path/dependency. |
+| `export --strict` exits `1` (`output_contract_integrity.status="fail"`) | Read `verification.output_contract_integrity.leaks`, fill real values in `contract_values.json`, re-run `export --strict`. |
+| `audit` flags `CRITICAL`/`ERROR` | Patch ONLY flagged `sent_id`s from `audit_report.md`, re-run `apply-edits` + `audit` (1–2 loops max); skip non-fatal `WARNING`s. |
+| Glossary/acronym conflict | Lock provisional form consistently, set `needs_author_confirmation: true`, disclose in `author_confirmation_checklist.md`. |
+| LibreOffice missing for `.docx` preview | Deliver valid `.docx`, keep `preview_artifacts: []`, retain `docx_preview_unavailable` in `uncertainty`. |
+| Non-UTF-8 fallback or PDF caveat | Keep `encoding_fallback`/`pdf_text_extraction_caveat` in `uncertainty` and flag suspect spans for author confirmation. |
+
+**3-Tier 900s Degradation Order**:
+1. **`>180s` remaining**: Full sparse `apply-edits`, <= 2 repair turns, complete `contract_values.json`, and `export --strict` (exit `0`, `case_status: "completed"`).
+2. **`<180s` remaining**: Stop stylistic tuning; fix only `CRITICAL`/`ERROR` items in Abstract/Results/Conclusions, fill required `output_contract` keys, and run `PYTHONDONTWRITEBYTECODE=1 python3 -B "$SKILL_DIR/scripts/polish_workflow.py" export --work-dir /app/work --output-dir /app/output --contract-values /app/work/contract_values.json --allow-partial`.
+3. **`<60s` remaining**: Materialize untouched batches as `no_change` and immediately run `PYTHONDONTWRITEBYTECODE=1 python3 -B "$SKILL_DIR/scripts/polish_workflow.py" export --work-dir /app/work --output-dir /app/output --allow-partial` to flush `result.json` (< 60 KB), deliverables, and `uncertainty`/`missing_information`.
 
 ## Reference Files
-- `$SKILL_DIR/references/style_profiles.json` | `hedging_and_causality_rules.md` | `edit_taxonomy.md` | `edge_cases.md` | `methodology.md`
-- `$SKILL_DIR/schemas/*.schema.json` | `$SKILL_DIR/examples/` (illustrative interface example only)
+- `$SKILL_DIR/references/` (`style_profiles.json`, `hedging_and_causality_rules.md`, `edit_taxonomy.md`, `edge_cases.md`, `methodology.md`) | `schemas/*.schema.json` | `examples/` (illustrative only)

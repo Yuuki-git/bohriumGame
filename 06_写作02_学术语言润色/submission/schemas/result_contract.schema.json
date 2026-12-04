@@ -6,9 +6,14 @@
   "required": [
     "case_id",
     "status",
+    "parse_status",
+    "case_status",
+    "missing_information",
     "skill_name",
     "target_genre",
     "sources",
+    "document_structure",
+    "verification",
     "deliverables",
     "summary_metrics",
     "change_records",
@@ -18,8 +23,50 @@
   "properties": {
     "case_id": { "type": "string" },
     "status": { "type": "string", "enum": ["partial", "completed", "failed"] },
+    "parse_status": { "type": "string", "enum": ["ok", "partial", "failed"] },
+    "case_status": { "type": "string", "enum": ["completed", "partial", "blocked", "failed"] },
+    "missing_information": { "type": "array", "items": { "type": "string" } },
     "skill_name": { "type": "string" },
     "target_genre": { "type": "string" },
+    "document_structure": {
+      "type": "object",
+      "properties": {
+        "format": { "type": "string" },
+        "encoding": { "type": "string" },
+        "page_count": { "type": ["integer", "null"] },
+        "zh_word_count": { "type": "integer" },
+        "en_word_count": { "type": "integer" },
+        "block_count": { "type": "integer" },
+        "editable_block_count": { "type": "integer" },
+        "sentence_count": { "type": "integer" },
+        "sections": { "type": "array", "items": { "type": "object" } },
+        "figure_count": { "type": "integer" },
+        "table_count": { "type": "integer" },
+        "equation_count": { "type": "integer" },
+        "citation_count": { "type": "integer" }
+      }
+    },
+    "verification": {
+      "type": "object",
+      "required": ["status", "passed", "total_checks", "checks", "output_contract_integrity"],
+      "properties": {
+        "status": { "type": "string", "enum": ["pass", "fail", "pending"] },
+        "passed": { "type": "boolean" },
+        "total_checks": { "type": "integer" },
+        "passed_checks": { "type": "integer" },
+        "failed_checks": { "type": "integer" },
+        "checks": { "type": "object" },
+        "output_contract_integrity": {
+          "type": "object",
+          "required": ["status", "leak_count", "leaks"],
+          "properties": {
+            "status": { "type": "string", "enum": ["pass", "fail", "pending"] },
+            "leak_count": { "type": "integer" },
+            "leaks": { "type": "array", "items": { "type": "string" } }
+          }
+        }
+      }
+    },
     "sources": {
       "type": "array",
       "items": {

@@ -16,6 +16,8 @@ from common import (
     SCHEMA_VERSION,
     SKILL_NAME,
     analyze_language_profile,
+    build_document_structure,
+    build_verification_ledger,
     compact_result_payload,
     detect_spelling_variants,
     load_style_profiles,
@@ -27,7 +29,30 @@ from common import (
 )
 
 MANUSCRIPT_EXTS = {".md", ".markdown", ".txt", ".tex", ".docx", ".pdf", ".json", ".xml", ".nxml", ".html", ".htm"}
-GLOSSARY_NAME_HINTS = ("glossary", "terminology", "terms", "lexicon", "style", "dict", "术语", "词汇", "风格")
+NON_GLOSSARY_EXTS = {".pdf", ".tex"}
+GLOSSARY_NAME_HINTS = (
+    re.compile(r"(?<![a-z])(?:glossary|terminology|terms|lexicon|dictionary|dict|style)(?![a-z])", re.I),
+    re.compile(r"术语|词汇|风格"),
+)
+METADATA_CONTROL_FILES = {"case.json", "task.md", "instructions.md", "prompt.md", "corpus-manifest.json"}
+AUTO_DISCOVERY_EXCLUDED_FILES = {"readme.md", "notes.md", "metadata.json", "schema.json"}
+
+_FILENAME_LIKE_RE = re.compile(
+    r"^(?:[A-Za-z]:[\\/]|/|\.{1,2}[\\/]|[\w.\-\\/ ]+\.(?:md|markdown|txt|tex|docx|doc|pdf|json|xml|nxml|html|htm|rtf|odt|csv|tsv))$",
+    re.I,
+)
+
+
+def _looks_like_filename_or_path(val: str) -> bool:
+    s = val.strip()
+    if not s or "\n" in s or len(s) > 260:
+        return False
+    if _FILENAME_LIKE_RE.match(s):
+        return True
+    if not re.search(r"[\u4e00-\u9fff]{2,}", s) and len(s.split()) <= 1 and len(s) <= 80:
+        if "/" in s or "\\" in s or re.search(r"\.[A-Za-z0-9]{1,5}$", s):
+            return True
+    return False
 
 
 def _extract_docx_preview(path: Path) -> Tuple[str, List[Dict[str, Any]]]:
@@ -45,15 +70,23 @@ def _extract_docx_preview(path: Path) -> Tuple[str, List[Dict[str, Any]]]:
         return "", anomalies
     doc = docx.Document(str(path))
     parts: List[str] = [p.text for p in doc.paragraphs if p.text.strip()]
+    seen_tc_ids: set[int] = set()
     for table in doc.tables:
         for row in table.rows:
-            cells = [c.text.strip() for c in row.cells if c.text.strip()]
+            cells: List[str] = []
+            for c in row.cells:
+                tc_id = id(c._tc)
+                if tc_id in seen_tc_ids:
+                    continue
+                seen_tc_ids.add(tc_id)
+                if c.text.strip():
+                    cells.append(c.text.strip())
             if cells:
                 parts.append(" | ".join(cells))
     return "\n\n".join(parts), anomalies
 
 
-def _extract_pdf_preview(path: Path) -> Tuple[str, List[Dict[str, Any]]]:
+def _extract_pdf_preview(path: Path) -> Tuple[str, Optional[int], List[Dict[str, Any]]]:
     anomalies: List[Dict[str, Any]] = [
         {
             "type": "pdf_text_extraction_caveat",
@@ -68,17 +101,19 @@ def _extract_pdf_preview(path: Path) -> Tuple[str, List[Dict[str, Any]]]:
             import fitz  # type: ignore
 
         doc = fitz.open(str(path))
+        page_count = len(doc)
         pages = [page.get_text("text") for page in doc]
         doc.close()
-        return "\n\n".join(pages), anomalies
+        return "\n\n".join(pages), page_count, anomalies
     except Exception:
         pass
     try:
         import pypdf  # type: ignore
 
         reader = pypdf.PdfReader(str(path))
+        page_count = len(reader.pages)
         pages = [(p.extract_text() or "") for p in reader.pages]
-        return "\n\n".join(pages), anomalies
+        return "\n\n".join(pages), page_count, anomalies
     except Exception:
         anomalies.append(
             {
@@ -87,15 +122,17 @@ def _extract_pdf_preview(path: Path) -> Tuple[str, List[Dict[str, Any]]]:
                 "detail": "Neither PyMuPDF (fitz) nor pypdf is installed; unable to extract PDF text.",
             }
         )
-        return "", anomalies
+        return "", None, anomalies
 
 
 def _extract_json_manuscript_text(data: Any) -> str:
     if isinstance(data, str):
-        return data
+        return "" if _looks_like_filename_or_path(data) else data
     if isinstance(data, dict):
         for key in ("manuscript", "text", "content", "draft", "body", "source_text", "passage"):
             if key in data and isinstance(data[key], str) and data[key].strip():
+                if _looks_like_filename_or_path(data[key]):
+                    continue
                 return data[key]
 
         title = str(data.get("title") or "").strip()
@@ -206,69 +243,94 @@ def _extract_xml_or_html_text(path: Path) -> str:
     return html_mod.unescape(re.sub(r"<[^>]+>", " ", cleaned))
 
 
-def _read_manuscript_preview(path: Path) -> Tuple[str, str, str, List[Dict[str, Any]]]:
+def _read_manuscript_preview(path: Path) -> Tuple[str, str, str, Optional[int], List[Dict[str, Any]]]:
     ext = path.suffix.lower()
     if ext == ".docx":
         txt, anom = _extract_docx_preview(path)
-        return txt, "docx", "binary-docx", anom
+        return txt, "docx", "binary-docx", None, anom
     if ext == ".pdf":
-        txt, anom = _extract_pdf_preview(path)
-        return txt, "pdf", "binary-pdf", anom
+        txt, page_count, anom = _extract_pdf_preview(path)
+        return txt, "pdf", "binary-pdf", page_count, anom
     if ext in (".xml", ".nxml", ".html", ".htm"):
         _, enc, anom = read_text_with_meta(path)
         txt = _extract_xml_or_html_text(path)
-        return txt, "markdown", enc, anom
+        return txt, "markdown", enc, None, anom
     txt, enc, anom = read_text_with_meta(path)
     if ext == ".tex":
-        return txt, "latex", enc, anom
+        return txt, "latex", enc, None, anom
     if ext in (".md", ".markdown"):
-        return txt, "markdown", enc, anom
+        return txt, "markdown", enc, None, anom
     if ext == ".json":
         try:
             obj = read_json(path)
             extracted = _extract_json_manuscript_text(obj)
-            return extracted, "json", enc, anom
+            return extracted, "json", enc, None, anom
         except Exception as exc:
             anom.append({"type": "json_parse_error", "file": str(path), "detail": str(exc)})
-            return txt, "text", enc, anom
-    return txt, "text", enc, anom
+            return txt, "text", enc, None, anom
+    return txt, "text", enc, None, anom
 
 
 def _is_glossary_filename(path: Path) -> bool:
-    low = path.name.lower()
-    return any(h in low for h in GLOSSARY_NAME_HINTS)
+    if path.suffix.lower() in NON_GLOSSARY_EXTS:
+        return False
+    stem = path.stem.lower()
+    return any(rx.search(stem) for rx in GLOSSARY_NAME_HINTS)
 
 
-def _discover_files(input_dir: Path, case_data: Dict[str, Any]) -> Tuple[List[Path], List[Path]]:
+def _discover_files(input_dir: Path, case_data: Dict[str, Any]) -> Tuple[List[Path], List[Path], List[str]]:
     manuscripts: List[Path] = []
     explicit_primaries: set[Path] = set()
     glossaries: List[Path] = []
+    missing_refs: List[str] = []
     seen: set[Path] = set()
 
-    def _register(p: Path, force_glossary: bool = False, is_explicit_primary: bool = False) -> None:
+    def _register(
+        p: Path,
+        force_glossary: bool = False,
+        is_explicit_primary: bool = False,
+        is_auto_discovery: bool = False,
+    ) -> None:
+        if not p.is_file():
+            if is_explicit_primary:
+                missing_refs.append(f"Explicitly referenced manuscript path not found: {p}")
+            return
         rp = p.resolve()
-        if not rp.is_file() or rp in seen:
-            if is_explicit_primary and rp.is_file():
-                explicit_primaries.add(rp)
+        if rp.name.lower() in METADATA_CONTROL_FILES:
             return
-        if rp.name.lower() in ("case.json", "task.md", "instructions.md", "prompt.md", "corpus-manifest.json"):
+        if is_auto_discovery and rp.name.lower() in AUTO_DISCOVERY_EXCLUDED_FILES:
             return
-        seen.add(rp)
-        if force_glossary or _is_glossary_filename(rp):
-            glossaries.append(rp)
-        elif rp.suffix.lower() in MANUSCRIPT_EXTS:
+        if rp in seen:
             if is_explicit_primary:
                 explicit_primaries.add(rp)
+                if rp in glossaries:
+                    glossaries.remove(rp)
+                if rp not in manuscripts and rp.suffix.lower() in MANUSCRIPT_EXTS:
+                    manuscripts.append(rp)
+            return
+        seen.add(rp)
+        # Never classify an explicit primary_manuscript into glossaries
+        if is_explicit_primary:
+            explicit_primaries.add(rp)
+            if rp.suffix.lower() in MANUSCRIPT_EXTS:
+                manuscripts.append(rp)
+            return
+        # Never classify .pdf / .tex files into glossaries unless force_glossary
+        if force_glossary or (rp.suffix.lower() not in NON_GLOSSARY_EXTS and _is_glossary_filename(rp)):
+            glossaries.append(rp)
+        elif rp.suffix.lower() in MANUSCRIPT_EXTS:
             manuscripts.append(rp)
 
     # First prioritize explicitly referenced paths inside case.json
     for key in ("manuscript", "manuscript_path", "source_file", "draft_file", "input_file", "file"):
         val = case_data.get(key)
         if isinstance(val, str) and val.strip():
+            # Only treat as a path reference if it looks like a file path (or actually exists on disk)
             cand = Path(val)
             if not cand.is_absolute():
                 cand = input_dir / cand
-            _register(cand, is_explicit_primary=True)
+            if cand.is_file() or _looks_like_filename_or_path(val):
+                _register(cand, is_explicit_primary=True)
 
     for key in ("materials", "files", "inputs", "artifacts", "documents"):
         val = case_data.get(key)
@@ -280,10 +342,12 @@ def _discover_files(input_dir: Path, case_data: Dict[str, Any]) -> Tuple[List[Pa
                     if not cand.is_absolute():
                         cand = input_dir / cand
                     role = str(item.get("role", "")).lower() if isinstance(item, dict) else ""
+                    is_prim = "primary" in role or "manuscript" in role
+                    is_gloss = (not is_prim) and ("gloss" in role or "term" in role or "style" in role)
                     _register(
                         cand,
-                        force_glossary=("gloss" in role or "term" in role or "style" in role),
-                        is_explicit_primary=("primary" in role or "manuscript" in role),
+                        force_glossary=is_gloss,
+                        is_explicit_primary=is_prim,
                     )
 
     for key in ("glossary_file", "glossary_path", "terminology_file", "style_file"):
@@ -318,15 +382,15 @@ def _discover_files(input_dir: Path, case_data: Dict[str, Any]) -> Tuple[List[Pa
                                 if not cand.is_absolute():
                                     cand = input_dir / cand
                                 role = str(item.get("role", "")).lower() if isinstance(item, dict) else ""
-                                _register(cand, is_explicit_primary=("primary" in role))
+                                _register(cand, is_explicit_primary=("primary" in role or "manuscript" in role))
         except Exception:
             pass
 
-    # Recursive discovery across input_dir
+    # Recursive auto-discovery across input_dir (excludes readme.md, notes.md, metadata.json, schema.json)
     if input_dir.exists():
         for p in sorted(input_dir.rglob("*")):
             if p.is_file():
-                _register(p)
+                _register(p, is_auto_discovery=True)
 
     # Prioritize explicit primary declarations, then structured editable formats over PDF
     format_rank = {
@@ -337,7 +401,7 @@ def _discover_files(input_dir: Path, case_data: Dict[str, Any]) -> Tuple[List[Pa
     manuscripts.sort(
         key=lambda x: (0 if x in explicit_primaries else 1, format_rank.get(x.suffix.lower(), 9), str(x))
     )
-    return manuscripts, glossaries
+    return manuscripts, glossaries, missing_refs
 
 
 def _detect_genre(
@@ -355,12 +419,26 @@ def _detect_genre(
 
     combined_instructions = f"{task_text}\n{str(case_data.get('description', ''))}".lower()
     checks = [
-        ("rebuttal_letter", [r"\brebuttal\b", r"response\s+to\s+reviewers?", r"point-by-point", r"审稿回复", r"审稿意见回复", r"答复审稿"]),
+        ("rebuttal_letter", [r"\brebuttal\b", r"\bresponse\s+to\s+reviewers?\b", r"\bpoint-by-point\b", r"审稿回复", r"审稿意见回复", r"答复审稿"]),
         ("grant_proposal", [r"\bgrant\b", r"\bproposal\b", r"\bnsfc\b", r"基金申请", r"项目申请书", r"申报书"]),
-        ("english_abstract", [r"english\s+abstract", r"abstract\s+polish", r"英文摘要", r"摘要润色", r"摘要翻译"]),
+        ("english_abstract", [r"\benglish\s+abstract\b", r"\babstract\s+polish", r"英文摘要", r"摘要润色", r"摘要翻译"]),
         ("thesis", [r"\bthesis\b", r"\bdissertation\b", r"学位论文", r"博士论文", r"硕士论文", r"毕业论文"]),
         ("chinese_academic", [r"中文学术", r"中文论文", r"中文期刊", r"中文润色"]),
-        ("journal_paper", [r"journal\s+(?:paper|article|manuscript)", r"research\s+article", r"nature|science|cell|ieee|elsevier|springer|acs", r"期刊论文", r"sci\s*论文", r"学术论文"]),
+        (
+            "journal_paper",
+            [
+                r"\bjournal\s+(?:paper|article|manuscript)\b",
+                r"\bresearch\s+(?:article|paper|manuscript)\b",
+                r"\bpeer[-\s]reviewed\s+(?:article|paper|manuscript|journal)\b",
+                r"\b(?:submi(?:t(?:ted|ting)?|ssion)\s+to|target\s+journal(?:\s*[:=]\s*|\s+is\s+|\s+)|journal(?:\s*[:=]\s*|\s+of\s+|\s+)|published\s+in|(?:manuscript|paper|article)\s+(?:for|to))\s+(?:nature|science|cell)\b",
+                r"\b(?:nature\s+(?:journal|communications|methods|materials|energy|chemistry|medicine|biotechnology|genetics|physics|nanotechnology|catalysis|photonics|electronics|sustainability|climate|machine\s+intelligence|portfolio|family|style|format|submission|manuscript|paper|article)|science\s+(?:journal|advances|robotics|immunology|signaling|translational|family|style|format|submission|manuscript|paper|article)|cell\s+(?:press|reports|metabolism|systems|host|chemical|genomics|journal|family|style|format|submission|manuscript|paper|article))\b",
+                r"\b(?:nature|science|cell)[-\s](?:style|format|tier|family|series)\b",
+                r"\b(?:ieee|elsevier|springer|wiley|lancet|nejm|jama|pnas|plos\s+one|acs\s+(?:nano|catalysis|energy|applied|omega|journal))\b",
+                r"期刊论文",
+                r"\bsci\s*论文",
+                r"学术论文",
+            ],
+        ),
     ]
     for genre, patterns in checks:
         if any(re.search(pat, combined_instructions, re.I) for pat in patterns):
@@ -399,7 +477,12 @@ def _detect_polishing_mode(case_data: Dict[str, Any], task_text: str) -> str:
 
 
 def _detect_spelling_standard(case_data: Dict[str, Any], task_text: str, manuscript_text: str) -> Dict[str, Any]:
-    combined = f"{task_text}\n{str(case_data.get('spelling_standard', ''))}".lower()
+    explicit_sp = str(case_data.get("spelling_standard", "")).strip().lower()
+    if explicit_sp in ("us", "us_english", "us english", "american", "american_english", "american english"):
+        return {"standard": "US", "source": "explicit_instruction"}
+    if explicit_sp in ("uk", "uk_english", "uk english", "british", "british_english", "british english"):
+        return {"standard": "UK", "source": "explicit_instruction"}
+    combined = f"{task_text}\n{explicit_sp}".lower()
     if re.search(r"\b(?:us\s+english|american\s+english|美式英语|美式拼写)\b", combined):
         return {"standard": "US", "source": "explicit_instruction"}
     if re.search(r"\b(?:uk\s+english|british\s+english|英式英语|英式拼写)\b", combined):
@@ -447,17 +530,20 @@ def bootstrap_case(input_dir: Path, work_dir: Path, output_dir: Path) -> Dict[st
                 uncertainty.append({"category": a["type"], "severity": "warning", "detail": a["detail"]})
             break
 
-    manuscripts, glossaries = _discover_files(input_dir, case_data)
+    manuscripts, glossaries, missing_refs = _discover_files(input_dir, case_data)
+    missing_information: List[str] = list(missing_refs)
 
     # Support inline manuscript text inside case.json if no separate manuscript file exists
     primary_path: Optional[Path] = None
     primary_text = ""
     primary_format = "text"
     primary_encoding = "utf-8"
+    primary_page_count: Optional[int] = None
+    primary_anoms: List[Dict[str, Any]] = []
 
     if manuscripts:
         primary_path = manuscripts[0]
-        primary_text, primary_format, primary_encoding, anoms = _read_manuscript_preview(primary_path)
+        primary_text, primary_format, primary_encoding, primary_page_count, primary_anoms = _read_manuscript_preview(primary_path)
         sources.append(
             {
                 "path": str(primary_path),
@@ -468,8 +554,10 @@ def bootstrap_case(input_dir: Path, work_dir: Path, output_dir: Path) -> Dict[st
         )
         for extra in manuscripts[1:]:
             sources.append({"path": str(extra), "role": "secondary_material", "format": extra.suffix.lstrip(".")})
-        for a in anoms:
+        for a in primary_anoms:
             uncertainty.append({"category": a["type"], "severity": "warning", "detail": a["detail"]})
+            if a["type"] == "missing_dependency":
+                missing_information.append(a["detail"])
     else:
         inline_text = _extract_json_manuscript_text(case_data)
         if inline_text.strip():
@@ -480,13 +568,30 @@ def bootstrap_case(input_dir: Path, work_dir: Path, output_dir: Path) -> Dict[st
             primary_format = "markdown"
             sources.append({"path": str(case_path), "role": "inline_manuscript", "format": "markdown", "encoding": "utf-8"})
         else:
+            msg = f"No readable primary manuscript file found in {input_dir} or inline in case.json."
+            missing_information.append(msg)
             uncertainty.append(
                 {
                     "category": "missing_source_manuscript",
                     "severity": "critical",
-                    "detail": f"No readable manuscript file found in {input_dir} or inline in case.json.",
+                    "detail": msg,
                 }
             )
+
+    # Determine decoupled parse_status and case_status (bootstrap MUST NEVER be "completed")
+    anom_types = {a.get("type") for a in primary_anoms}
+    if primary_path is None or (not primary_text.strip() and "missing_dependency" in anom_types):
+        parse_status = "failed"
+        case_status = "blocked"
+        checkpoint_status = "failed"
+    elif not primary_text.strip() or bool({"encoding_decode_loss", "replacement_char_detected", "json_parse_error"} & anom_types):
+        parse_status = "partial"
+        case_status = "partial"
+        checkpoint_status = "partial"
+    else:
+        parse_status = "ok"
+        case_status = "partial"
+        checkpoint_status = "partial"
 
     for gf in glossaries:
         sources.append({"path": str(gf), "role": "supplied_glossary_or_style", "format": gf.suffix.lstrip(".")})
@@ -520,10 +625,28 @@ def bootstrap_case(input_dir: Path, work_dir: Path, output_dir: Path) -> Dict[st
         re.search(r"\.docx\b|word\s+document|可编辑\s*word", task_text, re.I)
     )
 
+    doc_structure = build_document_structure(
+        source_format=primary_format,
+        encoding=primary_encoding,
+        language_profile=lang_profile,
+        blocks=[],
+        sentences=[],
+        page_count=primary_page_count,
+    )
+    verification = build_verification_ledger(
+        audit_report=None,
+        contract_leaks=[],
+        parse_status=parse_status,
+        stage="bootstrap",
+    )
+
     manifest: Dict[str, Any] = {
         "schema_version": SCHEMA_VERSION,
         "skill_name": SKILL_NAME,
         "case_id": case_data.get("case_id", "unknown_case"),
+        "parse_status": parse_status,
+        "case_status": case_status,
+        "missing_information": missing_information,
         "input_dir": str(input_dir),
         "work_dir": str(work_dir),
         "output_dir": str(output_dir),
@@ -534,6 +657,7 @@ def bootstrap_case(input_dir: Path, work_dir: Path, output_dir: Path) -> Dict[st
             "path": str(primary_path) if primary_path else None,
             "format": primary_format,
             "encoding": primary_encoding,
+            "page_count": primary_page_count,
             "char_count": len(primary_text),
         },
         "secondary_manuscripts": [str(p) for p in manuscripts[1:]],
@@ -543,6 +667,7 @@ def bootstrap_case(input_dir: Path, work_dir: Path, output_dir: Path) -> Dict[st
         "genre_ambiguous": genre_ambiguous,
         "polishing_mode": polishing_mode,
         "language_profile": lang_profile,
+        "document_structure": doc_structure,
         "spelling": spelling_info,
         "requested_docx_output": requested_docx_output,
         "sources": sources,
@@ -551,7 +676,7 @@ def bootstrap_case(input_dir: Path, work_dir: Path, output_dir: Path) -> Dict[st
 
     write_json_atomic(work_dir / "manifest.json", manifest)
 
-    # Early honest partial checkpoint in /app/output/result.json
+    # Early honest partial/blocked checkpoint in /app/output/result.json (NEVER "completed")
     early_uncertainties = uncertainty + [
         {
             "category": "partial_checkpoint",
@@ -563,11 +688,16 @@ def bootstrap_case(input_dir: Path, work_dir: Path, output_dir: Path) -> Dict[st
         case_data,
         {
             "case_id": manifest["case_id"],
-            "status": "partial",
+            "status": checkpoint_status,
+            "parse_status": parse_status,
+            "case_status": case_status,
+            "missing_information": missing_information,
             "skill_name": SKILL_NAME,
             "target_genre": target_genre,
             "polishing_mode": polishing_mode,
             "sources": sources,
+            "document_structure": doc_structure,
+            "verification": verification,
             "deliverables": {
                 "polished_manuscript": None,
                 "polished_manuscript_markdown": None,
@@ -581,7 +711,7 @@ def bootstrap_case(input_dir: Path, work_dir: Path, output_dir: Path) -> Dict[st
                 "preview_artifacts": [],
             },
             "summary_metrics": {
-                "stage": "bootstrapped_only",
+                "stage": "blocked_missing_manuscript" if case_status == "blocked" else "bootstrapped_only",
                 "total_sentences": 0,
                 "completed_sentences": 0,
             },
@@ -592,7 +722,12 @@ def bootstrap_case(input_dir: Path, work_dir: Path, output_dir: Path) -> Dict[st
             "author_confirmation_items": [],
         },
         auto_alias_pool={
-            "verdict": "partial",
+            "verdict": "fail" if case_status == "blocked" else "partial",
+            "parse_status": parse_status,
+            "case_status": case_status,
+            "missing_information": missing_information,
+            "document_structure": doc_structure,
+            "verification": verification,
             "artifacts": [],
             "deliverables_files": [],
             "evidence_locations": [],
@@ -614,7 +749,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     args = parser.parse_args(argv)
     manifest = bootstrap_case(args.input_dir, args.work_dir, args.output_dir)
     print(
-        f"[bootstrap] case_id={manifest['case_id']} format={manifest['primary_manuscript']['format']} "
+        f"[bootstrap] case_id={manifest['case_id']} parse_status={manifest['parse_status']} "
+        f"case_status={manifest['case_status']} format={manifest['primary_manuscript']['format']} "
         f"genre={manifest['target_genre']} mode={manifest['polishing_mode']} "
         f"lang={manifest['language_profile']['primary_language']}"
     )

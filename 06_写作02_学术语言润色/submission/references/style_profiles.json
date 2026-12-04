@@ -34,7 +34,6 @@
         "it goes without saying",
         "super",
         "very huge",
-        "totally",
         "a lot of",
         "lots of",
         "kind of",
@@ -46,6 +45,9 @@
         "things like",
         "etc., etc.",
         "world-first revolutionary"
+      ],
+      "warning_hype_en": [
+        "totally"
       ],
       "forbidden_hype_zh": [
         "划时代",
@@ -87,10 +89,12 @@
         "a lot of",
         "lots of",
         "super",
-        "totally",
         "pretty much",
         "really good",
         "very good"
+      ],
+      "warning_hype_en": [
+        "totally"
       ],
       "forbidden_hype_zh": [
         "划时代",
@@ -129,9 +133,11 @@
         "a lot of",
         "lots of",
         "super",
-        "totally",
         "pretty much",
         "really good"
+      ],
+      "warning_hype_en": [
+        "totally"
       ],
       "forbidden_hype_zh": [
         "划时代",
@@ -172,6 +178,9 @@
         "a lot of",
         "lots of"
       ],
+      "warning_hype_en": [
+        "totally"
+      ],
       "forbidden_hype_zh": [
         "审稿人误解了",
         "显而易见",
@@ -210,6 +219,9 @@
         "very good",
         "really good",
         "in recent years, with the rapid development of"
+      ],
+      "warning_hype_en": [
+        "totally"
       ],
       "forbidden_hype_zh": [],
       "max_recommended_edit_ratio_minimal": 0.60,
@@ -272,9 +284,11 @@
         "a lot of",
         "lots of",
         "super",
-        "totally",
         "really good",
         "very good"
+      ],
+      "warning_hype_en": [
+        "totally"
       ],
       "forbidden_hype_zh": [
         "划时代",

@@ -5,8 +5,8 @@ Subcommands:
   prepare     - Bootstrap case inputs, detect genre/glossary, segment manuscript, scaffold bounded batches, write early partial result.json
   lock-terms  - Merge supplied glossary + mined terms/acronyms, flag internal conflicts, emit terminology_locked.json
   apply-edits - Sparsely patch only modified sent_ids onto no_change scaffolds (preserves untouched sentences verbatim)
-  audit       - Run deterministic 8-axis polishing audit (--strict exits 1 on any CRITICAL/ERROR)
-  export      - Non-blocking export of clean manuscript, sentence change log, checklist, and compact Harbor result.json
+  audit       - Run deterministic 9-axis polishing audit (--strict exits 1 on any CRITICAL/ERROR)
+  export      - Export clean manuscript, sentence change log, checklist, and compact Harbor result.json (--strict enforces zero-leak verification gate)
   status      - Report current batch completion and audit state
 """
 
@@ -22,8 +22,8 @@ from typing import List, Optional
 
 from audit_polishing import audit_polishing
 from case_bootstrap import bootstrap_case
-from common import read_json, write_json_atomic
-from export_polished import export_polished
+from common import compact_result_payload, read_json, write_json_atomic
+from export_polished import _should_fail_strict_export, export_polished
 from lock_terminology import lock_terminology
 from segment_manuscript import segment_manuscript
 
@@ -158,9 +158,29 @@ def cmd_prepare(args: argparse.Namespace) -> int:
         max_chars_per_batch=args.max_chars_per_batch,
     )
     locked = lock_terminology(args.work_dir, args.overrides)
+
+    # Enrich early bootstrap checkpoint result.json with full segmented document_structure & state
+    res_path = args.output_dir / "result.json"
+    if res_path.is_file():
+        early_res = read_json(res_path)
+        early_res["parse_status"] = units.get("parse_status", manifest.get("parse_status", "ok"))
+        early_case_st = units.get("case_status", manifest.get("case_status", "partial"))
+        if early_case_st == "completed":
+            early_case_st = "partial"
+        early_res["case_status"] = early_case_st
+        early_res["missing_information"] = units.get("missing_information", manifest.get("missing_information", []))
+        if units.get("document_structure"):
+            early_res["document_structure"] = units["document_structure"]
+        if isinstance(early_res.get("summary_metrics"), dict):
+            early_res["summary_metrics"]["total_sentences"] = units["stats"]["total_sentences"]
+        early_res, _, _ = compact_result_payload(early_res, max_bytes=58000)
+        write_json_atomic(res_path, early_res)
+
     st = units["stats"]
+    state_tag = "BLOCKED" if units.get("case_status") == "blocked" else "READY"
     print(
-        f"[prepare] READY case_id={manifest['case_id']} format={manifest['primary_manuscript']['format']} "
+        f"[prepare] {state_tag} case_id={manifest['case_id']} parse_status={units.get('parse_status')} "
+        f"case_status={units.get('case_status')} format={manifest['primary_manuscript']['format']} "
         f"genre={manifest['target_genre']} mode={manifest['polishing_mode']} "
         f"sentences={st['total_sentences']} batches={st['total_batches']} "
         f"locked_terms={len(locked['terms'])} locked_acronyms={len(locked['acronyms'])} "
@@ -198,11 +218,14 @@ def cmd_export(args: argparse.Namespace) -> int:
     ms_out = deliv.get("polished_manuscript") if isinstance(deliv, dict) else (deliv[0] if isinstance(deliv, list) and deliv else deliv)
     aud_s = res.get("audit_summary")
     aud_passed = aud_s.get("passed") if isinstance(aud_s, dict) else res.get("audit_passed")
+    ver_st = res.get("verification", {}).get("status", "unknown") if isinstance(res.get("verification"), dict) else "unknown"
     print(
-        f"[export] case_id={res['case_id']} status={res['status']} "
-        f"manuscript={ms_out} "
-        f"audit_passed={aud_passed}"
+        f"[export] case_id={res['case_id']} status={res['status']} case_status={res.get('case_status')} "
+        f"parse_status={res.get('parse_status')} verification={ver_st} "
+        f"manuscript={ms_out} audit_passed={aud_passed}"
     )
+    if args.strict and _should_fail_strict_export(res):
+        return 1
     return 0
 
 
@@ -256,7 +279,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_ap.set_defaults(func=cmd_apply_edits)
 
-    p_aud = sub.add_parser("audit", help="Run deterministic 8-axis polishing audit.")
+    p_aud = sub.add_parser("audit", help="Run deterministic 9-axis polishing audit.")
     p_aud.add_argument("--work-dir", default="/app/work", type=Path)
     p_aud.add_argument("--polished-file", default=None, type=Path)
     p_aud.add_argument("--strict", action="store_true")
@@ -267,6 +290,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_exp.add_argument("--output-dir", default="/app/output", type=Path)
     p_exp.add_argument("--polished-file", default=None, type=Path)
     p_exp.add_argument("--allow-partial", action="store_true")
+    p_exp.add_argument("--strict", action="store_true", help="Exit 1 if any output_contract leak or audit/verification check fails.")
     p_exp.add_argument("--contract-values", default=None, type=Path)
     p_exp.set_defaults(func=cmd_export)
 
