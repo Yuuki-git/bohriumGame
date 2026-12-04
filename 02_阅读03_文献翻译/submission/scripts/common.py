@@ -15,6 +15,7 @@ import os
 import re
 import shutil
 import sys
+sys.dont_write_bytecode = True
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
@@ -68,10 +69,28 @@ _UNIT_AFTER_NUM_RE = re.compile(
 )
 
 _PVALUE_RE = re.compile(
-    r"(?<![A-Za-z])([pP]\s*(?:<=|>=|≤|≥|<|>|=)\s*0?\.\d+(?:[eE][\-+]?\d+)?|"
-    r"[pP]\s*(?:<=|>=|≤|≥|<|>|=)\s*\d+(?:\.\d+)?\s*(?:[×xX]|\\times)\s*10(?:\^?\{?[\-−]?\d+\}?|[⁻⁺]?[⁰¹²³⁴⁵⁶⁷⁸⁹]+)|"
-    r"[Rr]\^?\{?2\}?\s*=\s*0?\.\d+)"
+    r"(?<![A-Za-z])([pP]\s*(?:<=|>=|≤|≥|<|>|=|＜|＞|＝)\s*0?\.\d+(?:[eE][\-−+]?\d+)?|"
+    r"[pP]\s*(?:<=|>=|≤|≥|<|>|=|＜|＞|＝)\s*\d+(?:\.\d+)?\s*(?:[×xX]|\\times)\s*10(?:\^?\{?[\-−]?\d+\}?|[⁻⁺]?[⁰¹²³⁴⁵⁶⁷⁸⁹]+)|"
+    r"[Rr]\^?\{?2\}?\s*(?:=|＝)\s*0?\.\d+)"
 )
+
+
+def normalize_pvalue_str(raw: str) -> str:
+    """Normalize whitespace, fullwidth math operators, and surrounding $ for p-value / R^2 comparison."""
+    s = re.sub(r"\s+", "", raw or "")
+    s = (
+        s.replace("$", "")
+        .replace("＜", "<")
+        .replace("＞", ">")
+        .replace("＝", "=")
+        .replace("−", "-")
+        .replace("≤", "<=")
+        .replace("≥", ">=")
+        .replace("\\times", "×")
+        .replace("{", "")
+        .replace("}", "")
+    )
+    return s.lower()
 
 _PERCENT_RE = re.compile(r"(?<![\w.])([\-−+]?\d+(?:,\d{3})*(?:\.\d+)?\s*(?:%|wt%|vol%|at%|mol%))")
 
@@ -98,10 +117,43 @@ _BRACKET_CITE_RE = re.compile(
     r"\[(\s*\d+(?:\s*[\-–—,，]\s*\d+)*\s*)\]"
 )
 
-_AUTHOR_YEAR_CITE_RE = re.compile(
-    r"\(([A-Z][A-Za-z\-]+(?:\s+(?:et\s+al\.|&\s+[A-Z][A-Za-z\-]+|and\s+[A-Z][A-Za-z\-]+))?,?\s*(?:19|20)\d{2}[a-z]?"
-    r"(?:\s*;\s*[A-Z][A-Za-z\-]+(?:\s+(?:et\s+al\.|&\s+[A-Z][A-Za-z\-]+|and\s+[A-Z][A-Za-z\-]+))?,?\s*(?:19|20)\d{2}[a-z]?)*)\)"
+_NON_AUTHOR_WORDS = {
+    "in", "on", "at", "by", "for", "from", "since", "after", "before", "during", "until",
+    "between", "through", "about", "around", "circa", "year", "years", "vol", "volume",
+    "issue", "no", "fig", "figs", "figure", "table", "tab", "eq", "equation", "section",
+    "sec", "page", "part", "version", "release", "edition", "copyright", "jan", "january",
+    "feb", "february", "mar", "march", "apr", "april", "may", "jun", "june", "jul", "july",
+    "aug", "august", "sep", "sept", "september", "oct", "october", "nov", "november", "dec", "december",
+}
+
+_AUTHOR_ENTITY_PAT = (
+    r"(?:[A-Z][A-Za-z\-']+"
+    r"(?:\s*(?:et\s+al\.|等|&\s*[A-Z][A-Za-z\-']+|and\s+[A-Z][A-Za-z\-']+|(?:和|与)\s*[A-Z][A-Za-z\-']+))?"
+    r"|[\u4e00-\u9fff]{2,4}(?:等|(?:和|与)[\u4e00-\u9fff]{2,4}))"
 )
+_YEAR_SPEC_PAT = r"(?:19|20)\d{2}[a-z]?(?:\s*[,，]\s*(?:19|20)\d{2}[a-z]?)*"
+_AUTHOR_YEAR_ITEM_PAT = rf"{_AUTHOR_ENTITY_PAT}\s*[,，]?\s*{_YEAR_SPEC_PAT}"
+
+_AUTHOR_YEAR_CITE_RE = re.compile(
+    rf"[\(（]({_AUTHOR_YEAR_ITEM_PAT}(?:\s*[;；]\s*{_AUTHOR_YEAR_ITEM_PAT})*)[\)）]"
+)
+
+_NARRATIVE_AUTHOR_YEAR_RE = re.compile(
+    rf"(?<![A-Za-z])([A-Z][A-Za-z\-']+"
+    rf"(?:\s*(?:et\s+al\.|等|&\s*[A-Z][A-Za-z\-']+|and\s+[A-Z][A-Za-z\-']+|(?:和|与)\s*[A-Z][A-Za-z\-']+))?"
+    rf"|[\u4e00-\u9fff]{{2,4}}等)\s*[\(（]({_YEAR_SPEC_PAT})[\)）]"
+)
+
+
+def _is_valid_author_lead(text: str) -> bool:
+    """Filter out non-author capitalized lead words like 'In (2020)' or '(January, 2020)'."""
+    s = (text or "").strip()
+    if not s:
+        return False
+    m = re.match(r"^([A-Za-z\-']+)", s)
+    if m and m.group(1).lower() in _NON_AUTHOR_WORDS:
+        return False
+    return True
 
 _FIG_REF_RE = re.compile(
     r"(?:(?:Supplementary|Extended\s+Data)\s+)?"
@@ -125,14 +177,40 @@ _URL_DOI_RE = re.compile(
 )
 
 _CHEM_RE = re.compile(
-    r"(?<![A-Za-z0-9])((?:[a-z]\-)?(?:[A-Z][a-z]?\d*){1,5}(?:/(?:[a-z]\-)?(?:[A-Z][a-z]?\d*){1,5})?)(?![A-Za-z0-9])"
+    r"(?<![A-Za-z0-9])((?:[gnompt]\-)?(?:[A-Z][a-z]?\d*){1,6}(?:/(?:[gnompt]\-)?(?:[A-Z][a-z]?\d*){1,6})?)(?![A-Za-z0-9])"
 )
+_CHEM_PREFIX_RE = re.compile(r"^[gnompt]-")
+_IUPAC_ELEMENTS = {
+    # Period 1 (2)
+    "H", "He",
+    # Period 2 (8)
+    "Li", "Be", "B", "C", "N", "O", "F", "Ne",
+    # Period 3 (8)
+    "Na", "Mg", "Al", "Si", "P", "S", "Cl", "Ar",
+    # Period 4 (18)
+    "K", "Ca", "Sc", "Ti", "V", "Cr", "Mn", "Fe", "Co", "Ni", "Cu", "Zn", "Ga", "Ge", "As", "Se", "Br", "Kr",
+    # Period 5 (18)
+    "Rb", "Sr", "Y", "Zr", "Nb", "Mo", "Tc", "Ru", "Rh", "Pd", "Ag", "Cd", "In", "Sn", "Sb", "Te", "I", "Xe",
+    # Period 6 (32)
+    "Cs", "Ba", "La", "Ce", "Pr", "Nd", "Pm", "Sm", "Eu", "Gd", "Tb", "Dy", "Ho", "Er", "Tm", "Yb", "Lu",
+    "Hf", "Ta", "W", "Re", "Os", "Ir", "Pt", "Au", "Hg", "Tl", "Pb", "Bi", "Po", "At", "Rn",
+    # Period 7 (32)
+    "Fr", "Ra", "Ac", "Th", "Pa", "U", "Np", "Pu", "Am", "Cm", "Bk", "Cf", "Es", "Fm", "Md", "No", "Lr",
+    "Rf", "Db", "Sg", "Bh", "Hs", "Mt", "Ds", "Rg", "Cn", "Nh", "Fl", "Mc", "Lv", "Ts", "Og",
+}
 _DIATOMIC_CHEMS = {"H2", "O2", "N2", "F2", "Cl2", "Br2", "I2", "O3", "S8"}
-_NON_CHEM_CODES = {"COVID19", "SARS2", "GPT4", "GPT3", "HTTP2", "UTF8", "MP3", "MP4", "IEEE", "ISO", "R2"}
+_NON_CHEM_CODES = {
+    "COVID19", "SARS2", "GPT4", "GPT3", "HTTP2", "UTF8", "MP3", "MP4", "IEEE", "ISO", "R2",
+    "FP16", "FP32", "BF16", "FP8", "FP4", "INT8", "INT4",
+}
 
 
 def _is_chemical_formula(tok: str) -> bool:
-    """Distinguish genuine chemical formulas (TiO2, CO2, H2O, g-C3N4, BiVO4, Pt/TiO2) from labels/acronyms."""
+    """Distinguish genuine chemical formulas (TiO2, CO2, H2O, g-C3N4, BiVO4, Pt/TiO2) from labels/acronyms.
+
+    Enforces a strict whitelist of all 118 IUPAC element symbols (with g-/n-/o-/m-/p-/t- prefix support)
+    so AI/engineering abbreviations like ViT16, MoE8, LoRA2, CoT2 never falsely match.
+    """
     if not tok or not re.search(r"\d", tok):
         return False
     if re.search(r"\d{3,}", tok):
@@ -145,15 +223,27 @@ def _is_chemical_formula(tok: str) -> bool:
         return False
     if tok in _DIATOMIC_CHEMS:
         return True
-    # Must contain at least two chemical element symbols (e.g., Ti+O2, C+O2, H2+O, g-C3+N4, Bi+V+O4)
-    elems = re.findall(r"[A-Z][a-z]?", tok)
-    return len(elems) >= 2 and bool(re.search(r"[A-Za-z]\d", tok))
+
+    parts = tok.split("/")
+    if len(parts) > 2:
+        return False
+    all_elems: List[str] = []
+    for part in parts:
+        core = _CHEM_PREFIX_RE.sub("", part)
+        if not core or not re.fullmatch(r"(?:[A-Z][a-z]?\d*)+", core):
+            return False
+        part_elems = re.findall(r"[A-Z][a-z]?", core)
+        if not part_elems or any(el not in _IUPAC_ELEMENTS for el in part_elems):
+            return False
+        all_elems.extend(part_elems)
+
+    return len(all_elems) >= 2 and bool(re.search(r"[A-Za-z]\d", tok))
 
 _INLINE_LATEX_RE = re.compile(
     r"(\$\$[^$\n]{1,300}?\$\$|(?<!\\)\$(?!\s)([^$\n]{1,200}?)(?<!\s)\$|\\\((.{1,200}?)\\\)|\\\[(.{1,300}?)\\\])"
 )
 
-_PLACEHOLDER_TOKEN_RE = re.compile(r"\{\s*v(\d+)\s*\}")
+_PLACEHOLDER_TOKEN_RE = re.compile(r"[\{｛]\s*v(\d+)\s*[\}｝]")
 
 # Polarity / logic cues for both English and Chinese
 POLARITY_PATTERNS: Dict[str, Dict[str, List[re.Pattern]]] = {
@@ -177,14 +267,14 @@ POLARITY_PATTERNS: Dict[str, Dict[str, List[re.Pattern]]] = {
     },
     "limitation": {
         "en": [
-            re.compile(r"\b(?:only|solely|exclusively|merely)\b", re.I),
+            re.compile(r"(?<!not\s)\b(?:only|solely|exclusively|merely)\b", re.I),
             re.compile(r"\b(?:except(?:\s+for)?|unless|restricted\s+to|limited\s+to|confined\s+to)\b", re.I),
             re.compile(r"\b(?:at\s+most|at\s+least|no\s+more\s+than|no\s+less\s+than|less\s+than|more\s+than|fewer\s+than|up\s+to)\b", re.I),
         ],
         "zh": [
-            re.compile(r"仅在|仅仅|只是|仅|只|唯独|专门|独有"),
+            re.compile(r"仅在|仅仅|只是|仅|只|唯独|唯有|方才|专门|独有"),
             re.compile(r"除非|除了|除外|限于|局限于|仅限于|限定于"),
-            re.compile(r"至多|最多|至少|最少|不超过|不低于|少于|低于|高于|多于|高达|多达|以内"),
+            re.compile(r"至多|最多|至少|最少|起码|不超过|不高于|不低于|不少于|少于|低于|高于|多于|高达|多达|以内"),
         ],
     },
     "contrast": {
@@ -486,8 +576,19 @@ def extract_protected_tokens(text: str) -> Dict[str, List[str]]:
         citations.append(f"[{m.group(1).strip()}]")
         citation_ids.extend(expand_citation_indices(m.group(1)))
     for m in _AUTHOR_YEAR_CITE_RE.finditer(masked):
-        citations.append(f"({m.group(1).strip()})")
-        years = re.findall(r"(?:19|20)\d{2}[a-z]?", m.group(1))
+        inner = m.group(1).strip()
+        if not _is_valid_author_lead(inner):
+            continue
+        citations.append(f"({inner})")
+        years = re.findall(r"(?:19|20)\d{2}[a-z]?", inner)
+        citation_ids.extend(years)
+    for m in _NARRATIVE_AUTHOR_YEAR_RE.finditer(masked):
+        lead = m.group(1).strip()
+        yr_part = m.group(2).strip()
+        if not _is_valid_author_lead(lead):
+            continue
+        citations.append(f"{lead} ({yr_part})")
+        years = re.findall(r"(?:19|20)\d{2}[a-z]?", yr_part)
         citation_ids.extend(years)
     citations = _dedupe_preserve(citations)
     citation_ids = _dedupe_preserve(citation_ids)
@@ -519,17 +620,12 @@ def extract_protected_tokens(text: str) -> Dict[str, List[str]]:
     masked_nums = _FIG_REF_RE.sub(" ", masked_no_cites)
     masked_nums = _TAB_REF_RE.sub(" ", masked_nums)
     masked_nums = _EQ_REF_RE.sub(" ", masked_nums)
-    masked_nums = _AUTHOR_YEAR_CITE_RE.sub(" ", masked_nums)
+    masked_nums = _AUTHOR_YEAR_CITE_RE.sub(lambda m: " " if _is_valid_author_lead(m.group(1)) else m.group(0), masked_nums)
+    masked_nums = _NARRATIVE_AUTHOR_YEAR_RE.sub(lambda m: " " if _is_valid_author_lead(m.group(1)) else m.group(0), masked_nums)
 
     # P-values & R^2
     p_values = _dedupe_preserve(
-        re.sub(r"\s+", "", m.group(1))
-        .replace("≤", "<=")
-        .replace("≥", ">=")
-        .replace("\\times", "×")
-        .replace("{", "")
-        .replace("}", "")
-        .lower()
+        normalize_pvalue_str(m.group(1))
         for m in _PVALUE_RE.finditer(masked_nums)
     )
 
@@ -633,7 +729,8 @@ def build_protected_spans(text: str) -> Tuple[str, List[Dict[str, str]]]:
         candidates.append((m.start(0), m.end(0), 4, "citation", m.group(0)))
 
     for m in _AUTHOR_YEAR_CITE_RE.finditer(text):
-        candidates.append((m.start(0), m.end(0), 4, "citation", m.group(0)))
+        if _is_valid_author_lead(m.group(1)):
+            candidates.append((m.start(0), m.end(0), 4, "citation", m.group(0)))
 
     for m in _CHEM_RE.finditer(text):
         tok = m.group(1)
@@ -750,28 +847,206 @@ def extract_custom_output_requests(case_data: Optional[Dict[str, Any]], task_tex
     return _dedupe_preserve(requested)
 
 
+_PLACEHOLDER_SENTINELS = {
+    "TBD", "TODO", "TBA", "N/A", "NA", "<FILL>", "STRING", "STR", "TEXT",
+    "NONE", "NULL", "NIL", "BOOLEAN", "BOOL", "NUMBER", "INT", "INTEGER",
+    "FLOAT", "OBJECT", "ARRAY", "LIST", "DICT", "JSON", "MARKDOWN", "PATH",
+    "FILE", "FILEPATH", "URL", "ANY", "PLACEHOLDER", "EMPTY", "PENDING",
+    "UNFILLED", "待填", "待补充", "占位符", "字符串", "文本", "列表", "对象",
+    "布尔值", "路径",
+}
+
+_EN_TEMPLATE_PREFIX_RE = re.compile(
+    r"^(?:path\s+to|file\s+path\s+(?:to|for|of)|list\s+of|array\s+of|dict\s+of|map\s+of|"
+    r"object\s+containing|summary\s+of|description\s+of|boolean\s+(?:indicating|flag)|"
+    r"string\s+(?:indicating|describing)|optional\s+|required\s+|enter\s+|insert\s+|fill\s+in\s+)",
+    re.IGNORECASE,
+)
+
+_EN_TEMPLATE_DESC_RE = re.compile(
+    r"\b(?:bilingual|markdown|glossary|terminology|term|verification|audit|quality|"
+    r"manual\s+review|missing\s+information|parse|case|output|translation|translated|"
+    r"evidence|provenance|uncertainty|change|deliverable|artifact)\b.*"
+    r"\b(?:translation|text|markdown|json|path|file|list|table|entries|items|report|"
+    r"summary|metrics|status|object|dict|array|pairs|units|flag|boolean|checklist|"
+    r"map|result|records|log|string|value|field|output)\b",
+    re.IGNORECASE,
+)
+
+_EN_FINITE_PROSE_RE = re.compile(
+    r"\b(?:is|are|was|were|has|have|had|achieved|yielded|observed|measured|translated|verified|found|showed)\b",
+    re.IGNORECASE,
+)
+
+_ZH_TEMPLATE_TOPIC_RE = re.compile(
+    r"(?:术语|词汇|双语|翻译|译文|核验|审计|质量|复核|审核|人工|缺失|不确定|解析|任务|输出|交付|证据|溯源|变更|修改|Markdown|JSON|CSV)",
+    re.IGNORECASE,
+)
+_ZH_TEMPLATE_TYPE_RE = re.compile(
+    r"(?:列表|路径|文件路径|对象|字典|数组|文本|字符串|布尔值|标志|表格|对照表|报告|摘要|状态|说明|清单|条目|字段|结果|映射)$"
+)
+
+_CONTRACT_SCHEMA_META_KEYS = {
+    "required", "required_fields", "properties", "fields",
+    "$schema", "title", "description", "additionalProperties",
+}
+
+_VALID_EMPTY_LIST_FIELDS = {
+    "uncertainty", "uncertainties", "change_records", "change_log", "revisions",
+    "warnings", "limitations", "issues", "missing_information",
+    "manual_review", "review_items", "citations",
+}
+
+_GLOSSARY_LIST_FIELDS = {
+    "glossary", "terminology", "terminology_table", "glossary_table",
+    "term_table", "terms", "locked_terms",
+}
+
+
 def _is_placeholder_value(val: Any) -> bool:
+    """Detect unfilled template placeholders while strictly preserving real literal evaluation tokens."""
     if val is None:
         return True
+    if isinstance(val, bool):
+        return False
     if val == "" or val == [] or val == {}:
         return True
-    if isinstance(val, str) and val.strip().upper() in ("TBD", "TODO", "<FILL>", "STRING", "NONE", "NULL"):
-        return True
+    if isinstance(val, list):
+        return all(_is_placeholder_value(item) for item in val)
+    if isinstance(val, dict):
+        return all(_is_placeholder_value(v) for v in val.values())
+    if isinstance(val, str):
+        s = val.strip()
+        if not s:
+            return True
+        if s.upper() in _PLACEHOLDER_SENTINELS:
+            return True
+        if s in ("...", "…", "……", "---"):
+            return True
+        if re.fullmatch(r"<[^<>]{1,120}>", s):
+            return True
+        if re.fullmatch(r"\{\{[^{}]{1,120}\}\}", s):
+            return True
+        if re.fullmatch(r"\[(?:TODO|TBD|FILL|PLACEHOLDER|STRING|待填|待补充)[^\]]*\]", s, re.I):
+            return True
+        # Pipe-delimited enum spec (e.g. "completed|partial|blocked"), excluding Markdown table rows "| a | b |"
+        if "|" in s and not s.startswith("|") and not s.endswith("|") and len(s) <= 160:
+            parts = [p.strip() for p in s.split("|")]
+            if len(parts) >= 2 and all(
+                0 < len(p) <= 32 and re.fullmatch(r"[A-Za-z0-9_\u4e00-\u9fff\- ]+", p)
+                for p in parts
+            ):
+                return True
+        # Never treat concrete filesystem paths, digits/measurements, or hyphen/underscore evaluator slugs as placeholders
+        if s.startswith("/") or re.match(r"^[A-Za-z]:[\\/]", s):
+            return False
+        if re.fullmatch(r"[A-Za-z0-9]+(?:[-_][A-Za-z0-9]+)+", s):
+            return False
+        if re.search(r"\d", s) or "=" in s or "%" in s:
+            return False
+        # EN descriptive schema template strings (e.g. "bilingual markdown translation", "path to glossary")
+        if len(s) <= 120 and not re.search(r"[\u4e00-\u9fff]", s):
+            clean_en = s.rstrip(".")
+            if _EN_TEMPLATE_PREFIX_RE.match(clean_en):
+                return True
+            words = re.findall(r"[A-Za-z]+", clean_en)
+            if 2 <= len(words) <= 9 and _EN_TEMPLATE_DESC_RE.search(clean_en) and not _EN_FINITE_PROSE_RE.search(clean_en):
+                return True
+        # ZH descriptive schema template strings (e.g. "术语表列表", "双语对照翻译文本", "翻译质量核验报告")
+        if len(s) <= 40 and re.search(r"[\u4e00-\u9fff]", s):
+            if "。" not in s and "：" not in s and ":" not in s:
+                if _ZH_TEMPLATE_TOPIC_RE.search(s) and _ZH_TEMPLATE_TYPE_RE.search(s):
+                    return True
     return False
 
 
 def _choose_typed_alias(template_val: Any, options: Dict[str, Any]) -> Any:
-    """Pick list/dict/str representation matching the output_contract placeholder type."""
+    """Pick list/dict/str/bool representation matching the output_contract placeholder type."""
+    if isinstance(template_val, bool) and "bool" in options and options["bool"] is not None:
+        return options["bool"]
     if isinstance(template_val, list) and "list" in options and options["list"] is not None:
         return options["list"]
     if isinstance(template_val, dict) and "dict" in options and options["dict"] is not None:
         return options["dict"]
     if isinstance(template_val, str) and "str" in options and options["str"] is not None:
         return options["str"]
-    for pref in ("default", "str", "dict", "list"):
+    for pref in ("default", "bool", "str", "dict", "list"):
         if pref in options and options[pref] is not None:
             return options[pref]
     return None
+
+
+def _extract_contract_declared_fields(output_contract: Any) -> List[str]:
+    """Extract all concrete data field names declared by dict-shaped, schema-shaped, or list-shaped output_contract."""
+    declared: List[str] = []
+    if isinstance(output_contract, list):
+        for item in output_contract:
+            if isinstance(item, str) and item.strip():
+                declared.append(item.strip())
+            elif isinstance(item, dict):
+                fname = item.get("name") or item.get("field")
+                if isinstance(fname, str) and fname.strip():
+                    declared.append(fname.strip())
+    elif isinstance(output_contract, dict):
+        is_schema = any(k in output_contract for k in ("properties", "fields", "required", "required_fields", "$schema"))
+        meta_skip = set(_CONTRACT_SCHEMA_META_KEYS)
+        if is_schema:
+            meta_skip.add("type")
+        for k in output_contract.keys():
+            if isinstance(k, str) and k not in meta_skip:
+                declared.append(k)
+        for holder in ("properties", "fields"):
+            props = output_contract.get(holder)
+            if isinstance(props, dict):
+                for fname in props.keys():
+                    if isinstance(fname, str) and fname.strip():
+                        declared.append(fname.strip())
+        for req_key in ("required_fields", "required"):
+            req_list = output_contract.get(req_key)
+            if isinstance(req_list, list):
+                for fname in req_list:
+                    if isinstance(fname, str) and fname.strip():
+                        declared.append(fname.strip())
+    return _dedupe_preserve(declared)
+
+
+def find_contract_placeholder_leaks(
+    payload: Dict[str, Any],
+    output_contract: Any = None,
+) -> List[str]:
+    """Detect any unresolved template placeholders remaining on contract-declared fields.
+
+    Distinguishes legitimately empty lists (e.g. uncertainty: [], change_records: [], warnings: [])
+    from unfilled placeholders (None, '', ['string'], [{}], 'TBD', 'completed|partial|blocked', etc.),
+    and never flags real literal evaluation tokens (e.g. 'preserve-me-exact', 'keep-exact-v2').
+    """
+    if not isinstance(payload, dict):
+        return []
+    contract = output_contract if output_contract is not None else payload.get("output_contract")
+    declared = _extract_contract_declared_fields(contract)
+    if not declared:
+        return []
+
+    leaks: List[str] = []
+    has_zero_locked_terms = (
+        isinstance(payload.get("glossary_summary"), dict)
+        and payload["glossary_summary"].get("locked_terms") == []
+    )
+    for field_name in declared:
+        if field_name not in payload:
+            leaks.append(field_name)
+            continue
+        val = payload[field_name]
+        low_name = field_name.lower()
+        # Allow legitimately empty lists for audit/review/uncertainty/change fields (and empty glossary when 0 terms exist)
+        if val == []:
+            if low_name in _VALID_EMPTY_LIST_FIELDS:
+                continue
+            if low_name in _GLOSSARY_LIST_FIELDS and has_zero_locked_terms:
+                continue
+        if _is_placeholder_value(val):
+            leaks.append(field_name)
+    return _dedupe_preserve(leaks)
 
 
 def preserve_output_contract(
@@ -783,9 +1058,9 @@ def preserve_output_contract(
     """Build final result.json preserving ALL original output_contract fields and case_id.
 
     Rules:
-    - Never drop any key declared in case.json['output_contract'] (or its required_fields).
-    - Auto-map semantic contract aliases (type-aware: list/dict/str) so no contract field
-      is left null/empty when real pipeline data exists.
+    - Never drop any key declared in case.json['output_contract'] (dict, list, required, required_fields, properties/fields).
+    - Auto-map semantic contract aliases (type-aware: list/dict/str/bool) so no contract field
+      is left null/empty/placeholder when real pipeline data exists.
     - Apply explicit `--contract-values` overrides cleanly so task-specific answers land exact.
     - Preserve literal non-placeholder evaluator tokens untouched.
     - Always preserve exact case_id from case.json and honest status/sources/uncertainty/change_records.
@@ -795,36 +1070,52 @@ def preserve_output_contract(
     contract = case_data.get("output_contract")
     contract_templates: Dict[str, Any] = {}
 
-    if isinstance(contract, dict):
+    if isinstance(contract, list):
+        for item in contract:
+            if isinstance(item, str) and item.strip():
+                fname = item.strip()
+                if fname not in result:
+                    result[fname] = None
+                    contract_templates[fname] = None
+            elif isinstance(item, dict):
+                fname = item.get("name") or item.get("field")
+                if isinstance(fname, str) and fname.strip() and fname.strip() not in result:
+                    st = str(item.get("type", "")).lower()
+                    t_hint: Any = [] if st == "array" else ({} if st == "object" else ("" if st == "string" else None))
+                    result[fname.strip()] = copy.deepcopy(t_hint)
+                    contract_templates[fname.strip()] = copy.deepcopy(t_hint)
+    elif isinstance(contract, dict):
         for k, v in contract.items():
             result[k] = copy.deepcopy(v)
             contract_templates[k] = copy.deepcopy(v)
-        req_fields = contract.get("required_fields")
-        if isinstance(req_fields, list):
-            for field_name in req_fields:
-                if isinstance(field_name, str) and field_name not in result:
-                    result[field_name] = None
-                    contract_templates[field_name] = None
+        # Parse properties/fields first so declared JSON Schema types are preserved before required defaults
         for schema_holder in ("properties", "fields"):
             props = contract.get(schema_holder)
             if isinstance(props, dict):
                 for field_name, spec in props.items():
                     if isinstance(field_name, str) and field_name not in result:
-                        t_hint: Any = None
+                        t_hint = None
                         if isinstance(spec, dict):
                             st = str(spec.get("type", "")).lower()
-                            t_hint = [] if st == "array" else ({} if st == "object" else "")
+                            t_hint = [] if st == "array" else ({} if st == "object" else ("" if st == "string" else None))
                         result[field_name] = copy.deepcopy(t_hint)
                         contract_templates[field_name] = copy.deepcopy(t_hint)
+        for req_key in ("required_fields", "required"):
+            req_fields = contract.get(req_key)
+            if isinstance(req_fields, list):
+                for field_name in req_fields:
+                    if isinstance(field_name, str) and field_name not in result:
+                        result[field_name] = None
+                        contract_templates[field_name] = None
 
     # Merge payload fields (concrete pipeline outputs override template placeholders)
     for k, v in payload.items():
-        if k == "output_contract" and isinstance(contract, dict):
+        if k == "output_contract" and isinstance(contract, (dict, list)):
             result[k] = copy.deepcopy(contract)
         else:
             result[k] = copy.deepcopy(v)
 
-    # Type-aware semantic alias mapping for all declared contract fields still empty/null
+    # Type-aware semantic alias mapping for all declared contract fields still empty/null/placeholder
     ctx = alias_context or {}
     deliv = payload.get("deliverables") or {}
     bilingual_md = deliv.get("bilingual_markdown")
@@ -834,6 +1125,7 @@ def preserve_output_contract(
     audit_md = deliv.get("audit_report_markdown")
     summary_text = payload.get("summary")
     audit_metrics = payload.get("audit_metrics")
+    verification_obj = payload.get("verification")
     glossary_summary = payload.get("glossary_summary")
     sources_val = payload.get("sources") or []
     uncertainty_val = payload.get("uncertainty") or []
@@ -842,6 +1134,11 @@ def preserve_output_contract(
     glossary_list = ctx.get("glossary_list")
     manual_review_list = ctx.get("manual_review_list")
     evidence_list = ctx.get("evidence_list") or sources_val
+    parse_status_val = payload.get("parse_status")
+    case_status_val = payload.get("case_status") or payload.get("status")
+    needs_human_review_val = ctx.get("needs_human_review")
+    if needs_human_review_val is None:
+        needs_human_review_val = bool(manual_review_list or uncertainty_val or case_status_val != "completed")
 
     semantic_aliases: Dict[str, Dict[str, Any]] = {
         "translation": {
@@ -855,6 +1152,18 @@ def preserve_output_contract(
             "list": compact_pairs,
             "dict": {"markdown": bilingual_md, "json": bilingual_json, "summary": summary_text},
             "default": bilingual_md,
+        },
+        "bilingual": {
+            "str": bilingual_md,
+            "list": compact_pairs,
+            "dict": {"markdown": bilingual_md, "json": bilingual_json, "summary": summary_text},
+            "default": bilingual_md,
+        },
+        "translation_result": {
+            "str": bilingual_md or summary_text,
+            "list": compact_pairs,
+            "dict": {"markdown": bilingual_md, "json": bilingual_json, "summary": summary_text},
+            "default": bilingual_md or summary_text,
         },
         "translated_text": {"str": bilingual_md or summary_text, "default": bilingual_md or summary_text},
         "translated_document": {"str": bilingual_md or summary_text, "default": bilingual_md or summary_text},
@@ -882,13 +1191,36 @@ def preserve_output_contract(
             "str": glossary_md,
             "default": glossary_summary,
         },
+        "terminology_table": {
+            "list": glossary_list,
+            "dict": glossary_summary,
+            "str": glossary_md,
+            "default": glossary_list,
+        },
+        "glossary_table": {
+            "list": glossary_list,
+            "dict": glossary_summary,
+            "str": glossary_md,
+            "default": glossary_list,
+        },
+        "term_table": {
+            "list": glossary_list,
+            "dict": glossary_summary,
+            "str": glossary_md,
+            "default": glossary_list,
+        },
         "terms": {"list": glossary_list, "dict": glossary_summary, "str": glossary_md, "default": glossary_list},
         "locked_terms": {"list": glossary_list, "dict": glossary_summary, "default": glossary_list},
         "quality_report": {"dict": audit_metrics, "str": audit_md, "default": audit_metrics},
         "audit": {"dict": audit_metrics, "str": audit_md, "default": audit_metrics},
         "audit_report": {"dict": audit_metrics, "str": audit_md, "default": audit_metrics},
+        "audit_summary": {"dict": audit_metrics, "str": audit_md or summary_text, "default": audit_metrics},
         "quality_metrics": {"dict": audit_metrics, "default": audit_metrics},
-        "verification": {"dict": audit_metrics, "str": audit_md, "default": audit_metrics},
+        "verification": {"dict": verification_obj or audit_metrics, "str": audit_md, "default": verification_obj or audit_metrics},
+        "verification_report": {"dict": verification_obj or audit_metrics, "str": audit_md, "default": verification_obj or audit_metrics},
+        "needs_human_review": {"bool": needs_human_review_val, "default": needs_human_review_val},
+        "parse_status": {"str": parse_status_val, "default": parse_status_val},
+        "case_status": {"str": case_status_val, "default": case_status_val},
         "manual_review": {
             "list": manual_review_list,
             "str": checklist_md,
@@ -909,7 +1241,21 @@ def preserve_output_contract(
         "uncertainties": {"list": uncertainty_val, "default": uncertainty_val},
         "limitations": {"list": uncertainty_val, "default": uncertainty_val},
         "issues": {"list": uncertainty_val, "default": uncertainty_val},
+        "missing_information": {
+            "list": uncertainty_val,
+            "str": "; ".join(str(x.get("detail", "")) for x in uncertainty_val[:5]) if uncertainty_val else "None",
+            "default": uncertainty_val,
+        },
         "evidence": {"list": evidence_list, "default": evidence_list},
+        "evidence_map": {
+            "list": evidence_list,
+            "dict": {"anchor_samples": evidence_list, "sources": sources_val},
+            "default": evidence_list,
+        },
+        "document_structure": {
+            "dict": payload.get("document_structure"),
+            "default": payload.get("document_structure"),
+        },
         "provenance": {"list": sources_val, "default": sources_val},
         "citations": {"list": evidence_list, "default": evidence_list},
         "change_log": {"list": changes_val, "default": changes_val},

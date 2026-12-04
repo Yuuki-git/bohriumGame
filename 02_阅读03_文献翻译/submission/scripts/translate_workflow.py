@@ -16,6 +16,7 @@ import argparse
 import json
 import subprocess
 import sys
+sys.dont_write_bytecode = True
 from pathlib import Path
 from typing import List
 
@@ -27,7 +28,7 @@ from common import read_json
 
 
 def _run_py(script_name: str, extra_args: List[str]) -> int:
-    cmd = [sys.executable, str(SCRIPT_DIR / script_name)] + extra_args
+    cmd = [sys.executable, "-B", str(SCRIPT_DIR / script_name)] + extra_args
     proc = subprocess.run(cmd)
     return proc.returncode
 

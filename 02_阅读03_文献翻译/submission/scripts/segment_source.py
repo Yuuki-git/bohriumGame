@@ -15,6 +15,7 @@ import json
 import re
 import subprocess
 import sys
+sys.dont_write_bytecode = True
 import warnings
 import xml.etree.ElementTree as ET
 from collections import Counter
@@ -379,6 +380,7 @@ def extract_pdf_pymupdf(path: Path, enable_ocr: bool = False) -> Tuple[List[Dict
     meta = {
         "backend": "pymupdf",
         "page_count": page_count,
+        "paginated": True,
         "body_font_size": body_font,
         "stripped_headers_footers": stripped_headers_footers,
         "page_diagnostics": page_diagnostics,
@@ -426,7 +428,7 @@ def extract_pdf_fallback(path: Path) -> Tuple[List[Dict[str, Any]], Dict[str, An
                             "quality_flags": [],
                         })
                 diags.append({"page": pno, "layout": "fallback_pdfplumber", "total_chars": len(txt)})
-            return blocks, {"backend": "pdfplumber", "page_count": len(pdf.pages), "body_font_size": 10.0, "page_diagnostics": diags}
+            return blocks, {"backend": "pdfplumber", "page_count": len(pdf.pages), "paginated": True, "body_font_size": 10.0, "page_diagnostics": diags}
     except Exception:
         pass
 
@@ -475,7 +477,7 @@ def extract_pdf_fallback(path: Path) -> Tuple[List[Dict[str, Any]], Dict[str, An
                         "quality_flags": [],
                     })
             diags.append({"page": pno, "layout": "fallback_pdftotext", "total_chars": len(ptxt)})
-        return blocks, {"backend": "pdftotext", "page_count": len(pages), "body_font_size": 10.0, "page_diagnostics": diags}
+        return blocks, {"backend": "pdftotext", "page_count": len(pages), "paginated": True, "body_font_size": 10.0, "page_diagnostics": diags}
     except Exception:
         pass
 
@@ -516,7 +518,7 @@ def extract_pdf_fallback(path: Path) -> Tuple[List[Dict[str, Any]], Dict[str, An
                     "quality_flags": [],
                 })
         diags.append({"page": pno, "layout": "fallback_pypdf", "total_chars": len(txt)})
-    return blocks, {"backend": "pypdf", "page_count": len(reader.pages), "body_font_size": 10.0, "page_diagnostics": diags}
+    return blocks, {"backend": "pypdf", "page_count": len(reader.pages), "paginated": True, "body_font_size": 10.0, "page_diagnostics": diags}
 
 
 def _extract_markdown_from_string(raw: str, page: int = 1) -> List[Dict[str, Any]]:
@@ -645,7 +647,7 @@ def _extract_markdown_from_string(raw: str, page: int = 1) -> List[Dict[str, Any
 def extract_markdown_or_text(path: Path) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
     """Extract structured blocks from Markdown or plain text files preserving headings, tables, equations."""
     blocks = _extract_markdown_from_string(read_text(path), page=1)
-    return blocks, {"backend": "markdown_text", "page_count": 1, "body_font_size": 10.0, "page_diagnostics": []}
+    return blocks, {"backend": "markdown_text", "page_count": 1, "paginated": False, "body_font_size": 10.0, "page_diagnostics": []}
 
 
 def extract_docx(path: Path) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
@@ -702,7 +704,7 @@ def extract_docx(path: Path) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
                     "quality_flags": [],
                 })
 
-    return blocks, {"backend": "python-docx", "page_count": 1, "body_font_size": 10.0, "page_diagnostics": []}
+    return blocks, {"backend": "python-docx", "page_count": 1, "paginated": False, "body_font_size": 10.0, "page_diagnostics": []}
 
 
 class _SimpleHTMLBlockParser(html.parser.HTMLParser):
@@ -797,7 +799,7 @@ class _SimpleHTMLBlockParser(html.parser.HTMLParser):
 def extract_html(path: Path) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
     parser = _SimpleHTMLBlockParser()
     parser.feed(read_text(path))
-    return parser.blocks, {"backend": "html_parser", "page_count": 1, "body_font_size": 10.0, "page_diagnostics": []}
+    return parser.blocks, {"backend": "html_parser", "page_count": 1, "paginated": False, "body_font_size": 10.0, "page_diagnostics": []}
 
 
 def _local_tag(tag: str) -> str:
@@ -1057,7 +1059,7 @@ def extract_xml_article(path: Path) -> Tuple[List[Dict[str, Any]], Dict[str, Any
             elif tag in ("p", "paragraph", "text", "content", "abstract"):
                 _add(_render_xml_inline(el), "abstract" if tag == "abstract" else "paragraph", source_id=el.attrib.get("id"))
 
-    return blocks, {"backend": "jats_xml", "page_count": 1, "body_font_size": 10.0, "page_diagnostics": []}
+    return blocks, {"backend": "jats_xml", "page_count": 1, "paginated": False, "body_font_size": 10.0, "page_diagnostics": []}
 
 
 def extract_json_article(path: Path) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
@@ -1066,6 +1068,7 @@ def extract_json_article(path: Path) -> Tuple[List[Dict[str, Any]], Dict[str, An
     blocks: List[Dict[str, Any]] = []
     idx = 0
     max_page = 1
+    has_explicit_pages = False
     last_emitted_section: Optional[str] = None
 
     def _normalize_type(raw_type: Optional[str]) -> Optional[str]:
@@ -1123,12 +1126,15 @@ def extract_json_article(path: Path) -> Tuple[List[Dict[str, Any]], Dict[str, An
         blocks.append(blk)
 
     def _ingest_paragraph_item(item: Any, default_type: Optional[str] = "paragraph", default_page: int = 1) -> None:
-        nonlocal last_emitted_section
+        nonlocal last_emitted_section, has_explicit_pages
         if isinstance(item, str):
             _add(item, default_type, page=default_page)
             return
         if not isinstance(item, dict):
             return
+
+        if item.get("page") is not None or item.get("page_number") is not None:
+            has_explicit_pages = True
 
         sec_name = item.get("section") or item.get("section_title") or item.get("section_name") or item.get("heading")
         if isinstance(sec_name, list):
@@ -1155,8 +1161,10 @@ def extract_json_article(path: Path) -> Tuple[List[Dict[str, Any]], Dict[str, An
                 _ingest_paragraph_item(sub_p, default_type=default_type, default_page=page_val)
 
     def _ingest_section(sec: Dict[str, Any], depth: int = 2) -> None:
-        nonlocal last_emitted_section
+        nonlocal last_emitted_section, has_explicit_pages
         heading = sec.get("heading") or sec.get("title") or sec.get("name") or sec.get("section")
+        if sec.get("page") is not None or sec.get("page_number") is not None:
+            has_explicit_pages = True
         page_val = int(sec.get("page") or sec.get("page_number") or 1)
         if isinstance(heading, str) and heading.strip():
             _add(heading.strip(), "heading", page=page_val, hlevel=depth, source_id=str(sec.get("id")) if sec.get("id") else None)
@@ -1174,7 +1182,7 @@ def extract_json_article(path: Path) -> Tuple[List[Dict[str, Any]], Dict[str, An
                 _ingest_section(sub_sec, depth=min(6, depth + 1))
 
     def _ingest_doc(obj: Any) -> None:
-        nonlocal last_emitted_section
+        nonlocal last_emitted_section, has_explicit_pages
         if isinstance(obj, list):
             for item in obj:
                 _ingest_paragraph_item(item, default_type="paragraph")
@@ -1206,6 +1214,8 @@ def extract_json_article(path: Path) -> Tuple[List[Dict[str, Any]], Dict[str, An
                     _ingest_paragraph_item(p, default_type="paragraph")
 
         if isinstance(obj.get("pages"), list):
+            if obj["pages"]:
+                has_explicit_pages = True
             for pg_i, pg in enumerate(obj["pages"], start=1):
                 if isinstance(pg, str):
                     for para in re.split(r"\n\s*\n", pg):
@@ -1229,17 +1239,20 @@ def extract_json_article(path: Path) -> Tuple[List[Dict[str, Any]], Dict[str, An
                     if isinstance(item, str):
                         _add(item, cap_type)
                     elif isinstance(item, dict):
+                        if item.get("page") is not None or item.get("page_number") is not None:
+                            has_explicit_pages = True
                         lbl = str(item.get("label") or item.get("id") or "").strip()
                         cap = str(item.get("caption") or item.get("text") or item.get("title") or "").strip()
                         combined = f"{lbl}. {cap}".strip(". ") if lbl and lbl not in cap else cap
+                        item_page = int(item.get("page") or item.get("page_number") or 1)
                         if combined:
-                            _add(combined, cap_type, page=int(item.get("page") or 1), source_id=str(item.get("id")) if item.get("id") else None)
+                            _add(combined, cap_type, page=item_page, source_id=str(item.get("id")) if item.get("id") else None)
                         if isinstance(item.get("headers"), list) and item["headers"]:
-                            _add("| " + " | ".join(str(h) for h in item["headers"]) + " |", "table_header", page=int(item.get("page") or 1))
+                            _add("| " + " | ".join(str(h) for h in item["headers"]) + " |", "table_header", page=item_page)
                         if isinstance(item.get("rows"), list):
                             for r in item["rows"]:
                                 if isinstance(r, list):
-                                    _add("| " + " | ".join(str(c) for c in r) + " |", "table_row", page=int(item.get("page") or 1))
+                                    _add("| " + " | ".join(str(c) for c in r) + " |", "table_row", page=item_page)
 
         if isinstance(obj.get("references"), list) and obj["references"]:
             _add("References", "heading", hlevel=2)
@@ -1268,7 +1281,7 @@ def extract_json_article(path: Path) -> Tuple[List[Dict[str, Any]], Dict[str, An
                     break
 
     _ingest_doc(data)
-    return blocks, {"backend": "json_article", "page_count": max_page, "body_font_size": 10.0, "page_diagnostics": []}
+    return blocks, {"backend": "json_article", "page_count": max_page, "paginated": has_explicit_pages, "body_font_size": 10.0, "page_diagnostics": []}
 
 
 def _classify_block_type(

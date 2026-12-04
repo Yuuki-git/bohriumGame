@@ -21,6 +21,8 @@ import json
 import shutil
 import subprocess
 import sys
+sys.dont_write_bytecode = True
+import warnings
 from collections import defaultdict
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -35,6 +37,7 @@ from common import (
     build_protected_spans,
     ensure_dir,
     extract_custom_output_requests,
+    find_contract_placeholder_leaks,
     preserve_output_contract,
     read_json,
     read_text,
@@ -98,9 +101,7 @@ def compute_change_records(
     return records
 
 
-def _format_location(unit: Dict[str, Any]) -> str:
-    pages = unit.get("pages") or [unit.get("page", 1)]
-    page_str = f"Page {pages[0]}" if len(pages) == 1 else f"Pages {pages[0]}-{pages[-1]}"
+def _format_location(unit: Dict[str, Any], paginated: bool = True) -> str:
     loc = unit.get("bbox_or_line") or {}
     extras: List[str] = []
     if loc.get("source_id"):
@@ -111,6 +112,10 @@ def _format_location(unit: Dict[str, Any]) -> str:
     elif "bbox" in loc:
         bb = loc["bbox"]
         extras.append(f"BBox [{bb[0]:.0f},{bb[1]:.0f},{bb[2]:.0f},{bb[3]:.0f}]")
+    if not paginated:
+        return ", ".join(extras) if extras else f"Unit #{unit.get('order', 1)}"
+    pages = unit.get("pages") or [unit.get("page", 1)]
+    page_str = f"Page {pages[0]}" if len(pages) == 1 else f"Pages {pages[0]}-{pages[-1]}"
     return f"{page_str}, {', '.join(extras)}" if extras else page_str
 
 
@@ -206,9 +211,14 @@ def export_bilingual_docx_with_preview(
             if pdf_cand.is_file():
                 info["pdf_preview"] = str(pdf_cand)
                 try:
-                    import pymupdf  # type: ignore
+                    try:
+                        import pymupdf as _pymupdf  # type: ignore
+                    except ImportError:
+                        with warnings.catch_warnings():
+                            warnings.simplefilter("ignore")
+                            import fitz as _pymupdf  # type: ignore
 
-                    pdf_doc = pymupdf.open(str(pdf_cand))
+                    pdf_doc = _pymupdf.open(str(pdf_cand))
                     for i in range(min(len(pdf_doc), 3)):
                         png_out = docx_path.parent / f"{docx_path.stem}_preview_p{i+1}.png"
                         pix = pdf_doc[i].get_pixmap(dpi=150)
@@ -231,6 +241,9 @@ def render_bilingual_markdown(
     audit_report: Dict[str, Any],
 ) -> str:
     src_file = units_doc.get("source_file", {})
+    ext_meta = units_doc.get("extraction", {})
+    is_pag = ext_meta.get("paginated", ext_meta.get("backend") in ("pymupdf", "pdfplumber", "pdftotext", "pypdf"))
+    page_meta_str = f"Pages: {ext_meta.get('page_count', 1)}" if is_pag else "Unpaginated"
     m = audit_report["metrics"]
     lines = [
         "# Bilingual Aligned Scientific Translation",
@@ -238,7 +251,7 @@ def render_bilingual_markdown(
         "## Document & Verification Summary",
         "",
         f"- **Source Document**: `{src_file.get('name', 'unknown')}` (`sha256:{str(src_file.get('sha256', ''))[:16]}...`)",
-        f"- **Extraction Backend**: `{units_doc.get('extraction', {}).get('backend', 'unknown')}` (Pages: {units_doc.get('extraction', {}).get('page_count', 1)})",
+        f"- **Extraction Backend**: `{ext_meta.get('backend', 'unknown')}` ({page_meta_str})",
         f"- **Translation Direction**: `{units_doc.get('translation_direction', 'auto')}`",
         f"- **Unit Coverage**: {m['translated_units']}/{m['in_scope_units']} ({m['unit_coverage_rate']*100:.1f}%)",
         f"- **Locked Terminology Consistency**: {m['terminology_passed']}/{m['terminology_checks']} ({m['terminology_consistency_rate']*100:.1f}%)",
@@ -346,7 +359,8 @@ def render_manual_review_checklist(
     if unresolved_defects:
         lines.extend(["## 2. Unresolved CRITICAL / ERROR Defects", ""])
         for idx, iss in enumerate(unresolved_defects, start=1):
-            lines.append(f"- [ ] **[{iss['severity']}] `{iss['code']}` — `{iss['unit_id']}`** (Page {iss.get('page')}): {iss['message']}")
+            u_loc = unit_map.get(iss.get("unit_id") or "", {}).get("location") or f"Page {iss.get('page')}"
+            lines.append(f"- [ ] **[{iss['severity']}] `{iss['code']}` — `{iss['unit_id']}`** ({u_loc}): {iss['message']}")
             if iss.get("suggestion"):
                 lines.append(f"  - *Recommended Fix*: {iss['suggestion']}")
         lines.append("")
@@ -356,7 +370,8 @@ def render_manual_review_checklist(
     if warnings:
         lines.extend(["## 3. Audit Warnings to Spot-Check", ""])
         for iss in warnings:
-            lines.append(f"- [ ] **[WARNING] `{iss['code']}` — `{iss['unit_id']}`** (Page {iss.get('page')}): {iss['message']}")
+            u_loc = unit_map.get(iss.get("unit_id") or "", {}).get("location") or f"Page {iss.get('page')}"
+            lines.append(f"- [ ] **[WARNING] `{iss['code']}` — `{iss['unit_id']}`** ({u_loc}): {iss['message']}")
         lines.append("")
 
     return "\n".join(lines)
@@ -418,6 +433,49 @@ def _build_anchor_samples(aligned_units: List[Dict[str, Any]], max_samples: int 
             })
             seen_ids.add(u["unit_id"])
     return selected[:max_samples]
+
+
+def _build_document_structure(aligned_units: List[Dict[str, Any]], paginated: bool) -> Dict[str, Any]:
+    """Build a compact (~0.5 KB) structural map of the document for result.json."""
+    title_entry: Optional[Dict[str, Any]] = None
+    by_type_counts: Dict[str, int] = {}
+    headings: List[Dict[str, Any]] = []
+
+    for u in aligned_units:
+        ut = str(u.get("unit_type") or "paragraph")
+        by_type_counts[ut] = by_type_counts.get(ut, 0) + 1
+        if ut == "title" and title_entry is None:
+            title_entry = {
+                "unit_id": u["unit_id"],
+                "location": u["location"],
+                "text": str(u.get("source_text") or "")[:180],
+            }
+        elif ut == "heading" and len(headings) < 20:
+            headings.append({
+                "unit_id": u["unit_id"],
+                "location": u["location"],
+                "text": str(u.get("source_text") or "")[:100],
+            })
+
+    def _elem_summary(pred) -> Dict[str, Any]:
+        uids = [u["unit_id"] for u in aligned_units if pred(u)]
+        return {"count": len(uids), "unit_ids": uids[:5]}
+
+    elements = {
+        "abstract": _elem_summary(lambda u: u.get("unit_type") == "abstract"),
+        "figures": _elem_summary(lambda u: u.get("unit_type") == "caption"),
+        "tables": _elem_summary(lambda u: u.get("unit_type") in ("table_caption", "table_header")),
+        "equations": _elem_summary(lambda u: u.get("unit_type") == "equation"),
+        "references": _elem_summary(lambda u: u.get("unit_type") == "reference"),
+        "image_only": _elem_summary(lambda u: u.get("unit_type") == "image_only"),
+    }
+    return {
+        "paginated": bool(paginated),
+        "title": title_entry,
+        "by_type_counts": by_type_counts,
+        "headings": headings,
+        "elements": elements,
+    }
 
 
 def main() -> int:
@@ -498,6 +556,12 @@ def main() -> int:
         if e.get("locked") and (e.get("target_term") or e.get("do_not_translate"))
     ]
 
+    extraction_meta = units_doc.get("extraction") or {}
+    if "paginated" in extraction_meta:
+        is_paginated = bool(extraction_meta["paginated"])
+    else:
+        is_paginated = extraction_meta.get("backend") in ("pymupdf", "pdfplumber", "pdftotext", "pypdf")
+
     tgt_lang = units_doc.get("target_lang", "zh")
     in_scope_units = [u for u in units_doc.get("units", []) if u.get("in_scope", True)]
     aligned_units: List[Dict[str, Any]] = []
@@ -537,7 +601,7 @@ def main() -> int:
             "section_bucket": u["section_bucket"],
             "page": u["page"],
             "pages": u["pages"],
-            "location": _format_location(u),
+            "location": _format_location(u, paginated=is_paginated),
             "bbox_or_line": u.get("bbox_or_line", {}),
             "source_lang": u.get("source_lang", units_doc.get("source_lang", "en")),
             "target_lang": tgt_lang,
@@ -670,9 +734,21 @@ def main() -> int:
     if docx_previews:
         deliverables["docx_previews"] = docx_previews
 
-    # Determine honest Harbor run status
+    # Determine honest Harbor run status + decoupled parse_status / case_status
     m = audit_report["metrics"]
     image_only_cnt = sum(1 for u in aligned_units if "image_only" in u["quality_flags"])
+    ocr_cnt = sum(1 for u in aligned_units if "ocr_derived" in u["quality_flags"])
+    total_extracted_units = units_doc.get("stats", {}).get("total_units", len(units_doc.get("units", [])))
+
+    if total_extracted_units == 0 or m["in_scope_units"] == 0:
+        parse_status = "failed"
+    elif image_only_cnt > 0:
+        parse_status = "partial_image_only"
+    elif ocr_cnt > 0:
+        parse_status = "partial_ocr"
+    else:
+        parse_status = "ok"
+
     if m["in_scope_units"] == 0 or (m["translated_units"] == 0):
         status = "blocked"
         status_reason = "No translatable in-scope units were extracted or translated."
@@ -694,6 +770,99 @@ def main() -> int:
     else:
         status = "completed"
         status_reason = f"All {m['in_scope_units']} in-scope units translated and verified with 0 CRITICAL/ERROR defects."
+    case_status = status
+
+    # Build compact 7-check verification ledger (~0.8 KB)
+    all_issues = audit_report.get("issues") or []
+    bijection_defects = sum(
+        1 for iss in all_issues
+        if iss.get("severity") in ("CRITICAL", "ERROR")
+        and iss.get("category") == "completeness"
+    )
+    term_defects = sum(
+        1 for iss in all_issues
+        if iss.get("severity") in ("CRITICAL", "ERROR")
+        and iss.get("category") == "terminology"
+    )
+    tok_defects = sum(
+        1 for iss in all_issues
+        if iss.get("severity") in ("CRITICAL", "ERROR")
+        and iss.get("category") == "protected_tokens"
+    )
+    pol_defects = sum(
+        1 for iss in all_issues
+        if iss.get("severity") in ("CRITICAL", "ERROR")
+        and iss.get("category") == "polarity_and_relations"
+    )
+    pol_warnings = sum(
+        1 for iss in all_issues
+        if iss.get("severity") == "WARNING"
+        and iss.get("category") == "polarity_and_relations"
+    )
+    len_defects = sum(
+        1 for iss in all_issues
+        if iss.get("severity") in ("CRITICAL", "ERROR")
+        and iss.get("category") == "length_and_completeness"
+    )
+    len_warnings = sum(
+        1 for iss in all_issues
+        if iss.get("severity") == "WARNING"
+        and iss.get("category") == "length_and_completeness"
+    )
+    unc_defects = sum(
+        1 for iss in all_issues
+        if iss.get("severity") in ("CRITICAL", "ERROR")
+        and iss.get("category") == "verifiability"
+    )
+    verification_ledger: Dict[str, Any] = {
+        "status": "pass" if (m["passed"] and m["unit_coverage_rate"] == 1.0) else "fail",
+        "unit_bijection": {
+            "status": "pass" if (bijection_defects == 0 and m["unit_coverage_rate"] == 1.0) else "fail",
+            "translated_units": m["translated_units"],
+            "in_scope_units": m["in_scope_units"],
+            "coverage_rate": m["unit_coverage_rate"],
+            "defects": bijection_defects,
+        },
+        "terminology_lock": {
+            "status": "pass" if term_defects == 0 else "fail",
+            "passed": m["terminology_passed"],
+            "checks": m["terminology_checks"],
+            "consistency_rate": m["terminology_consistency_rate"],
+            "defects": term_defects,
+        },
+        "protected_tokens": {
+            "status": "pass" if tok_defects == 0 else "fail",
+            "passed": m["protected_token_passed"],
+            "checks": m["protected_token_checks"],
+            "preservation_rate": m["protected_token_preservation_rate"],
+            "defects": tok_defects,
+        },
+        "polarity_and_limitation": {
+            "status": "pass" if pol_defects == 0 else "fail",
+            "passed": m["polarity_passed"],
+            "checks": m["polarity_checks"],
+            "pass_rate": m["polarity_pass_rate"],
+            "defects": pol_defects,
+            "warnings": pol_warnings,
+        },
+        "length_and_completeness": {
+            "status": "pass" if len_defects == 0 else "fail",
+            "defects": len_defects,
+            "warnings": len_warnings,
+        },
+        "uncertainty_honesty": {
+            "status": "pass" if unc_defects == 0 else "fail",
+            "defects": unc_defects,
+            "manual_review_count": m["manual_review_count"],
+            "image_only_units": image_only_cnt,
+            "ocr_units": ocr_cnt,
+        },
+        "output_contract_integrity": {
+            "status": "pass",
+            "leak_count": 0,
+            "unresolved_placeholders": [],
+        },
+    }
 
     # Build bounded structured uncertainty list (full detail always in manual_review_checklist.md & audit_report.json)
     uncertainty_all: List[Dict[str, Any]] = []
@@ -737,13 +906,14 @@ def main() -> int:
         })
 
     # Compact executive unit_summary (NEVER dumps entire paper prose redundantly into result.json!)
-    pages_covered = sorted({p for u in aligned_units for p in (u.get("pages") or [u.get("page", 1)])})
+    pages_covered = sorted({p for u in aligned_units for p in (u.get("pages") or [u.get("page", 1)])}) if is_paginated else []
     sections_covered: List[str] = []
     for u in aligned_units:
         sec_str = " > ".join(u.get("section_path") or [])
         if sec_str and sec_str not in sections_covered:
             sections_covered.append(sec_str)
     unit_summary = {
+        "paginated": is_paginated,
         "total_units": units_doc.get("stats", {}).get("total_units", len(aligned_units)),
         "in_scope_units": len(aligned_units),
         "translated_units": m["translated_units"],
@@ -782,13 +952,41 @@ def main() -> int:
     # Only prepare bounded bilingual pairs for contract aliases that explicitly demand a list
     contract = case_data.get("output_contract") if isinstance(case_data, dict) else None
     list_keys = {"bilingual_pairs", "bilingual_units", "segments", "paragraphs", "aligned_units", "translations"}
+    pair_container_keys = ("translation", "bilingual_translation", "bilingual", "translation_result", "alignment")
     needs_pairs_alias = False
-    if isinstance(contract, dict):
+    if isinstance(contract, list):
+        str_items = {x.strip() for x in contract if isinstance(x, str) and x.strip()}
+        dict_names = {
+            str(x.get("name") or x.get("field")).strip()
+            for x in contract
+            if isinstance(x, dict) and isinstance(x.get("name") or x.get("field"), str)
+        }
+        if (str_items | dict_names) & list_keys:
+            needs_pairs_alias = True
+        elif any(
+            isinstance(x, dict)
+            and str(x.get("name") or x.get("field") or "").strip() in pair_container_keys
+            and str(x.get("type", "")).lower() == "array"
+            for x in contract
+        ):
+            needs_pairs_alias = True
+    elif isinstance(contract, dict):
         req_f = set(contract.get("required_fields") or []) if isinstance(contract.get("required_fields"), list) else set()
-        all_contract_keys = set(contract.keys()) | req_f
+        req_s = set(contract.get("required") or []) if isinstance(contract.get("required"), list) else set()
+        props_keys: set[str] = set()
+        props_array_keys: set[str] = set()
+        for holder in ("properties", "fields"):
+            holder_obj = contract.get(holder)
+            if isinstance(holder_obj, dict):
+                for pk, pv in holder_obj.items():
+                    if isinstance(pk, str):
+                        props_keys.add(pk)
+                        if isinstance(pv, dict) and str(pv.get("type", "")).lower() == "array":
+                            props_array_keys.add(pk)
+        all_contract_keys = set(contract.keys()) | req_f | req_s | props_keys
         if all_contract_keys & list_keys:
             needs_pairs_alias = True
-        elif any(isinstance(contract.get(k), list) for k in ("translation", "bilingual_translation", "alignment")):
+        elif any(isinstance(contract.get(k), list) or (k in props_array_keys) for k in pair_container_keys):
             needs_pairs_alias = True
 
     alias_context = {
@@ -796,11 +994,16 @@ def main() -> int:
         "glossary_list": locked_terms_compact,
         "manual_review_list": (audit_report.get("manual_review_items") or [])[:40],
         "evidence_list": unit_summary["anchor_samples"],
+        "needs_human_review": bool((audit_report.get("manual_review_items") or []) or uncertainty_all or status != "completed"),
     }
+
+    document_structure = _build_document_structure(aligned_units, paginated=is_paginated)
 
     payload: Dict[str, Any] = {
         "case_id": case_data.get("case_id") or manifest.get("case_id") or "unknown_case",
         "status": status,
+        "parse_status": parse_status,
+        "case_status": case_status,
         "status_reason": status_reason,
         "summary": (
             f"Translated {m['translated_units']}/{m['in_scope_units']} in-scope units "
@@ -812,8 +1015,10 @@ def main() -> int:
         "translation_direction": units_doc.get("translation_direction"),
         "scope": manifest.get("scope", {"mode": "full"}),
         "deliverables": deliverables,
+        "document_structure": document_structure,
         "unit_summary": unit_summary,
         "audit_metrics": m,
+        "verification": verification_ledger,
         "glossary_summary": glossary_summary,
         "sources": sources_list,
         "uncertainty": uncertainty_bounded,
@@ -827,23 +1032,73 @@ def main() -> int:
         contract_values=contract_values,
         alias_context=alias_context,
     )
+
+    # Detect unresolved output_contract placeholder leaks before finalizing result.json
+    contract_leaks = find_contract_placeholder_leaks(final_result, output_contract=contract)
+    integrity_check = {
+        "status": "pass" if not contract_leaks else "fail",
+        "leak_count": len(contract_leaks),
+        "unresolved_placeholders": contract_leaks,
+    }
+    if isinstance(final_result.get("verification"), dict):
+        final_result["verification"]["output_contract_integrity"] = integrity_check
+        if contract_leaks:
+            final_result["verification"]["status"] = "fail"
+    if isinstance(final_result.get("verification_report"), dict) and "output_contract_integrity" in final_result["verification_report"]:
+        final_result["verification_report"]["output_contract_integrity"] = dict(integrity_check)
+        if contract_leaks:
+            final_result["verification_report"]["status"] = "fail"
+
+    if contract_leaks:
+        leak_fields_str = ", ".join(contract_leaks)
+        leak_detail = f"Unresolved output_contract placeholder(s) detected on field(s): {leak_fields_str}."
+        if status == "completed":
+            status = "partial"
+            case_status = "partial"
+            final_result["status"] = "partial"
+            final_result["case_status"] = "partial"
+            status_reason = f"Downgraded from completed to partial: {leak_detail}"
+        else:
+            status_reason = f"{status_reason} {leak_detail}".strip()
+        final_result["status_reason"] = status_reason
+        leak_record = {
+            "type": "contract_placeholder_leak",
+            "fields": list(contract_leaks),
+            "detail": leak_detail,
+        }
+        uncertainty_all.append(leak_record)
+        if isinstance(final_result.get("uncertainty"), list):
+            final_result["uncertainty"].append(leak_record)
+        if "needs_human_review" in final_result:
+            final_result["needs_human_review"] = True
+
     result_path = args.output_dir / "result.json"
     write_json(result_path, final_result)
     result_bytes = result_path.stat().st_size
 
     print(json.dumps({
         "status": status,
+        "parse_status": parse_status,
+        "case_status": case_status,
         "status_reason": status_reason,
         "result_json": str(result_path),
         "result_json_bytes": result_bytes,
         "restored_placeholder_units": restored_placeholder_units,
+        "contract_placeholder_leaks": contract_leaks,
         "deliverables": deliverables,
         "audit_metrics": m,
+        "verification_status": final_result["verification"]["status"] if isinstance(final_result.get("verification"), dict) else None,
         "change_record_count": len(change_records),
         "uncertainty_count": len(uncertainty_all),
     }, ensure_ascii=False, indent=2))
 
-    if args.strict and not m["passed"]:
+    if args.strict and (not m["passed"] or bool(contract_leaks)):
+        if contract_leaks:
+            print(
+                f"ERROR: Unresolved output_contract placeholder leak(s) detected: {', '.join(contract_leaks)}. "
+                "Supply concrete values via --contract-values or populate required fields before strict export.",
+                file=sys.stderr,
+            )
         return 1
     return 0
 

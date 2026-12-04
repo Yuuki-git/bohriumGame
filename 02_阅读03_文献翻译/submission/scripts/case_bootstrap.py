@@ -479,6 +479,8 @@ def bootstrap_case(
     initial_payload = {
         "case_id": case_id,
         "status": "blocked" if not source_records else "partial",
+        "parse_status": "failed" if not source_records else "pending",
+        "case_status": "blocked" if not source_records else "partial",
         "status_reason": (
             "No source literature files or inline passages found in input directory."
             if not source_records

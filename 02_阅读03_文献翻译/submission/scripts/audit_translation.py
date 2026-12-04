@@ -16,6 +16,7 @@ import argparse
 import json
 import re
 import sys
+sys.dont_write_bytecode = True
 from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
@@ -30,6 +31,7 @@ from common import (
     build_protected_spans,
     extract_polarity_cues,
     extract_protected_tokens,
+    normalize_pvalue_str,
     read_json,
     restore_protected_spans,
     split_sentences,
@@ -58,9 +60,9 @@ _STRONG_STAT_NEG_ZH = re.compile(
 )
 
 _STRONG_NEG_EN = re.compile(
-    r"\b(?:did\s+not|does\s+not|do\s+not|was\s+not|were\s+not|is\s+not|are\s+not|"
+    r"\b(?:(?:did|does|do|was|were|is|are)\s+not\b(?!\s+only\b)|"
     r"cannot|can't|couldn't|didn't|doesn't|failed\s+to|fails?\s+to|never|without|"
-    r"neither|nor|no\s+longer|unable\s+to|absence\s+of|lack(?:s|ed|ing)?\s+of|free\s+of|not\s+only)\b",
+    r"neither|nor|no\s+longer|unable\s+to|absence\s+of|lack(?:s|ed|ing)?\s+of|free\s+of)\b",
     re.IGNORECASE,
 )
 _STRONG_NEG_ZH = re.compile(
@@ -68,10 +70,139 @@ _STRONG_NEG_ZH = re.compile(
 )
 
 _STRONG_LIM_EN = re.compile(
-    r"\b(?:only|solely|exclusively|except(?:\s+for)?|unless|restricted\s+to|limited\s+to|confined\s+to|at\s+most|at\s+least)\b",
+    r"(?<!not\s)\bonly\b|\b(?:solely|exclusively|except(?:\s+for)?|unless|restricted\s+to|limited\s+to|confined\s+to|at\s+most|at\s+least)\b",
     re.IGNORECASE,
 )
-_STRONG_LIM_ZH = re.compile(r"仅在|仅仅|仅|只|唯独|除非|除了|限于|局限于|至多|最多|至少|不超过|不低于")
+_STRONG_LIM_ZH = re.compile(r"仅在|仅仅|仅|只|唯独|唯有|方才|除非|除了|限于|局限于|至多|最多|至少|起码|不超过|不高于|不低于|不少于")
+
+_HEDGING_EN = re.compile(
+    r"\b(?:may|might|could|suggests?|suggested|suggesting|indicates?|indicated|indicating|"
+    r"likely|possibly|potentially|preliminary|appears?\s+to|seems?\s+to)\b",
+    re.IGNORECASE,
+)
+_HEDGING_ZH = re.compile(
+    r"可能|或许|也许|提示|暗示|倾向于|似乎|初步|潜在|有可能|大概|大约|推测|貌似|尚不清楚|有待"
+)
+_STRONG_ASSERT_SRC_EN = re.compile(
+    r"\b(?:confirms?|confirmed|confirming|proves?|proved|proven|proving|"
+    r"establishes?|established|establishing|demonstrates?|demonstrated|demonstrating)\b",
+    re.IGNORECASE,
+)
+_STRONG_ASSERT_TGT_EN = re.compile(
+    r"\b(?:proves?|proved|proven|confirms?|confirmed|establishes?|established|certainly)\b",
+    re.IGNORECASE,
+)
+_STRONG_ASSERT_ZH = re.compile(r"证实|证明|确证|必然")
+
+_TABLE_UNIT_ABBREVS = {
+    "wt", "vol", "at", "mol", "mmol", "umol", "nmol", "pmol", "nm", "um", "mm", "cm", "dm", "km",
+    "ml", "ul", "nl", "kg", "mg", "ug", "ng", "pg", "gpa", "mpa", "kpa", "hpa", "pa", "bar", "mbar",
+    "atm", "torr", "mmhg", "ghz", "mhz", "khz", "hz", "kw", "mw", "uw", "kv", "mv", "uv", "ma", "ua",
+    "na", "ms", "us", "ns", "ps", "fs", "min", "mins", "hr", "hrs", "sec", "ppm", "ppb", "ppt", "rpm",
+    "dpi", "kda", "da", "bp", "kb", "mb", "gb", "cfu", "pfu", "od", "sd", "se", "ci", "nd", "ns",
+    "ref", "refs", "fig", "figs", "tab", "eq", "et", "al", "vs", "avg", "std", "max", "rel", "abs",
+    "cat", "exp", "calc", "obs", "pred", "tot", "opt", "sim", "approx", "est", "temp", "conc", "eff",
+    "ph", "ev", "kev", "mev", "gev", "gflops", "flops", "fps", "auc", "acc", "mae", "mse", "rmse",
+}
+
+_EMAIL_RE = re.compile(r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}")
+_ORCID_RE = re.compile(r"\bORCID\b|orcid\.org/\d{4}-\d{4}-\d{4}-\d{3}[\dX]", re.IGNORECASE)
+_META_LABEL_RE = re.compile(
+    r"^(?:\*+|†|‡|§)?\s*(?:Correspondence|Corresponding\s+author|E-?mail(?:\s+address)?|"
+    r"DOI|ORCID|Received|Accepted|Published|Author\s+information|Affiliations?)\s*[:：.]",
+    re.IGNORECASE,
+)
+_CORRESP_INLINE_RE = re.compile(r"\b(?:Corresponding\s+author|Correspondence\s*(?:to)?\s*[:：]|E-?mail\s*(?:address)?\s*[:：])", re.IGNORECASE)
+_AFFIL_KEYWORD_RE = re.compile(
+    r"\b(?:Department\s+of|School\s+of|College\s+of|Faculty\s+of|Institute\s+of|"
+    r"Laboratory\s+of|Key\s+Laboratory|State\s+Key\s+Laboratory|University|Academy\s+of\s+Sciences|National\s+Laboratory)\b",
+    re.IGNORECASE,
+)
+_PROSE_VERB_RE = re.compile(
+    r"\b(?:we\s+(?:show|report|demonstrate|investigate|propose|present|study|found|observed)|"
+    r"this\s+(?:study|paper|work|article)|was\s+observed|were\s+measured|achieved|yielded|demonstrated|indicated|suggested)\b",
+    re.IGNORECASE,
+)
+_LOWER_CONNECTORS = {"and", "of", "for", "the", "in", "at", "on", "de", "van", "von", "la", "le", "da", "del", "der", "et", "al"}
+
+
+def _is_numeric_or_code_table_row(src_text: str) -> bool:
+    """Return True if a table_row contains predominantly numbers/symbols/formulas/codes without English prose sentences."""
+    raw = (src_text or "").strip()
+    if not raw:
+        return False
+    cells = [c.strip() for c in raw.strip("|").split("|") if c.strip()] if "|" in raw else [raw]
+    if not cells:
+        return False
+
+    total_prose = 0
+    numeric_or_code_cells = 0
+    for cell in cells:
+        if re.search(r"[\d%±<>≤≥=/\-\[\]]", cell):
+            numeric_or_code_cells += 1
+        # Mask URLs/DOIs, hyphen/slash/digit codes (BiVO4/g-C3N4, ViT-B/16, Pt/TiO2-300), and tokens with digits
+        cleaned = re.sub(r"https?://\S+|10\.\d{4,9}/\S+", " ", cell)
+        cleaned = re.sub(r"[A-Za-z0-9]+(?:[-_/][A-Za-z0-9]+)+", " ", cleaned)
+        cleaned = re.sub(r"[A-Za-z]*\d+[A-Za-z0-9]*", " ", cleaned)
+        words = re.findall(r"\b[A-Za-z]{2,}\b", cleaned)
+        prose_words = [
+            w for w in words
+            if w.lower() not in _TABLE_UNIT_ABBREVS
+            and not (len(w) <= 6 and w.isupper())
+            and not re.search(r"[a-z][A-Z]", w)
+        ]
+        lower_words = [w for w in prose_words if w[0].islower()]
+        if len(lower_words) >= 3 or len(prose_words) >= 5:
+            return False
+        total_prose += len(prose_words)
+
+    return total_prose <= 4 and numeric_or_code_cells >= max(1, (len(cells) + 1) // 2)
+
+
+def _is_front_matter_metadata(unit: Dict[str, Any]) -> bool:
+    """Return True for Page-1 author byline, affiliation, email, ORCID, Correspondence, or DOI metadata lines."""
+    utype = unit.get("unit_type", "paragraph")
+    if utype in ("abstract", "caption", "table_caption", "table_header", "table_row", "title"):
+        return False
+    pages = unit.get("pages") or [unit.get("page", 1)]
+    if int(unit.get("page", 1)) != 1 and 1 not in pages:
+        return False
+
+    src_text = (unit.get("source_text") or "").strip()
+    if not src_text or len(src_text) > 500:
+        return False
+    if _PROSE_VERB_RE.search(src_text):
+        return False
+
+    # Count lowercase English prose words (excluding URLs/emails/DOIs and short connectors)
+    scrubbed = _EMAIL_RE.sub(" ", src_text)
+    scrubbed = re.sub(r"https?://\S+|10\.\d{4,9}/\S+|orcid\.org/\S+", " ", scrubbed, flags=re.IGNORECASE)
+    alpha_words = re.findall(r"\b[A-Za-z]{2,}\b", scrubbed)
+    lower_prose = [w for w in alpha_words if w[0].islower() and w.lower() not in _LOWER_CONNECTORS]
+
+    # Explicit email / ORCID / Correspondence / DOI header metadata
+    if _EMAIL_RE.search(src_text) or _ORCID_RE.search(src_text) or _META_LABEL_RE.match(src_text) or _CORRESP_INLINE_RE.search(src_text):
+        if len(lower_prose) <= 8:
+            return True
+
+    # Standalone DOI/URL metadata line on Page 1
+    if re.search(r"(?:^|\b)(?:doi\s*[:：]?\s*10\.\d{4,9}/|https?://doi\.org/10\.\d{4,9}/)", src_text, re.IGNORECASE):
+        if len(lower_prose) <= 6:
+            return True
+
+    # Page-1 front-matter affiliation or author byline block (before main body sections)
+    sec_str = " ".join(unit.get("section_path") or []).strip().lower()
+    in_front_matter = (sec_str in ("front matter", "title", "") or int(unit.get("order", 99)) <= 6)
+    if in_front_matter:
+        if _AFFIL_KEYWORD_RE.search(src_text) and len(lower_prose) <= 6:
+            return True
+        # Author byline: multiple capitalized name tokens with commas/semicolons/superscripts, almost no lowercase prose
+        if len(alpha_words) >= 4 and len(lower_prose) <= 2 and ("," in src_text or ";" in src_text or "*" in src_text):
+            cap_words = [w for w in alpha_words if w[0].isupper()]
+            if len(cap_words) / max(1, len(alpha_words)) >= 0.70:
+                return True
+
+    return False
 
 
 def load_translations(
@@ -441,9 +572,15 @@ def audit_translations(
         is_verbatim_type = (utype in ("reference", "equation")) or ("do_not_translate_verbatim" in qflags)
         u_src_lang = u.get("source_lang") if u.get("source_lang") in ("en", "zh") else src_lang
         already_in_target_lang = (u.get("source_lang") == tgt_lang)
+        skip_leakage = (
+            is_verbatim_type
+            or already_in_target_lang
+            or (utype == "table_row" and _is_numeric_or_code_table_row(src_text))
+            or _is_front_matter_metadata(u)
+        )
 
         # Untranslated source leakage check
-        if not is_verbatim_type and not already_in_target_lang and len(src_text) >= 40:
+        if not skip_leakage and len(src_text) >= 40:
             if u_src_lang == "en" and tgt_lang == "zh":
                 cjk_cnt = len(re.findall(r"[\u4e00-\u9fff]", tgt_text))
                 if cjk_cnt < 3:
@@ -530,10 +667,13 @@ def audit_translations(
         src_toks = u.get("protected_tokens") or extract_protected_tokens(src_text)
         tgt_toks = extract_protected_tokens(tgt_text)
 
-        # 3a. P-values
+        # 3a. P-values (normalize fullwidth math symbols ＜/＞/＝/− and surrounding $)
+        norm_tgt_pv_text = normalize_pvalue_str(tgt_text)
+        norm_tgt_pvs = {normalize_pvalue_str(tpv) for tpv in tgt_toks.get("p_values", [])}
         for pv in src_toks.get("p_values", []):
             token_checks_total += 1
-            if pv in tgt_toks.get("p_values", []) or pv in re.sub(r"\s+", "", tgt_text).lower().replace("≤", "<=").replace("≥", ">="):
+            norm_pv = normalize_pvalue_str(pv)
+            if norm_pv in norm_tgt_pvs or norm_pv in norm_tgt_pv_text:
                 token_checks_passed += 1
             else:
                 _add_issue(
@@ -623,11 +763,16 @@ def audit_translations(
                     suggestion=f"Verify and restore exact numeric value '{num}' in {uid}.",
                 )
 
-        # 3e. Citations
+        # 3e. Citations (keep numeric bracket indices strictly conserved; allow standalone year match for 4-digit author-year IDs)
         tgt_cite_ids = set(tgt_toks.get("citation_ids", []))
         for cid in src_toks.get("citation_ids", []):
             token_checks_total += 1
-            if cid in tgt_cite_ids or f"[{cid}]" in tgt_text:
+            is_year_cid = bool(re.match(r"^(?:19|20)\d{2}[a-z]?$", cid))
+            if (
+                cid in tgt_cite_ids
+                or f"[{cid}]" in tgt_text
+                or (is_year_cid and bool(re.search(rf"(?<!\d){re.escape(cid)}(?![0-9A-Za-z])", tgt_text)))
+            ):
                 token_checks_passed += 1
             else:
                 _add_issue(
@@ -869,6 +1014,28 @@ def audit_translations(
                         source_excerpt=src_text,
                         target_excerpt=tgt_text,
                         suggestion="Verify logical contrast/concession (然而/尽管/相比之下 or however/although/whereas).",
+                    )
+
+            # 4e. Non-blocking epistemic hedging escalation guard (WARNING only; never blocks --strict)
+            src_has_hedge = bool(_HEDGING_EN.search(src_text) if u_src_lang == "en" else _HEDGING_ZH.search(src_text))
+            src_has_strong = bool(_STRONG_ASSERT_SRC_EN.search(src_text) if u_src_lang == "en" else _STRONG_ASSERT_ZH.search(src_text))
+            if src_has_hedge and not src_has_strong:
+                tgt_has_strong = bool(_STRONG_ASSERT_ZH.search(tgt_text) if tgt_lang == "zh" else _STRONG_ASSERT_TGT_EN.search(tgt_text))
+                tgt_has_hedge = bool(_HEDGING_ZH.search(tgt_text) if tgt_lang == "zh" else _HEDGING_EN.search(tgt_text))
+                if tgt_has_strong and not tgt_has_hedge:
+                    _add_issue(
+                        issues,
+                        severity="WARNING",
+                        category="polarity_and_relations",
+                        code="HEDGING_ESCALATION",
+                        unit_id=uid,
+                        page=page,
+                        section_bucket=bucket,
+                        batch_id=batch_id,
+                        message=f"Source uses hedged epistemic language without strong proof in {uid}, but target escalates to strong assertion without hedging cues.",
+                        source_excerpt=src_text,
+                        target_excerpt=tgt_text,
+                        suggestion="Match epistemic strength faithfully (uncertain/尚不清楚 < may/可能 < suggest/indicate/提示 < show/表明 < confirm/prove/证实).",
                     )
 
         # 5. Length Ratio & Truncation / Summarization Guard

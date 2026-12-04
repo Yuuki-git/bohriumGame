@@ -244,6 +244,8 @@ def test_pdf_full_lifecycle_and_fault_injection() -> None:
         assert early_res["case_id"] == "test-pdf-case-001"
         assert early_res["custom_evaluator_token"] == "preserve-me-exact"
         assert early_res["status"] == "partial"
+        assert early_res["parse_status"] == "pending"
+        assert early_res["case_status"] == "partial"
 
         units_doc = json.loads((work_dir / "extracted" / "units.json").read_text(encoding="utf-8"))
         assert units_doc["extraction"]["backend"] == "pymupdf"
@@ -439,8 +441,28 @@ def test_pdf_full_lifecycle_and_fault_injection() -> None:
         assert final_res["case_id"] == "test-pdf-case-001"
         assert final_res["custom_evaluator_token"] == "preserve-me-exact"
         assert final_res["status"] == "completed"
+        assert final_res["parse_status"] == "partial_image_only"
+        assert final_res["case_status"] == "completed"
+        assert final_res["unit_summary"]["paginated"] is True
+        assert final_res["unit_summary"]["pages_covered"] == [1, 2, 3]
+        assert final_res["verification"]["status"] == "pass"
+        for vk in (
+            "unit_bijection", "terminology_lock", "protected_tokens",
+            "polarity_and_limitation", "length_and_completeness",
+            "uncertainty_honesty", "output_contract_integrity",
+        ):
+            assert vk in final_res["verification"] and final_res["verification"][vk]["status"] == "pass", (
+                f"Expected verification['{vk}'] pass, got {final_res['verification'].get(vk)}"
+            )
         assert "bilingual_units" not in final_res, "result.json should NOT bloat with unrequested bilingual_units!"
         assert "unit_summary" in final_res and final_res["unit_summary"]["translated_units"] == len(units)
+        ds = final_res.get("document_structure")
+        assert isinstance(ds, dict) and ds["paginated"] is True
+        assert isinstance(ds["title"], dict) and ds["title"]["unit_id"] and "Visible-Light" in ds["title"]["text"]
+        assert isinstance(ds["by_type_counts"], dict) and ds["by_type_counts"].get("paragraph", 0) >= 1
+        assert isinstance(ds["headings"], list) and 1 <= len(ds["headings"]) <= 20
+        for ek in ("abstract", "figures", "tables", "equations", "references", "image_only"):
+            assert ek in ds["elements"] and ds["elements"][ek]["count"] >= 1 and len(ds["elements"][ek]["unit_ids"]) <= 5
         assert final_res_bytes < 25 * 1024, f"result.json unexpectedly large: {final_res_bytes} bytes"
         assert len(final_res["change_records"]) == 4
         assert any(u["unit_id"] == img_uid for u in final_res["uncertainty"])
@@ -718,6 +740,11 @@ def test_contract_population_and_compact_long_paper_result_json() -> None:
         assert isinstance(res["alignment"], dict) and "file" in res["alignment"]
         for rf in ("quality_report", "terminology", "manual_review", "evidence", "warnings", "domain_answer"):
             assert rf in res and res[rf] is not None, f"Contract required_field '{rf}' is null/missing!"
+        ds5 = res.get("document_structure")
+        assert isinstance(ds5, dict) and ds5["paginated"] is False
+        assert isinstance(ds5["title"], dict) and isinstance(ds5["by_type_counts"], dict)
+        assert isinstance(ds5["headings"], list) and len(ds5["headings"]) <= 20
+        assert set(ds5["elements"].keys()) == {"abstract", "figures", "tables", "equations", "references", "image_only"}
         assert res_bytes < 45 * 1024, f"result.json bloated on 80-unit paper: {res_bytes} bytes (>= 45 KB)!"
         assert (o_dir / "custom_translation.md").is_file()
         assert (o_dir / "custom_glossary.csv").is_file()
@@ -834,6 +861,351 @@ def test_protected_span_masking_and_reflection_repair() -> None:
         print("    -> PASSED ({v0}..{vN} masking, fault detection, --allow-partial, Pass-2 repair & verbatim restoration).")
 
 
+def test_false_positive_fixes_and_hedging_warning() -> None:
+    print("[TEST 8] Audit false-positive fixes (table_row/front-matter, ZH author-year, IUPAC chem, fullwidth/polarity) & HEDGING_ESCALATION...")
+    sys.path.insert(0, str(SCRIPTS_DIR))
+    from common import _is_chemical_formula, build_protected_spans, restore_protected_spans  # type: ignore
+
+    # 8a. Direct unit checks on IUPAC 118-element chemical whitelist & fullwidth brace restoration
+    for real_chem in ("H2O", "CO2", "TiO2", "g-C3N4", "BiVO4", "Al2O3", "Pt/TiO2", "BiVO4/g-C3N4"):
+        assert _is_chemical_formula(real_chem), f"Real chemical formula rejected: {real_chem}"
+    for fake_chem in ("ViT16", "MoE8", "LoRA2", "CoT2", "GPT4", "FP16"):
+        assert not _is_chemical_formula(fake_chem), f"AI/engineering token falsely matched as chemical: {fake_chem}"
+
+    _, spans = build_protected_spans("Adsorption energy $\\Delta G = -0.12$ on TiO2 (p < 0.01).")
+    assert spans, "Expected protected spans"
+    restored, miss_ph, unk_ph = restore_protected_spans("在 ｛v1｝ 上吸附能 ｛v0｝（｛v2｝）。", spans)
+    assert not miss_ph and not unk_ph, f"Fullwidth braces restoration failed: missing={miss_ph}, unknown={unk_ph}"
+    assert "TiO2" in restored and "$\\Delta G = -0.12$" in restored and "p < 0.01" in restored
+
+    with tempfile.TemporaryDirectory(prefix="lit_trans_fp_") as td:
+        tmp = Path(td)
+        in_dir = tmp / "input"
+        w_dir = tmp / "work"
+        o_dir = tmp / "output"
+        in_dir.mkdir()
+
+        md_doc = (
+            "# Multimodal Vision-Catalysis Benchmark Study\n\n"
+            "Alice Smith1, Bob Lin1,2,*, Carol Chen2, David Wang1,3, Elena Zhang2\n\n"
+            "1 Department of Chemistry, Tsinghua University, Beijing 100084, China; *Correspondence: bob.lin@tsinghua.edu.cn; ORCID: 0000-0002-1825-0097\n\n"
+            "## 1. Results\n\n"
+            "Prior studies (Smith et al., 2020) and Smith et al. (2021) evaluated ViT16, MoE8, LoRA2, and CoT2 models "
+            "on TiO2, g-C3N4, H2O, BiVO4, Al2O3, and Pt/TiO2 datasets (p < 0.01) [2].\n\n"
+            "This strategy is not only faster, but also requires at least 10 cycles while remaining robust.\n\n"
+            "These preliminary results may suggest a synergistic charge-transfer pathway.\n\n"
+            "These results indicate an intermediate state and confirm prior spectroscopic observations.\n\n"
+            "| Catalyst | Rate | Efficiency | Error | Ref |\n"
+            "| --- | --- | --- | --- | --- |\n"
+            "| BiVO4/g-C3N4 (10 wt%) | 12.4 ± 0.3 | 95.2% | 0.004 | [12] |\n"
+            "| Method A | This method significantly improves photocatalytic hydrogen evolution across all tested conditions in the laboratory. | 95.2% | 0.004 | [13] |\n"
+        )
+        (in_dir / "fp_paper.md").write_text(md_doc, encoding="utf-8")
+        (in_dir / "case.json").write_text(json.dumps({"case_id": "fp-reg-008", "target_language": "zh"}), encoding="utf-8")
+
+        run_cmd([str(WORKFLOW_PY), "prepare", "--input-dir", str(in_dir), "--work-dir", str(w_dir), "--output-dir", str(o_dir)])
+        run_cmd([str(WORKFLOW_PY), "lock-glossary", "--work-dir", str(w_dir)])
+
+        units_doc = json.loads((w_dir / "extracted" / "units.json").read_text(encoding="utf-8"))
+        assert units_doc["extraction"]["paginated"] is False
+        units = units_doc["units"]
+
+        trans_items = []
+        prose_para_uid = None
+        prose_row_uid = None
+        hedge_uid = None
+        chem_uid = None
+        for u in units:
+            uid = u["unit_id"]
+            st = u["source_text"]
+            if u["unit_type"] == "title":
+                tgt = "多模态视觉与催化基准研究"
+            elif "Alice Smith1" in st or "Correspondence:" in st:
+                # Retained verbatim per academic convention on Page 1
+                tgt = st
+            elif u["unit_type"] == "heading":
+                tgt = "1. 结果"
+            elif "Prior studies (Smith et al., 2020)" in st:
+                chem_uid = uid
+                # Chinese author-year formats + fullwidth p＜0.01 + Chinese translation of ViT16/MoE8/LoRA2/CoT2 without verbatim AI tokens
+                tgt = (
+                    "既往研究（Smith 等，2020）和 Smith 等（2021）在 TiO2、g-C3N4、H2O、BiVO4、Al2O3 与 Pt/TiO2 数据集上"
+                    "评估了视觉变换器、混合专家、低秩适配与思维链模型（p＜0.01）[2]。"
+                )
+            elif "not only faster" in st:
+                prose_para_uid = uid
+                # Test `既……又……` (zero negation chars!) + `不少于`
+                tgt = "该策略既更快，又需要不少于 10 次循环且保持稳健。"
+            elif "preliminary results may suggest" in st:
+                hedge_uid = uid
+                # Escalate `may suggest` -> `证实` to trigger non-blocking WARNING: HEDGING_ESCALATION
+                tgt = "这些结果证实了一种协同电荷转移路径。"
+            elif "confirm prior spectroscopic" in st:
+                # Source has `confirm`, so `证实` must NOT trigger HEDGING_ESCALATION
+                tgt = "这些结果提示了中间态并证实了先前的光谱观测。"
+            elif u["unit_type"] == "table_header":
+                tgt = "| 催化剂 | 速率 | 效率 | 误差 | 参考文献 |"
+            elif "BiVO4/g-C3N4 (10 wt%)" in st:
+                # Numeric/chemical table row retained verbatim
+                tgt = st
+            elif "This method significantly improves" in st:
+                prose_row_uid = uid
+                tgt = "| 方法 A | 该方法在实验室所有测试条件下均显著提升了光催化析氢性能。 | 95.2% | 0.004 | [13] |"
+            else:
+                tgt = f"中文译文：{st}"
+            trans_items.append({"unit_id": uid, "target_text": tgt, "rationale": "Regression check.", "uncertainty_flags": []})
+
+        trans_dir = w_dir / "translations"
+        (trans_dir / "batch_01.json").write_text(
+            json.dumps({"batch_id": "batch_01", "translations": trans_items}, ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+
+        # Clean run with HEDGING_ESCALATION warning MUST STILL PASS --strict (rc=0)!
+        run_cmd([str(WORKFLOW_PY), "audit", "--work-dir", str(w_dir), "--strict"], expect_rc=0)
+        aud = json.loads((w_dir / "audit" / "audit_report.json").read_text(encoding="utf-8"))
+        assert aud["metrics"]["critical_count"] == 0 and aud["metrics"]["error_count"] == 0, f"Unexpected errors: {aud['issues']}"
+        warn_pairs = {(i["unit_id"], i["severity"], i["code"]) for i in aud["issues"]}
+        assert (hedge_uid, "WARNING", "HEDGING_ESCALATION") in warn_pairs, f"Expected HEDGING_ESCALATION warning on {hedge_uid}, got {warn_pairs}"
+        assert not any(i["code"] == "HEDGING_ESCALATION" and i["unit_id"] != hedge_uid for i in aud["issues"])
+
+        # Also test `不但……而且……` variant cleanly passes
+        for item in trans_items:
+            if item["unit_id"] == prose_para_uid:
+                item["target_text"] = "该策略不但更快，而且需要不少于 10 次循环且保持稳健。"
+        (trans_dir / "batch_01.json").write_text(
+            json.dumps({"batch_id": "batch_01", "translations": trans_items}, ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+        run_cmd([str(WORKFLOW_PY), "audit", "--work-dir", str(w_dir), "--strict"], expect_rc=0)
+        # Verify non-paginated Markdown export also omits fabricated "Page 1" and sets paginated=False
+        run_cmd([str(WORKFLOW_PY), "export", "--work-dir", str(w_dir), "--output-dir", str(o_dir), "--strict"], expect_rc=0)
+        md_res = json.loads((o_dir / "result.json").read_text(encoding="utf-8"))
+        assert md_res["unit_summary"]["paginated"] is False and md_res["unit_summary"]["pages_covered"] == []
+        for s in md_res["unit_summary"]["anchor_samples"]:
+            assert "Page 1" not in s["location"], f"Fabricated Page 1 in Markdown location: {s}"
+        md_bilingual = json.loads((o_dir / "bilingual_translation.json").read_text(encoding="utf-8"))
+        for bu in md_bilingual["units"]:
+            assert "Page 1" not in bu["location"], f"Fabricated Page 1 in Markdown aligned unit: {bu['location']}"
+        assert md_res["verification"]["status"] == "pass"
+        assert md_res["verification"]["polarity_and_limitation"]["warnings"] >= 1
+
+        # Verify bytecode isolation even if invoked WITHOUT -B and WITHOUT PYTHONDONTWRITEBYTECODE
+        no_b_env = {k: v for k, v in os.environ.items() if k != "PYTHONDONTWRITEBYTECODE"}
+        no_b_env["PYTHONUTF8"] = "1"
+        proc_nob = subprocess.run(
+            [sys.executable, str(WORKFLOW_PY), "status", "--work-dir", str(w_dir)],
+            capture_output=True, text=True, encoding="utf-8", errors="replace", env=no_b_env,
+        )
+        assert proc_nob.returncode == 0, f"status without -B failed: {proc_nob.stderr}"
+        assert not (SCRIPTS_DIR / "__pycache__").exists(), "Bytecode isolation failed: __pycache__ created!"
+
+        # Now inject real defects: untranslated prose paragraph, untranslated prose table_row, missing real TiO2/g-C3N4/H2O
+        faulty = [dict(x) for x in trans_items]
+        for item in faulty:
+            if item["unit_id"] == prose_para_uid:
+                item["target_text"] = "This strategy is not only faster, but also requires at least 10 cycles while remaining robust."
+            elif item["unit_id"] == prose_row_uid:
+                item["target_text"] = "| Method A | This method significantly improves photocatalytic hydrogen evolution across all tested conditions in the laboratory. | 95.2% | 0.004 | [13] |"
+            elif item["unit_id"] == chem_uid:
+                item["target_text"] = "既往研究（Smith 等，2020）和 Smith 等（2021）在 BiVO4、Al2O3 与 Pt/TiO2 数据集上评估了模型（p＜0.01）[2]。"
+        (trans_dir / "batch_01.json").write_text(
+            json.dumps({"batch_id": "batch_01", "translations": faulty}, ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+        run_cmd([str(WORKFLOW_PY), "audit", "--work-dir", str(w_dir), "--strict"], expect_rc=1)
+        bad_aud = json.loads((w_dir / "audit" / "audit_report.json").read_text(encoding="utf-8"))
+        bad_pairs = {(i["unit_id"], i["code"]) for i in bad_aud["issues"]}
+        assert (prose_para_uid, "UNTRANSLATED_LEAKAGE") in bad_pairs, f"Missed prose UNTRANSLATED_LEAKAGE: {bad_pairs}"
+        assert (prose_row_uid, "UNTRANSLATED_LEAKAGE") in bad_pairs, f"Missed prose table_row UNTRANSLATED_LEAKAGE: {bad_pairs}"
+        assert (chem_uid, "CHEMICAL_FORMULA_MISMATCH") in bad_pairs, f"Missed real chemical mismatch: {bad_pairs}"
+        print("    -> PASSED (zero false positives on all 4 bug classes, real defects caught, non-blocking HEDGING_ESCALATION verified).")
+
+
+def test_contract_shapes_placeholder_leaks_and_unpaginated_locations() -> None:
+    print("[TEST 9] List/JSON-Schema output_contract + placeholder leak detection + non-paginated honest locations & 7-check verification...")
+    sys.path.insert(0, str(SCRIPTS_DIR))
+    from common import find_contract_placeholder_leaks  # type: ignore
+
+    with tempfile.TemporaryDirectory(prefix="lit_trans_contract_v3_") as td:
+        tmp = Path(td)
+        in_dir = tmp / "input"
+        w_dir = tmp / "work"
+        o_dir = tmp / "output"
+        in_dir.mkdir()
+
+        # Non-paginated JATS XML source to verify honest unpaginated locations (NO fabricated "Page 1")
+        (in_dir / "article.xml").write_text(
+            '<?xml version="1.0" encoding="UTF-8"?>\n'
+            '<article>\n'
+            '  <front><article-meta>\n'
+            '    <title-group><article-title>Photocatalytic CO2 Reduction over Cu2O</article-title></title-group>\n'
+            '    <abstract><p id="abs1">Cu2O catalysts achieved 88.5% selectivity at 298 K [1].</p></abstract>\n'
+            '  </article-meta></front>\n'
+            '  <body><sec id="s1"><title>1. Results</title>'
+            '    <p id="p1">Stable conversion was observed over 12 h without degradation.</p>'
+            '  </sec></body>\n'
+            '</article>\n',
+            encoding="utf-8",
+        )
+
+        # 9a. List-shaped output_contract
+        (in_dir / "case.json").write_text(json.dumps({
+            "case_id": "contract-list-009a",
+            "target_language": "zh",
+            "glossary": {"photocatalytic": "光催化"},
+            "output_contract": [
+                "bilingual_translation", "glossary", "verification_report",
+                "terminology_table", "parse_status", "case_status",
+                "needs_human_review", "missing_information", "evidence_map",
+            ],
+        }, ensure_ascii=False, indent=2), encoding="utf-8")
+
+        run_cmd([str(WORKFLOW_PY), "prepare", "--input-dir", str(in_dir), "--work-dir", str(w_dir), "--output-dir", str(o_dir)])
+        run_cmd([str(WORKFLOW_PY), "lock-glossary", "--work-dir", str(w_dir)])
+
+        units_doc = json.loads((w_dir / "extracted" / "units.json").read_text(encoding="utf-8"))
+        assert units_doc["extraction"]["paginated"] is False
+
+        trans_items = []
+        for u in units_doc["units"]:
+            st = u["source_text"]
+            if u["unit_type"] == "title":
+                tgt = "Cu2O 催化剂上的光催化 CO2 还原"
+            elif u["unit_type"] == "heading" and "Abstract" in st:
+                tgt = "摘要"
+            elif u["unit_type"] == "abstract":
+                tgt = "Cu2O 催化剂在 298 K 下实现了 88.5% 的选择性 [1]。"
+            elif u["unit_type"] == "heading":
+                tgt = "1. 结果"
+            else:
+                tgt = "在 12 h 内未观察到降解，保持了稳定转化。"
+            trans_items.append({"unit_id": u["unit_id"], "target_text": tgt, "rationale": "Exact.", "uncertainty_flags": []})
+        (w_dir / "translations" / "batch_01.json").write_text(
+            json.dumps({"batch_id": "batch_01", "translations": trans_items}, ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+
+        run_cmd([str(WORKFLOW_PY), "audit", "--work-dir", str(w_dir), "--strict"], expect_rc=0)
+        run_cmd([str(WORKFLOW_PY), "export", "--work-dir", str(w_dir), "--output-dir", str(o_dir), "--strict"], expect_rc=0)
+
+        res_a = json.loads((o_dir / "result.json").read_text(encoding="utf-8"))
+        assert res_a["parse_status"] == "ok" and res_a["case_status"] == "completed" and res_a["status"] == "completed"
+        assert res_a["unit_summary"]["paginated"] is False
+        assert res_a["unit_summary"]["pages_covered"] == []
+        for sample in res_a["unit_summary"]["anchor_samples"]:
+            assert "Page 1" not in sample["location"], f"Fabricated 'Page 1' leaked into unpaginated location: {sample}"
+        bilingual_json = json.loads((o_dir / "bilingual_translation.json").read_text(encoding="utf-8"))
+        for bu in bilingual_json["units"]:
+            assert "Page 1" not in bu["location"], f"Fabricated 'Page 1' in aligned unit: {bu['location']}"
+        p1_bu = next(bu for bu in bilingual_json["units"] if bu["bbox_or_line"].get("source_id") == "p1")
+        assert "ID `p1`" in p1_bu["location"]
+        assert res_a["verification"]["status"] == "pass"
+        assert res_a["verification"]["output_contract_integrity"]["status"] == "pass"
+        assert res_a["verification"]["output_contract_integrity"]["leak_count"] == 0
+        assert isinstance(res_a["needs_human_review"], bool) and res_a["needs_human_review"] is False
+        assert isinstance(res_a["verification_report"], dict) and res_a["verification_report"]["status"] == "pass"
+        assert isinstance(res_a["terminology_table"], list)
+        assert find_contract_placeholder_leaks(res_a, [
+            "bilingual_translation", "glossary", "verification_report",
+            "terminology_table", "parse_status", "case_status",
+            "needs_human_review", "missing_information", "evidence_map",
+        ]) == []
+
+        # 9b. JSON Schema `required` + rich placeholder templates + literal evaluator tokens preserved verbatim
+        schema_contract = {
+            "type": "object",
+            "required": ["bilingual_translation", "glossary_table", "audit_summary", "bilingual_pairs"],
+            "properties": {
+                "bilingual_translation": {"type": "string"},
+                "glossary_table": {"type": "array"},
+                "audit_summary": {"type": "object"},
+                "bilingual_pairs": {"type": "array"},
+            },
+            "status": "completed|partial|blocked",
+            "translation_result": "bilingual markdown translation",
+            "term_table": "术语表列表",
+            "missing_information": ["string"],
+            "evidence_map": [{}],
+            "glossary": [{"source": "string"}],
+            "custom_token_1": "preserve-me-exact",
+            "custom_token_2": "keep-exact-v2",
+        }
+        (in_dir / "case.json").write_text(json.dumps({
+            "case_id": "contract-schema-009b",
+            "target_language": "zh",
+            "glossary": {"photocatalytic": "光催化"},
+            "output_contract": schema_contract,
+        }, ensure_ascii=False, indent=2), encoding="utf-8")
+
+        run_cmd([str(WORKFLOW_PY), "export", "--work-dir", str(w_dir), "--output-dir", str(o_dir), "--strict"], expect_rc=0)
+        res_b = json.loads((o_dir / "result.json").read_text(encoding="utf-8"))
+        assert res_b["custom_token_1"] == "preserve-me-exact"
+        assert res_b["custom_token_2"] == "keep-exact-v2"
+        assert res_b["status"] == "completed"
+        assert res_b["translation_result"] != "bilingual markdown translation" and "bilingual_translation.md" in res_b["translation_result"]
+        assert res_b["term_table"] != "术语表列表" and "glossary.md" in res_b["term_table"]
+        assert isinstance(res_b["bilingual_pairs"], list) and len(res_b["bilingual_pairs"]) == len(units_doc["units"])
+        assert isinstance(res_b["glossary"], list) and len(res_b["glossary"]) >= 1
+        assert res_b["missing_information"] == []
+        assert find_contract_placeholder_leaks(res_b, schema_contract) == []
+        assert res_b["verification"]["output_contract_integrity"]["status"] == "pass"
+
+        # 9c. Unresolved placeholder on custom contract field MUST fail export --strict with rc=1,
+        #     AND under --allow-partial (rc=0) must downgrade status/case_status to partial without contradiction
+        leaky_contract = dict(schema_contract)
+        leaky_contract["needs_human_review"] = "boolean"
+        leaky_contract["document_structure"] = {}
+        leaky_contract["unresolved_domain_field"] = "<fill_domain_conclusion>"
+        leaky_contract["unresolved_list_field"] = ["string"]
+        (in_dir / "case.json").write_text(json.dumps({
+            "case_id": "contract-leak-009c",
+            "target_language": "zh",
+            "output_contract": leaky_contract,
+        }, ensure_ascii=False, indent=2), encoding="utf-8")
+
+        proc_leak = run_cmd([str(WORKFLOW_PY), "export", "--work-dir", str(w_dir), "--output-dir", str(o_dir), "--strict"], expect_rc=1)
+        assert "unresolved_domain_field" in proc_leak.stderr and "unresolved_list_field" in proc_leak.stderr
+        res_c = json.loads((o_dir / "result.json").read_text(encoding="utf-8"))
+        assert res_c["verification"]["output_contract_integrity"]["status"] == "fail"
+        assert "unresolved_domain_field" in res_c["verification"]["output_contract_integrity"]["unresolved_placeholders"]
+        assert "unresolved_list_field" in res_c["verification"]["output_contract_integrity"]["unresolved_placeholders"]
+        assert res_c["verification"]["status"] == "fail"
+        assert res_c["status"] == "partial" and res_c["case_status"] == "partial"
+        assert res_c["needs_human_review"] is True
+        assert isinstance(res_c["document_structure"], dict) and res_c["document_structure"]["paginated"] is False
+
+        proc_partial = run_cmd([str(WORKFLOW_PY), "export", "--work-dir", str(w_dir), "--output-dir", str(o_dir), "--allow-partial"], expect_rc=0)
+        stdout_partial = json.loads(proc_partial.stdout)
+        res_p = json.loads((o_dir / "result.json").read_text(encoding="utf-8"))
+        assert res_p["status"] == "partial" and res_p["case_status"] == "partial"
+        assert res_p["verification"]["status"] == "fail"
+        assert res_p["needs_human_review"] is True
+        assert "unresolved_domain_field" in res_p["status_reason"] and "unresolved_list_field" in res_p["status_reason"]
+        assert any(
+            u.get("type") == "contract_placeholder_leak"
+            and "unresolved_domain_field" in (u.get("fields") or [])
+            and "unresolved_list_field" in (u.get("fields") or [])
+            for u in res_p["uncertainty"]
+        ), f"Missing contract_placeholder_leak in uncertainty: {res_p['uncertainty']}"
+        assert stdout_partial["status"] == res_p["status"] == "partial"
+        assert stdout_partial["case_status"] == res_p["case_status"] == "partial"
+        assert stdout_partial["status_reason"] == res_p["status_reason"]
+
+        # 9d. Empty-source bootstrap checkpoint must emit parse_status='failed', case_status='blocked', status='blocked'
+        empty_in = tmp / "empty_in"
+        empty_w = tmp / "empty_w"
+        empty_o = tmp / "empty_o"
+        empty_in.mkdir()
+        (empty_in / "case.json").write_text(json.dumps({"case_id": "empty-source-009d"}), encoding="utf-8")
+        run_cmd([str(WORKFLOW_PY), "prepare", "--input-dir", str(empty_in), "--work-dir", str(empty_w), "--output-dir", str(empty_o)], expect_rc=2)
+        empty_res = json.loads((empty_o / "result.json").read_text(encoding="utf-8"))
+        assert empty_res["status"] == "blocked"
+        assert empty_res["parse_status"] == "failed"
+        assert empty_res["case_status"] == "blocked"
+        print("    -> PASSED (list/JSON-Schema contracts, placeholder auto-resolution, leak downgrade parity, bootstrap parity, document_structure & unpaginated locations).")
+
+
 def test_harbor_compliance_audit() -> None:
     print("[TEST 7] Strict Harbor submission/ file-extension allowlist & compliance audit...")
     assert SUBMISSION_DIR.is_dir(), "submission/ directory missing!"
@@ -869,8 +1241,8 @@ def test_harbor_compliance_audit() -> None:
                 assert not pat.search(text), f"Hardcoded forbidden path ({pat.pattern}) found in {fp}"
             all_files.append(fp)
 
-    assert len(all_files) <= 50, f"Too many files in submission/: {len(all_files)} > 50"
-    assert total_bytes <= 2 * 1024 * 1024, f"Total size exceeds 2MB: {total_bytes} bytes"
+    assert len(all_files) == 25, f"Expected exact 25 files in submission/, found {len(all_files)}"
+    assert total_bytes < 400 * 1024, f"Total size exceeds 400KB budget: {total_bytes} bytes"
 
     skill_md = (SUBMISSION_DIR / "SKILL.md").read_text(encoding="utf-8")
     m = re.match(r"^---\n([\s\S]*?)\n---\n", skill_md)
@@ -879,6 +1251,10 @@ def test_harbor_compliance_audit() -> None:
     assert isinstance(fm, dict)
     assert fm.get("name") == "literature-translation"
     assert isinstance(fm.get("description"), str) and len(fm["description"]) >= 40
+    for req_heading in ("## Workflow", "## Validation", "## Failure Modes & 900s Degradation Order"):
+        assert req_heading in skill_md, f"SKILL.md missing standardized heading: {req_heading}"
+    assert "python3 -B /skills/weekly-skill/scripts/translate_workflow.py" in skill_md
+    assert "python3 /skills/weekly-skill/scripts/translate_workflow.py" not in skill_md, "Found non-'-B' workflow invocation in SKILL.md!"
 
     for jp in list((SUBMISSION_DIR / "schemas").glob("*.json")) + list((SUBMISSION_DIR / "examples").glob("*.json")):
         json.loads(jp.read_text(encoding="utf-8"))
@@ -906,8 +1282,10 @@ def main() -> int:
     test_harbor_material_json_jats_xml_and_inline_case()
     test_contract_population_and_compact_long_paper_result_json()
     test_protected_span_masking_and_reflection_repair()
+    test_false_positive_fixes_and_hedging_warning()
+    test_contract_shapes_placeholder_leaks_and_unpaginated_locations()
     test_harbor_compliance_audit()
-    print("\nALL 7 TEST SUITES PASSED (100%).")
+    print("\nALL 9 TEST SUITES PASSED (100%).")
     return 0
 
 
