@@ -61,7 +61,20 @@ LICENSE_RE = re.compile(
 )
 VERSION_RE = re.compile(r"\b(v\d+(?:\.\d+)?|version\s+\d+(?:\.\d+)?|preprint|accepted\s+manuscript)\b", re.IGNORECASE)
 YEAR_CONTEXT_RE = re.compile(
-    r"(?:©|\(c\)|copyright|published|received|accepted|posted|preprint|vol\.|issue|\b(?:19|20)\d{2}\b)",
+    r"(?:©|\(c\)|copyright|\bpublished\b|\breceived\b|\baccepted\b|\bposted\b|\bpreprint\b|\bvol\.|\bissue\b|\bjournal\b|\bdoi\b)",
+    re.IGNORECASE,
+)
+_BODY_SECTION_HINT_RE = re.compile(
+    r"^(?:\d+(?:\.\d+)*\.?\s+)?(?:abstract|summary|introduction|background|related\s+work|literature\s+review|"
+    r"methods?|materials?\s+and\s+methods?|experimental|methodology|results?|findings?|experiments?|"
+    r"evaluation|ablation|discussion|limitations?|conclusions?|references|bibliography|"
+    r"摘要|引言|背景|方法|结果|讨论|局限性|结论|参考文献)\b",
+    re.IGNORECASE,
+)
+_YEAR_NEAR_CONTEXT_RE = re.compile(
+    r"(?:©|\(c\)|copyright|\bpublished\b|\breceived\b|\baccepted\b|\bposted\b|\bpreprint\b|\bvol\.|\bissue\b|\bjournal\b|\bdoi\b)"
+    r"[^\n]{0,60}?\b((?:19|20)\d{2})\b"
+    r"|\b((?:19|20)\d{2})\b[^\n]{0,24}?(?:©|\(c\)|copyright|\bpreprint\b)",
     re.IGNORECASE,
 )
 
@@ -1400,8 +1413,20 @@ def _finalize_provenance(
         verification["year"] = "document_metadata"
     else:
         for seg in segments[:6]:
-            if YEAR_CONTEXT_RE.search(seg["text"]):
-                ym = re.search(r"\b((?:19|20)\d{2})\b", seg["text"])
+            sec_hint = str(seg.get("section_hint") or "").strip()
+            if sec_hint and _BODY_SECTION_HINT_RE.match(sec_hint):
+                continue
+            seg_text = seg["text"]
+            # Skip obvious body prose blocks in unhinted PDF/text streams (e.g., Abstract/Introduction paragraphs)
+            if not sec_hint and _BODY_SECTION_HINT_RE.match(seg_text.strip()) and len(seg_text) > 120:
+                continue
+            if YEAR_CONTEXT_RE.search(seg_text):
+                ym_ctx = _YEAR_NEAR_CONTEXT_RE.search(seg_text)
+                if ym_ctx:
+                    year = int(ym_ctx.group(1) or ym_ctx.group(2))
+                    verification["year"] = "front_matter_context"
+                    break
+                ym = re.search(r"\b((?:19|20)\d{2})\b", seg_text)
                 if ym:
                     year = int(ym.group(1))
                     verification["year"] = "front_matter_context"

@@ -108,17 +108,33 @@ def cmd_dedupe(args: argparse.Namespace) -> int:
 
 
 def cmd_export(args: argparse.Namespace) -> int:
-    res = export_nanopubs.export_all(
-        work_dir=args.work_dir,
-        output_dir=args.output_dir,
-        draft_path=args.draft,
-        allow_partial=args.allow_partial,
-        status_override=args.status,
-        status_reason_override=args.status_reason,
-        contract_values_path=args.contract_values,
-    )
+    try:
+        res = export_nanopubs.export_all(
+            work_dir=args.work_dir,
+            output_dir=args.output_dir,
+            draft_path=args.draft,
+            allow_partial=args.allow_partial,
+            strict=args.strict,
+            status_override=args.status,
+            status_reason_override=args.status_reason,
+            contract_values_path=args.contract_values,
+        )
+    except export_nanopubs.ExportGateError as exc:
+        if isinstance(exc.result, dict):
+            r = exc.result
+            print(
+                f"[export] case_id={r.get('case_id')} status={r.get('status')} "
+                f"case_status={r.get('case_status')} parse_status={r.get('parse_status')} "
+                f"verification={(r.get('verification') or {}).get('status')} "
+                f"status_reason={r.get('status_reason')} output={args.output_dir}"
+            )
+        print(f"[export] ERROR: {exc}", file=sys.stderr)
+        return 1
+
     print(
         f"[export] case_id={res['case_id']} status={res['status']} "
+        f"case_status={res.get('case_status')} parse_status={res.get('parse_status')} "
+        f"verification={(res.get('verification') or {}).get('status')} "
         f"nanopublications={len(res['nanopublications'])} output={args.output_dir}"
     )
     return 0
@@ -184,7 +200,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_aud.set_defaults(func=cmd_audit)
 
     # export
-    p_exp = sub.add_parser("export", help="Run audit gate and export W3C TriG/JSON-LD 1.1/JSONL/CSV/MD/result.json.")
+    p_exp = sub.add_parser("export", help="Run audit & contract-integrity gates and export W3C TriG/JSON-LD 1.1/JSONL/CSV/MD/result.json.")
     p_exp.add_argument("--work-dir", type=Path, default=Path("/app/work"))
     p_exp.add_argument("--output-dir", type=Path, default=Path("/app/output"))
     p_exp.add_argument("--draft", type=Path, default=None)
@@ -194,8 +210,18 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Optional JSON file supplying explicit values for custom output_contract fields.",
     )
+    p_exp.add_argument(
+        "--strict",
+        action="store_true",
+        help="Exit 1 on any audit error or output_contract placeholder leak (overrides --allow-partial).",
+    )
     p_exp.add_argument("--allow-partial", action="store_true")
-    p_exp.add_argument("--status", type=str, default=None, choices=["completed", "partial", "unverifiable", "failed"])
+    p_exp.add_argument(
+        "--status",
+        type=str,
+        default=None,
+        choices=["completed", "partial", "blocked", "unverifiable", "failed"],
+    )
     p_exp.add_argument("--status-reason", type=str, default=None)
     p_exp.set_defaults(func=cmd_export)
 

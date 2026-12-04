@@ -7,6 +7,7 @@ Zero external RDF library dependencies. Never writes Python bytecode.
 
 from __future__ import annotations
 
+import copy
 import datetime
 import hashlib
 import json
@@ -348,8 +349,56 @@ def split_sentences(text: str) -> List[str]:
     return sentences
 
 
+_SUPERSCRIPT_TRANS = str.maketrans(
+    {
+        "\u2070": "0",
+        "\u00b9": "1",
+        "\u00b2": "2",
+        "\u00b3": "3",
+        "\u2074": "4",
+        "\u2075": "5",
+        "\u2076": "6",
+        "\u2077": "7",
+        "\u2078": "8",
+        "\u2079": "9",
+        "\u207a": "+",
+        "\u207b": "-",
+    }
+)
+_SCI_MANTISSA_RE = re.compile(
+    r"(?<![A-Za-z0-9_.])([-+]?(?:\d+(?:\.\d+)?|\.\d+))\s*(?:\u00d7|\u00b7|\u22c5|\*|[xX])\s*10"
+    r"(?:\s*\^\s*\{\s*([-+]?\d+)\s*\}|\s*\^\s*([-+]?\d+)|([\u207a\u207b]?[\u2070\u00b9\u00b2\u00b3\u2074-\u2079]+))"
+)
+_SCI_BASE10_RE = re.compile(
+    r"(?<![A-Za-z0-9_.])10"
+    r"(?:\s*\^\s*\{\s*([-+]?\d+)\s*\}|\s*\^\s*([-+]?\d+)|([\u207a\u207b]?[\u2070\u00b9\u00b2\u00b3\u2074-\u2079]+))"
+)
+
+
+def normalize_scientific_notation(text: str) -> str:
+    """Normalize scientific notation variants (1.5 × 10^-3, 1.5×10⁻³, 10^{-4}, 10⁻⁴) to e-notation."""
+    if not text:
+        return ""
+    s = text.translate(_UNICODE_REPLACEMENTS)
+
+    def _repl_mantissa(m: re.Match[str]) -> str:
+        mant = m.group(1)
+        exp_raw = m.group(2) or m.group(3) or (m.group(4).translate(_SUPERSCRIPT_TRANS) if m.group(4) else "0")
+        exp_clean = exp_raw.lstrip("+")
+        return f"{mant}e{exp_clean}"
+
+    def _repl_base10(m: re.Match[str]) -> str:
+        exp_raw = m.group(1) or m.group(2) or (m.group(3).translate(_SUPERSCRIPT_TRANS) if m.group(3) else "0")
+        exp_clean = exp_raw.lstrip("+")
+        return f"1e{exp_clean}"
+
+    s = _SCI_MANTISSA_RE.sub(_repl_mantissa, s)
+    s = _SCI_BASE10_RE.sub(_repl_base10, s)
+    return s
+
+
 def extract_numeric_tokens(text: str) -> List[str]:
-    """Extract normalized quantitative numeric literals while ignoring citations & hyphenated entity IDs."""
+    """Extract normalized quantitative numeric literals while ignoring citations, ordinals, and entity IDs."""
     if not text:
         return []
     cleaned = normalize_whitespace(text)
@@ -368,6 +417,17 @@ def extract_numeric_tokens(text: str) -> List[str]:
         " ",
         cleaned_no_cites,
     )
+    # Exclude non-quantitative dimensional (2D, 3D) and ordinal (1st, 2nd, 3rd, 4th) tokens
+    cleaned_no_cites = re.sub(r"\b\d+[Dd]\b", " ", cleaned_no_cites)
+    cleaned_no_cites = re.sub(r"\b\d+(?:st|nd|rd|th)\b", " ", cleaned_no_cites, flags=re.IGNORECASE)
+    # Normalize scientific notation (1.5 × 10^-3 -> 1.5e-3, 10⁻⁴ -> 1e-4) before range splitting
+    cleaned_no_cites = normalize_scientific_notation(cleaned_no_cites)
+    # Split numeric range hyphens (e.g. 10-20%, 6.1-10.7, 10 - 20%, -10--5%) without breaking signed numbers or IDs
+    cleaned_no_cites = re.sub(
+        r"(?<![A-Za-z0-9_])(\d+(?:,\d{3})*(?:\.\d+)?(?:[eE][-+]?\d+)?%?)(?:-(?!\s)|\s+-\s+)(?=[-+]?(?:\d|\.\d))",
+        r"\1 ",
+        cleaned_no_cites,
+    )
     # Match signed/unsigned integers, thousands-separated ints, decimals, leading-dot decimals (.001), scientific notation
     raw = re.findall(
         r"(?:(?<=^)|(?<=[\s(\[=<>:,;±^]))[-+]?(?:\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?|\.\d+)(?:[eE][-+]?\d+)?%?"
@@ -379,6 +439,8 @@ def extract_numeric_tokens(text: str) -> List[str]:
         norm = token.strip().lstrip("+").replace(",", "")
         if not norm:
             continue
+        # Normalize scientific exponent casing/plus sign: 1.5E-3 -> 1.5e-3, 1e+4 -> 1e4
+        norm = re.sub(r"[eE]\+?", lambda m: "e", norm)
         # Normalize leading-dot decimals: ".001" -> "0.001", "-.05" -> "-0.05"
         if norm.startswith("."):
             norm = "0" + norm
@@ -571,10 +633,204 @@ def discover_requested_output_filenames(
     return mirrored
 
 
+# Exact canonical key whitelist for root-level mirroring of known payload concepts.
+# Arbitrary/custom contract fields are NEVER guessed via substring heuristics or silently fabricated.
+_EXACT_SEMANTIC_KEY_MAP: Dict[str, str] = {
+    "case_id": "case_id",
+    "status": "status",
+    "case_status": "case_status",
+    "parse_status": "parse_status",
+    "status_reason": "status_reason",
+    "summary": "summary",
+    "answer": "summary",
+    "conclusion": "summary",
+    "overview": "summary",
+    "result_summary": "summary",
+    "executive_summary": "summary",
+    "nanopublications": "nanopublications",
+    "nanopubs": "nanopublications",
+    "knowledge_units": "nanopublications",
+    "assertions": "compact_assertions",
+    "claims": "compact_assertions",
+    "atomic_claims": "compact_assertions",
+    "atomic_assertions": "compact_assertions",
+    "extracted_claims": "compact_assertions",
+    "statements": "compact_assertions",
+    "evidence_bindings": "evidence_bindings",
+    "evidence": "evidence_bindings",
+    "evidences": "evidence_bindings",
+    "evidence_links": "evidence_bindings",
+    "evidence_spans": "evidence_bindings",
+    "provenance": "provenance",
+    "provenance_registry": "provenance_by_doc",
+    "bibliography": "sources",
+    "document_metadata": "sources",
+    "source_metadata": "sources",
+    "sources": "sources",
+    "documents": "sources",
+    "source_documents": "sources",
+    "document_structure": "document_structure",
+    "artifacts": "artifacts",
+    "deliverables": "deliverables",
+    "output_files": "deliverables",
+    "trig_path": "trig_path",
+    "rdf_trig": "trig_path",
+    "trig_file": "trig_path",
+    "jsonld_path": "jsonld_path",
+    "json_ld_path": "jsonld_path",
+    "jsonld_file": "jsonld_path",
+    "jsonl_path": "jsonl_path",
+    "jsonl_file": "jsonl_path",
+    "csv_path": "csv_path",
+    "table_path": "csv_path",
+    "csv_file": "csv_path",
+    "report_path": "report_path",
+    "markdown_report": "report_path",
+    "md_path": "report_path",
+    "audit_report_path": "audit_report_path",
+    "audit_path": "audit_report_path",
+    "audit_summary": "audit_summary",
+    "audit_metrics": "audit_summary",
+    "verification": "verification",
+    "dedup_log": "dedup_log",
+    "deduplication_log": "dedup_log",
+    "merge_log": "dedup_log",
+    "merge_history": "dedup_log",
+    "uncertainty": "uncertainty",
+    "uncertainties": "uncertainty",
+    "limitations": "uncertainty",
+    "missing_information": "missing_information",
+    "change_records": "change_records",
+    "changelog": "change_records",
+    "audit_trail": "change_records",
+    "stats": "stats",
+    "metrics": "stats",
+    "statistics": "stats",
+}
+
+_BARE_SCHEMA_TYPE_TOKENS = {
+    "string",
+    "str",
+    "number",
+    "float",
+    "integer",
+    "int",
+    "boolean",
+    "bool",
+    "array",
+    "list",
+    "object",
+    "dict",
+    "null",
+    "any",
+}
+
+_STRICT_SENTINEL_EXACT_RE = re.compile(
+    r"^(?:tbd|todo|fixme|placeholder|unfilled|xxx|\?{2,}|\.{3,})$",
+    re.IGNORECASE,
+)
+_STRICT_SENTINEL_PREFIX_RE = re.compile(
+    r"^(?:todo|tbd|fixme)\s*[:：\-].*$",
+    re.IGNORECASE,
+)
+_STRICT_ANGLE_PLACEHOLDER_RE = re.compile(
+    r"^<[A-Za-z_\u4e00-\u9fff][A-Za-z0-9_\-\s/|:.\u4e00-\u9fff]{0,79}>$"
+)
+_STRICT_MUSTACHE_RE = re.compile(r"\{\{[^{}]{1,80}\}\}")
+_STRICT_PIPE_CHOICE_RE = re.compile(
+    r"^[A-Za-z0-9_\-\u4e00-\u9fff]+(?:\s*\|\s*[A-Za-z0-9_\-\u4e00-\u9fff]+)+$"
+)
+_STRICT_ZH_PROMPT_RE = re.compile(
+    r"^(?:[\[【(（]?\s*(?:请填写|待填写|待补充|待完善|待生成|待确认|请补充|请输入|请在此(?:填写|输入|补充)|此处填写|占位符|待定)"
+    r"|[\[【(（]\s*(?:待填|待补|必填|填写处)\s*[\]】)）])"
+)
+
+_TEMPLATE_EN_DESC_RE = re.compile(
+    r"^(?:(?:brief|short|concise|detailed|final|overall|structured)\s+(?:summary|description|explanation|answer|verdict|analysis|report|list|overview)\b"
+    r"|(?:list|array|map|dict(?:ionary)?|summary|description|explanation|path|url|name|number|count)\s+of\b"
+    r"|object\s+containing\b"
+    r"|(?:enter|provide|write|fill(?:\s+in)?|insert|specify|describe|summarize|explain)\s+(?:a|an|the|your|any|concise|brief|short|detailed|verified)\b"
+    r"|one\s+of\s*:|e\.g\.,?\s+|example\s*:|format\s*:|iso[- ]?8601|yyyy[-/]mm[-/]dd)",
+    re.IGNORECASE,
+)
+_TEMPLATE_EN_HINT_RE = re.compile(
+    r"(?:\((?:required|optional)\)|\[(?:required|optional)\]|to\s+be\s+filled|replace\s+with|insert\s+here|your\s+answer\s+here)",
+    re.IGNORECASE,
+)
+_TEMPLATE_ZH_DESC_RE = re.compile(
+    r"^(?:简要|简述|详细|总结|说明|描述|列出|填写|给出|提供|本任务|最终|核心|主要).{0,50}(?:说明|总结|摘要|结论|答案|列表|路径|结果|内容|判断|分析|依据|理由|信息|字段)$"
+)
+_TEMPLATE_ZH_HINT_RE = re.compile(
+    r"(?:(?:请|待)(?:填写|补充|输入|提供|给出|完善|说明)|示例\s*[:：]|格式\s*[:：]|[（(]必填[）)])"
+)
+
+
+def _is_strict_placeholder_value(val: Any) -> bool:
+    """Tier-1 strict sentinel detector (safe on real Chinese/English prose — zero false positives)."""
+    if val is None:
+        return True
+    if isinstance(val, str):
+        s = val.strip()
+        if not s:
+            return True
+        if s.lower() in _BARE_SCHEMA_TYPE_TOKENS:
+            return True
+        if _STRICT_SENTINEL_EXACT_RE.fullmatch(s) or _STRICT_SENTINEL_PREFIX_RE.match(s):
+            return True
+        if _STRICT_ANGLE_PLACEHOLDER_RE.fullmatch(s) and not re.match(r"^<(?:https?://|urn:)", s, re.IGNORECASE):
+            return True
+        if _STRICT_MUSTACHE_RE.search(s):
+            return True
+        if _STRICT_PIPE_CHOICE_RE.fullmatch(s):
+            return True
+        if _STRICT_ZH_PROMPT_RE.match(s):
+            return True
+        return False
+    if isinstance(val, list):
+        return len(val) > 0 and all(_is_strict_placeholder_value(item) for item in val)
+    if isinstance(val, dict):
+        return len(val) > 0 and all(_is_strict_placeholder_value(v) for v in val.values())
+    return False
+
+
+def _is_placeholder_value(val: Any) -> bool:
+    """Tier-2 template placeholder detector (used ONLY on case.json output_contract defaults)."""
+    if _is_strict_placeholder_value(val):
+        return True
+    if isinstance(val, str):
+        s = val.strip()
+        if _TEMPLATE_EN_DESC_RE.match(s) or _TEMPLATE_EN_HINT_RE.search(s):
+            return True
+        if _TEMPLATE_ZH_DESC_RE.match(s) or _TEMPLATE_ZH_HINT_RE.search(s):
+            return True
+        return False
+    if isinstance(val, list):
+        return len(val) > 0 and all(_is_placeholder_value(item) for item in val)
+    if isinstance(val, dict):
+        return len(val) > 0 and all(_is_placeholder_value(v) for v in val.values())
+    return False
+
+
 def _extract_contract_specs(raw_contract: Any) -> Tuple[Dict[str, Any], Dict[str, Dict[str, Any]]]:
-    """Parse any Harbor output_contract shape into (template_defaults, field_specs)."""
+    """Parse all three Harbor output_contract shapes (dict template, list, JSON Schema properties)."""
     defaults: Dict[str, Any] = {}
     specs: Dict[str, Dict[str, Any]] = {}
+
+    # Format 1: list of required field names (or {name, ...} objects)
+    if isinstance(raw_contract, list):
+        for item in raw_contract:
+            if isinstance(item, str) and item.strip():
+                fname = item.strip()
+                specs.setdefault(fname, {"_optional": False})
+                defaults.setdefault(fname, None)
+            elif isinstance(item, dict) and isinstance(item.get("name"), str) and item["name"].strip():
+                fname = item["name"].strip()
+                sd = dict(item)
+                sd.setdefault("_optional", False)
+                specs[fname] = sd
+                defaults.setdefault(fname, item.get("const", item.get("default")))
+        return defaults, specs
+
     if not isinstance(raw_contract, dict):
         return defaults, specs
 
@@ -594,42 +850,77 @@ def _extract_contract_specs(raw_contract: Any) -> Tuple[Dict[str, Any], Dict[str
         "title",
     }
 
-    # 1. Flat template keys on output_contract itself
+    # Format 2: flat template dict keys on output_contract itself
     for key, val in raw_contract.items():
         if key not in schema_meta_keys:
-            defaults[key] = val
-            specs.setdefault(key, {})
+            defaults[key] = copy.deepcopy(val)
+            specs.setdefault(key, {"_optional": False})
 
+    # Format 3: JSON Schema properties / required / required_fields / fields
     def _register_schema_dict(schema_obj: Dict[str, Any]) -> None:
-        for list_key in ("required_fields", "required", "optional_fields"):
+        explicit_required: Set[str] = set()
+        for list_key in ("required_fields", "required"):
             req_list = schema_obj.get(list_key)
             if isinstance(req_list, list):
                 for item in req_list:
-                    if isinstance(item, str):
-                        specs.setdefault(item, {})
-                        defaults.setdefault(item, None)
-                    elif isinstance(item, dict) and isinstance(item.get("name"), str):
-                        fname = item["name"]
-                        specs[fname] = dict(item)
-                        defaults.setdefault(fname, item.get("default"))
+                    if isinstance(item, str) and item.strip():
+                        fname = item.strip()
+                        explicit_required.add(fname)
+                        sd = specs.setdefault(fname, {})
+                        sd["_optional"] = False
+                        defaults.setdefault(fname, None)
+                    elif isinstance(item, dict) and isinstance(item.get("name"), str) and item["name"].strip():
+                        fname = item["name"].strip()
+                        explicit_required.add(fname)
+                        sd = dict(item)
+                        sd["_optional"] = False
+                        specs[fname] = sd
+                        defaults.setdefault(fname, item.get("const", item.get("default")))
+
+        opt_list = schema_obj.get("optional_fields")
+        if isinstance(opt_list, list):
+            for item in opt_list:
+                if isinstance(item, str) and item.strip():
+                    fname = item.strip()
+                    if fname not in specs:
+                        specs[fname] = {"_optional": True}
+                        defaults.setdefault(fname, None)
+                elif isinstance(item, dict) and isinstance(item.get("name"), str) and item["name"].strip():
+                    fname = item["name"].strip()
+                    if fname not in specs:
+                        sd = dict(item)
+                        sd["_optional"] = True
+                        specs[fname] = sd
+                        defaults.setdefault(fname, item.get("const", item.get("default")))
 
         for map_key in ("fields", "properties"):
             fmap = schema_obj.get(map_key)
             if isinstance(fmap, dict):
                 for fname, spec in fmap.items():
                     spec_dict = dict(spec) if isinstance(spec, dict) else {"type": str(spec)}
+                    if explicit_required:
+                        spec_dict["_optional"] = fname not in explicit_required and fname not in defaults
+                    else:
+                        spec_dict["_optional"] = False
                     specs[fname] = spec_dict
                     if fname not in defaults:
-                        defaults[fname] = spec_dict.get("default")
+                        if "const" in spec_dict:
+                            defaults[fname] = copy.deepcopy(spec_dict["const"])
+                        else:
+                            defaults[fname] = copy.deepcopy(spec_dict.get("default"))
             elif isinstance(fmap, list):
                 for item in fmap:
-                    if isinstance(item, str):
-                        specs.setdefault(item, {})
-                        defaults.setdefault(item, None)
-                    elif isinstance(item, dict) and isinstance(item.get("name"), str):
-                        fname = item["name"]
-                        specs[fname] = dict(item)
-                        defaults.setdefault(fname, item.get("default"))
+                    if isinstance(item, str) and item.strip():
+                        fname = item.strip()
+                        sd = specs.setdefault(fname, {})
+                        sd["_optional"] = bool(explicit_required) and fname not in explicit_required
+                        defaults.setdefault(fname, None)
+                    elif isinstance(item, dict) and isinstance(item.get("name"), str) and item["name"].strip():
+                        fname = item["name"].strip()
+                        sd = dict(item)
+                        sd["_optional"] = bool(explicit_required) and fname not in explicit_required
+                        specs[fname] = sd
+                        defaults.setdefault(fname, item.get("const", item.get("default")))
 
     _register_schema_dict(raw_contract)
     if isinstance(raw_contract.get("schema"), dict):
@@ -638,20 +929,110 @@ def _extract_contract_specs(raw_contract: Any) -> Tuple[Dict[str, Any], Dict[str
     return defaults, specs
 
 
+def find_contract_placeholder_leaks(
+    payload: Dict[str, Any],
+    output_contract: Any,
+) -> List[Dict[str, Any]]:
+    """Detect missing required output_contract fields or leaked placeholder values.
+
+    Flags a contract key ONLY when:
+    1. The required key is missing from `payload`, OR
+    2. Its value in `payload` still equals the template default from `output_contract`
+       and that template default satisfies `_is_placeholder_value`, OR
+    3. Its value in `payload` satisfies `_is_strict_placeholder_value`
+       (recursing into declared nested dict/list template structures where applicable).
+
+    Real Chinese or English prose supplied via `--contract-values` produces 0 false positives.
+    """
+    if not output_contract or not isinstance(output_contract, (dict, list)):
+        return []
+    if not isinstance(payload, dict):
+        return [{"field": "$root", "reason": "missing", "value_preview": None}]
+
+    contract_defaults, contract_specs = _extract_contract_specs(output_contract)
+    leaks: List[Dict[str, Any]] = []
+
+    for key, spec in contract_specs.items():
+        is_optional = bool(spec.get("_optional", False)) if isinstance(spec, dict) else False
+        if key not in payload:
+            if not is_optional:
+                leaks.append({"field": key, "reason": "missing", "value_preview": None})
+            continue
+
+        actual = payload[key]
+        tmpl = contract_defaults.get(key)
+
+        # Nested dict template or nested JSON Schema properties
+        has_nested_dict_template = isinstance(tmpl, dict) and len(tmpl) > 0
+        has_nested_schema_props = isinstance(spec, dict) and isinstance(spec.get("properties"), dict)
+        if has_nested_dict_template or has_nested_schema_props:
+            if not isinstance(actual, dict):
+                if tmpl is not None and actual == tmpl and _is_placeholder_value(tmpl):
+                    leaks.append(
+                        {"field": key, "reason": "unchanged_template_placeholder", "value_preview": str(actual)[:80]}
+                    )
+                elif _is_strict_placeholder_value(actual):
+                    leaks.append(
+                        {"field": key, "reason": "strict_placeholder_value", "value_preview": str(actual)[:80]}
+                    )
+            else:
+                sub_contract = tmpl if has_nested_dict_template else spec
+                for sub_lk in find_contract_placeholder_leaks(actual, sub_contract):
+                    leaks.append(
+                        {
+                            "field": f"{key}.{sub_lk['field']}",
+                            "reason": sub_lk["reason"],
+                            "value_preview": sub_lk["value_preview"],
+                        }
+                    )
+            continue
+
+        # Nested list-of-dict template (e.g., [{"metric": "string", "value": "TBD"}])
+        if isinstance(tmpl, list) and len(tmpl) == 1 and isinstance(tmpl[0], dict) and isinstance(actual, list):
+            if actual == tmpl and _is_placeholder_value(tmpl):
+                leaks.append(
+                    {"field": key, "reason": "unchanged_template_placeholder", "value_preview": str(actual)[:80]}
+                )
+            else:
+                for idx_el, elem in enumerate(actual):
+                    if isinstance(elem, dict):
+                        for sub_lk in find_contract_placeholder_leaks(elem, tmpl[0]):
+                            leaks.append(
+                                {
+                                    "field": f"{key}[{idx_el}].{sub_lk['field']}",
+                                    "reason": sub_lk["reason"],
+                                    "value_preview": sub_lk["value_preview"],
+                                }
+                            )
+            continue
+
+        # Standard field check
+        if tmpl is not None and actual == tmpl and _is_placeholder_value(tmpl):
+            leaks.append(
+                {"field": key, "reason": "unchanged_template_placeholder", "value_preview": str(actual)[:80]}
+            )
+        elif _is_strict_placeholder_value(actual):
+            leaks.append(
+                {"field": key, "reason": "strict_placeholder_value", "value_preview": str(actual)[:80]}
+            )
+
+    return leaks
+
+
 def preserve_output_contract(
     case_data: Optional[Dict[str, Any]],
     payload: Dict[str, Any],
     contract_values: Optional[Dict[str, Any]] = None,
     task_text: str = "",
 ) -> Dict[str, Any]:
-    """Preserve case_id and auto-populate EVERY original output_contract field without nulls or bloat.
+    """Preserve case_id, literal contract tokens, explicit contract_values, and exact canonical payload mirrors.
 
-    Supports all Harbor output_contract patterns:
-    1. Flat dict with literal defaults/template keys (e.g. {"answer": "", "custom_tag": "v1"})
-    2. `required_fields` / `required` lists (strings or {name, type} dicts)
-    3. JSON Schema `properties` / `fields` or nested `schema.properties`
-    4. Explicit caller-supplied `contract_values` (--contract-values JSON)
-    5. Automatic type-aware semantic mapping across Nanopublication result concepts
+    Supports all three Harbor output_contract formats cleanly:
+    1. Flat template dict (key -> literal token or template placeholder)
+    2. List of required field names (e.g. ["summary", "nanopublications", "custom_answer"])
+    3. JSON Schema properties object ({"type": "object", "properties": {...}} or {"properties": {...}})
+
+    Never uses substring heuristics and never fabricates arbitrary custom fields.
     """
     result: Dict[str, Any] = {}
     case_data = case_data or {}
@@ -659,9 +1040,12 @@ def preserve_output_contract(
 
     raw_contract = case_data.get("output_contract")
     contract_defaults, contract_specs = _extract_contract_specs(raw_contract)
-    if isinstance(raw_contract, dict):
-        for k, v in contract_defaults.items():
-            result[k] = v
+
+    # Copy non-None template defaults (strictly preserving literal tokens like "preserve-me-exact")
+    for k, v in contract_defaults.items():
+        if v is not None:
+            result[k] = copy.deepcopy(v)
+    if isinstance(raw_contract, (dict, list)):
         result["output_contract"] = raw_contract
 
     # Merge core payload fields
@@ -679,7 +1063,7 @@ def preserve_output_contract(
         if v is not None:
             result[k] = v
 
-    # Build clean, compact derived views for semantic auto-mapping (zero raw-text bloat!)
+    # Build clean, compact derived views for exact canonical whitelist mirroring (zero raw-text bloat!)
     nanopubs: List[Dict[str, Any]] = [
         x for x in (result.get("nanopublications") or []) if isinstance(x, dict)
     ]
@@ -690,6 +1074,8 @@ def preserve_output_contract(
     audit_summary: Dict[str, Any] = dict(result.get("audit_summary") or {})
     change_records: List[Dict[str, Any]] = list(result.get("change_records") or [])
     uncertainty: List[Dict[str, Any]] = list(result.get("uncertainty") or [])
+    missing_information: List[Dict[str, Any]] = list(result.get("missing_information") or [])
+    document_structure: List[Dict[str, Any]] = list(result.get("document_structure") or [])
     summary_str = str(result.get("summary") or result.get("status_reason") or "")
     status_str = str(result.get("status") or "partial")
 
@@ -730,7 +1116,7 @@ def preserve_output_contract(
                 }
             )
     deliverables_list = [
-        v for k, v in artifacts.items() if isinstance(v, str) and v
+        v for _, v in artifacts.items() if isinstance(v, str) and v
     ]
     if isinstance(artifacts.get("mirrored_outputs"), list):
         deliverables_list.extend(str(x) for x in artifacts["mirrored_outputs"] if x)
@@ -738,6 +1124,8 @@ def preserve_output_contract(
     stats_obj = {
         "case_id": result.get("case_id"),
         "status": status_str,
+        "case_status": result.get("case_status", status_str),
+        "parse_status": result.get("parse_status"),
         "sources_count": len(sources),
         "nanopublications_count": len(nanopubs),
         "error_count": audit_summary.get("error_count", 0),
@@ -746,99 +1134,98 @@ def preserve_output_contract(
         "atomic_ratio": audit_summary.get("atomic_ratio", 1.0 if nanopubs else 0.0),
     }
 
-    def _semantic_value(field_key: str, expected_type: Optional[str]) -> Any:
-        kl = field_key.strip().lower()
-        if kl in ("nanopublications", "nanopubs", "knowledge_units", "records"):
-            return nanopubs
-        if kl in ("assertions", "claims", "atomic_claims", "atomic_assertions", "extracted_claims", "statements"):
-            return compact_assertions
-        if kl in ("evidence_bindings", "evidence", "evidences", "grounding", "evidence_links", "citations", "evidence_spans"):
-            return evidence_bindings
-        if kl in ("provenance", "provenance_registry", "bibliography", "document_metadata", "source_metadata"):
-            return provenance_by_doc if expected_type == "object" else sources
-        if kl in ("sources", "documents", "inputs", "source_documents"):
-            return sources
-        if kl in ("trig_path", "rdf_trig", "trig_file", "trig"):
-            return artifacts.get("trig", "nanopubs.trig")
-        if kl in ("jsonld_path", "json_ld_path", "jsonld_file", "jsonld"):
-            return artifacts.get("jsonld", "nanopubs.jsonld")
-        if kl in ("jsonl_path", "jsonl_file", "jsonl"):
-            return artifacts.get("jsonl", "nanopubs.jsonl")
-        if kl in ("csv_path", "table_path", "csv_file", "csv"):
-            return artifacts.get("csv", "nanopubs_table.csv")
-        if kl in ("report_path", "markdown_report", "md_path", "report"):
-            return artifacts.get("markdown_report", "nanopubs_report.md")
-        if kl in ("audit_report_path", "audit_path"):
-            return artifacts.get("audit_report", "audit_report.json")
-        if kl in ("audit_summary", "audit", "validation", "quality_report", "verification", "audit_metrics"):
-            return audit_summary or {"passed": status_str == "completed", "total_nanopubs": len(nanopubs), "error_count": 0}
-        if kl in ("dedup_log", "deduplication", "deduplication_log", "merge_log", "merge_history"):
-            return dedup_log
-        if kl in ("summary", "answer", "conclusion", "response", "overview", "result_summary", "executive_summary"):
-            return summary_str
-        if kl in ("deliverables", "artifacts", "output_files", "files", "outputs"):
-            return deliverables_list if expected_type == "array" else artifacts
-        if kl in ("uncertainty", "uncertainties", "limitations", "warnings", "caveats", "gaps", "issues"):
-            return uncertainty
-        if kl in ("change_records", "changes", "revisions", "changelog", "audit_trail"):
-            return change_records
-        if kl in ("metadata", "meta", "stats", "metrics", "counts", "statistics"):
-            return stats_obj
-        if kl in ("status", "state", "outcome"):
-            return status_str
-        if kl in ("status_reason", "reason", "message"):
-            return str(result.get("status_reason") or summary_str)
-        if kl in ("case_id", "id"):
+    def _resolve_exact_canonical(selector: str, expected_type: Optional[str]) -> Any:
+        if selector == "case_id":
             return result.get("case_id")
-
-        # Substring heuristics for Harbor custom field names
-        if "trig" in kl and "path" in kl:
-            return artifacts.get("trig", "nanopubs.trig")
-        if ("jsonld" in kl or "json_ld" in kl) and "path" in kl:
-            return artifacts.get("jsonld", "nanopubs.jsonld")
-        if "dedup" in kl or "merge" in kl:
-            return dedup_log
-        if "evidence" in kl:
-            return evidence_bindings
-        if "provenance" in kl:
-            return provenance_by_doc if expected_type == "object" else sources
-        if "claim" in kl or "assertion" in kl:
-            return compact_assertions
-        if "nanopub" in kl:
-            return nanopubs
-        if "audit" in kl or "valid" in kl:
-            return audit_summary or stats_obj
-        if "deliverable" in kl or "artifact" in kl or "file" in kl:
-            return deliverables_list if expected_type == "array" else artifacts
-        if "uncertain" in kl or "limit" in kl:
-            return uncertainty
-        if "change" in kl or "revision" in kl:
-            return change_records
-        if "count" in kl or "total" in kl:
-            return len(nanopubs) if expected_type in ("integer", "number", None) else str(len(nanopubs))
-        if "summary" in kl or "answer" in kl or "report" in kl:
+        if selector == "status":
+            return status_str
+        if selector == "case_status":
+            return result.get("case_status", status_str)
+        if selector == "parse_status":
+            return result.get("parse_status")
+        if selector == "status_reason":
+            return str(result.get("status_reason") or summary_str)
+        if selector == "summary":
             return summary_str
+        if selector == "nanopublications":
+            return nanopubs
+        if selector == "compact_assertions":
+            return compact_assertions
+        if selector == "evidence_bindings":
+            return evidence_bindings
+        if selector == "provenance":
+            return provenance_by_doc if expected_type == "object" else sources
+        if selector == "provenance_by_doc":
+            return provenance_by_doc
+        if selector == "sources":
+            return sources
+        if selector == "document_structure":
+            return document_structure if "document_structure" in result else None
+        if selector == "artifacts":
+            return artifacts
+        if selector == "deliverables":
+            return deliverables_list if expected_type == "array" else artifacts
+        if selector == "trig_path":
+            return artifacts.get("trig", "nanopubs.trig")
+        if selector == "jsonld_path":
+            return artifacts.get("jsonld", "nanopubs.jsonld")
+        if selector == "jsonl_path":
+            return artifacts.get("jsonl", "nanopubs.jsonl")
+        if selector == "csv_path":
+            return artifacts.get("csv", "nanopubs_table.csv")
+        if selector == "report_path":
+            return artifacts.get("markdown_report", "nanopubs_report.md")
+        if selector == "audit_report_path":
+            return artifacts.get("audit_report", "audit_report.json")
+        if selector == "audit_summary":
+            return audit_summary if audit_summary else None
+        if selector == "verification":
+            return result.get("verification")
+        if selector == "dedup_log":
+            return dedup_log
+        if selector == "uncertainty":
+            return uncertainty
+        if selector == "missing_information":
+            return missing_information
+        if selector == "change_records":
+            return change_records
+        if selector == "stats":
+            return stats_obj
+        return None
 
-        # Type-aware non-null fallback so NO declared contract field is ever left null
-        if expected_type == "array":
-            return []
-        if expected_type == "object":
-            return {}
-        if expected_type == "boolean":
-            return bool(audit_summary.get("passed", status_str == "completed"))
-        if expected_type in ("integer", "number"):
-            return 0
-        return summary_str or "not_reported"
-
-    # Fill every declared contract field that is still None or empty string
+    # Mirror ONLY exact canonical keys when unfilled or holding a template placeholder
     for field_key, spec in contract_specs.items():
         if field_key in contract_values and contract_values[field_key] is not None:
             continue
+        kl = field_key.strip().lower()
+        selector = _EXACT_SEMANTIC_KEY_MAP.get(kl)
+        if not selector:
+            continue
+
         cur_val = result.get(field_key)
+        needs_fill = (
+            field_key not in result
+            or cur_val is None
+            or cur_val == ""
+            or cur_val == []
+            or cur_val == {}
+            or _is_placeholder_value(cur_val)
+        )
+        if not needs_fill:
+            continue
+
         expected_type = spec.get("type") if isinstance(spec, dict) else None
         if isinstance(expected_type, list):
             expected_type = next((t for t in expected_type if t != "null"), None)
-        if cur_val is None or cur_val == "":
-            result[field_key] = _semantic_value(field_key, expected_type)
+        if expected_type is None:
+            tmpl_default = contract_defaults.get(field_key)
+            if isinstance(tmpl_default, dict):
+                expected_type = "object"
+            elif isinstance(tmpl_default, list):
+                expected_type = "array"
+
+        resolved = _resolve_exact_canonical(selector, expected_type)
+        if resolved is not None:
+            result[field_key] = resolved
 
     return result

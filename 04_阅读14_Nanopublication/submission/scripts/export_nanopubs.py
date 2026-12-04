@@ -39,6 +39,7 @@ from common import (  # noqa: E402
     discover_requested_output_filenames,
     ensure_dir,
     extract_doi_uri,
+    find_contract_placeholder_leaks,
     preserve_output_contract,
     read_json,
     read_text,
@@ -59,6 +60,127 @@ TRIG_PREFIXES = """@prefix np: <http://www.nanopub.org/nschema#> .
 """
 
 _CC_BY_40_IRI = "https://creativecommons.org/licenses/by/4.0/"
+
+
+class ExportGateError(RuntimeError):
+    """Raised when strict audit or output_contract integrity gate fails."""
+
+    def __init__(self, message: str, result: Optional[Dict[str, Any]] = None) -> None:
+        super().__init__(message)
+        self.result = result
+
+
+def build_document_structure(source_index: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """Build compact top-level document_structure summary from source_index.json (zero raw-text bloat)."""
+    docs_out: List[Dict[str, Any]] = []
+    for doc in source_index.get("documents", []):
+        prov = doc.get("provenance") or {}
+        ext = doc.get("extraction") or {}
+        paras = doc.get("paragraphs") or []
+        para_by_id = {p["paragraph_id"]: p for p in paras if isinstance(p, dict) and p.get("paragraph_id")}
+
+        sections_out: List[Dict[str, Any]] = []
+        for sec in doc.get("sections") or []:
+            pids = sec.get("paragraph_ids") or []
+            sec_pages = [
+                para_by_id[pid]["page"]
+                for pid in pids
+                if pid in para_by_id and isinstance(para_by_id[pid].get("page"), int) and not isinstance(para_by_id[pid].get("page"), bool)
+            ]
+            sections_out.append(
+                {
+                    "section_id": str(sec.get("section_id") or ""),
+                    "section_title": str(sec.get("section_title") or ""),
+                    "start_page": min(sec_pages) if sec_pages else None,
+                    "end_page": max(sec_pages) if sec_pages else None,
+                    "paragraph_count": len(pids),
+                    "is_reference_section": bool(sec.get("is_reference_section", False)),
+                }
+            )
+
+        figures = sorted({str(f) for p in paras for f in (p.get("figures_referenced") or []) if f})
+        tables = sorted({str(t) for p in paras for t in (p.get("tables_referenced") or []) if t})
+        equations = sorted({str(eq) for p in paras for eq in (p.get("equations_referenced") or []) if eq})
+        citation_marker_count = sum(len(p.get("citation_markers") or []) for p in paras)
+        has_references_section = any(s["is_reference_section"] for s in sections_out)
+
+        docs_out.append(
+            {
+                "doc_id": doc["doc_id"],
+                "source_locator": doc["source_locator"],
+                "title": prov.get("title", NOT_REPORTED),
+                "authors": prov.get("authors", NOT_REPORTED),
+                "year": prov.get("year", NOT_REPORTED),
+                "identifier": prov.get("identifier", NOT_REPORTED),
+                "page_count": ext.get("page_count"),
+                "paragraph_count": len(paras),
+                "sections": sections_out,
+                "figures": figures,
+                "tables": tables,
+                "equations": equations,
+                "citation_marker_count": citation_marker_count,
+                "has_references_section": has_references_section,
+            }
+        )
+    return docs_out
+
+
+def build_verification_ledger(
+    audit_report: Dict[str, Any],
+    contract_leaks: List[Dict[str, Any]],
+) -> Dict[str, Any]:
+    """Build the 8-item verification ledger (7 audit dimensions + output_contract_integrity)."""
+    dim_scores = audit_report.get("dimension_scores") or {}
+    dim_order = [
+        "atomicity",
+        "predicate_direction",
+        "evidence_grounding",
+        "evidence_discipline",
+        "provenance",
+        "deduplication",
+        "serialization",
+    ]
+    checks: Dict[str, Dict[str, Any]] = {}
+    any_fail = False
+    for dim in dim_order:
+        sc = dim_scores.get(dim) or {}
+        ec = int(sc.get("errors", 0))
+        wc = int(sc.get("warnings", 0))
+        st = "fail" if ec > 0 else "pass"
+        if st == "fail":
+            any_fail = True
+        checks[dim] = {
+            "status": st,
+            "errors": ec,
+            "warnings": wc,
+            "details": f"{ec} error(s), {wc} warning(s)",
+        }
+
+    leak_count = len(contract_leaks)
+    leaked_fields = [lk["field"] for lk in contract_leaks]
+    oci_status = "fail" if leak_count > 0 else "pass"
+    if oci_status == "fail":
+        any_fail = True
+    checks["output_contract_integrity"] = {
+        "status": oci_status,
+        "errors": leak_count,
+        "warnings": 0,
+        "leaked_fields": leaked_fields,
+        "details": (
+            "All required output_contract fields populated without placeholder leaks."
+            if leak_count == 0
+            else f"{leak_count} output_contract field(s) missing or holding placeholder values: {', '.join(leaked_fields)}."
+        ),
+    }
+
+    overall_status = "fail" if (any_fail or not audit_report.get("passed", False)) else "pass"
+    return {
+        "status": overall_status,
+        "total_checks": len(checks),
+        "passed_checks": sum(1 for c in checks.values() if c["status"] == "pass"),
+        "failed_checks": sum(1 for c in checks.values() if c["status"] == "fail"),
+        "checks": checks,
+    }
 
 
 def turtle_escape(value: Any) -> str:
@@ -680,6 +802,9 @@ def render_markdown_report(
     uncertainty: List[Dict[str, Any]],
     change_records: List[Dict[str, Any]],
     audit_report: Optional[Dict[str, Any]],
+    parse_status: Optional[str] = None,
+    case_status: Optional[str] = None,
+    verification: Optional[Dict[str, Any]] = None,
 ) -> str:
     """Generate a clean, reviewer-ready Markdown traceability report."""
     lines: List[str] = [
@@ -690,6 +815,15 @@ def render_markdown_report(
         f"- **Atomic Nanopublications**: `{len(nanopubs)}`",
         f"- **Source Documents**: `{len(sources)}`",
     ]
+    if parse_status or case_status:
+        lines.append(
+            f"- **State**: parse_status=`{parse_status or 'unknown'}` | case_status=`{case_status or status}`"
+        )
+    if verification:
+        lines.append(
+            f"- **8-Item Verification Ledger**: status=`{verification.get('status')}` "
+            f"({verification.get('passed_checks', 0)}/{verification.get('total_checks', 8)} passed)"
+        )
     if audit_report:
         s = audit_report.get("summary", {})
         lines.append(
@@ -801,16 +935,18 @@ def export_all(
     output_dir: Path,
     draft_path: Optional[Path] = None,
     allow_partial: bool = False,
+    strict: bool = False,
     status_override: Optional[str] = None,
     status_reason_override: Optional[str] = None,
     contract_values_path: Optional[Path] = None,
 ) -> Dict[str, Any]:
-    """Run deterministic audit check and export TriG, JSON-LD 1.1, JSONL, CSV, Markdown, mirrors, and result.json."""
+    """Run deterministic audit + contract integrity gate and export TriG, JSON-LD 1.1, JSONL, CSV, MD, mirrors, and result.json."""
     ensure_dir(output_dir)
     manifest = read_json(work_dir / "manifest.json")
     source_index = read_json(work_dir / "source_index.json")
     draft_file = draft_path or (work_dir / "nanopubs_draft.json")
     draft = read_json(draft_file)
+    case_data = manifest.get("case_data") or {}
 
     contract_values: Dict[str, Any] = {}
     if contract_values_path is not None:
@@ -822,6 +958,8 @@ def export_all(
     # Import auditor lazily to avoid circular top-level imports
     import audit_nanopubs  # noqa: E402
 
+    enforce_strict = bool(strict or not allow_partial)
+
     enriched = enrich_nanopublications(draft, provenance_registry=draft.get("provenance_registry"))
     draft_enriched = dict(draft)
     draft_enriched["nanopublications"] = enriched
@@ -829,14 +967,14 @@ def export_all(
     audit_report = audit_nanopubs.audit_collection(
         draft=draft_enriched,
         source_index=source_index,
-        case_data=manifest.get("case_data"),
-        strict=not allow_partial,
+        case_data=case_data,
+        strict=enforce_strict,
     )
     write_json_atomic(work_dir / "audit_report.json", audit_report)
     write_json_atomic(output_dir / "audit_report.json", audit_report)
 
-    if not audit_report["passed"] and not allow_partial:
-        raise RuntimeError(
+    if not audit_report["passed"] and enforce_strict:
+        raise ExportGateError(
             f"Deterministic strict audit failed with {audit_report['summary']['error_count']} error(s). "
             f"Inspect {work_dir / 'audit_report.json'}, repair defects, or re-run with --allow-partial for an honest partial export."
         )
@@ -847,16 +985,64 @@ def export_all(
 
     # Build clean sources summary (strictly bibliographic + diagnostics, zero raw document text bloat!)
     sources_summary: List[Dict[str, Any]] = []
+    missing_information: List[Dict[str, Any]] = []
+    missing_declared = list(manifest.get("missing_declared_files") or [])
+    for mf in missing_declared:
+        missing_information.append(
+            {
+                "category": "missing_declared_file",
+                "target": str(mf),
+                "description": f"Declared source file '{mf}' was not found under input directory.",
+                "action_needed": "Provide the missing file or rely on remaining readable sources.",
+            }
+        )
+
     unreadable_docs = 0
+    partial_parse_docs = 0
+    ok_parse_docs = 0
     for doc in source_index.get("documents", []):
         ext = doc["extraction"]
         prov = doc["provenance"]
-        if ext["extraction_status"] not in ("ok", "ok_ocr", "ocr_partial"):
+        ext_status = ext["extraction_status"]
+        if ext_status in ("ok", "ok_ocr"):
+            ok_parse_docs += 1
+        elif ext_status in ("ocr_partial", "garbled_text_layer"):
+            partial_parse_docs += 1
+        else:
             unreadable_docs += 1
+
+        scanned_pages = list(ext.get("scanned_pages") or [])
+        ocr_pages_set = set(ext.get("ocr_pages") or [])
+        unrecovered_scanned = [p for p in scanned_pages if p not in ocr_pages_set]
+        if unrecovered_scanned or ext_status == "scanned_or_image_only":
+            missing_information.append(
+                {
+                    "category": "scanned_pages_needing_ocr",
+                    "target": doc["source_locator"],
+                    "doc_id": doc["doc_id"],
+                    "pages": unrecovered_scanned,
+                    "description": (
+                        f"Document '{doc['source_locator']}' has scanned/image-only page(s) "
+                        f"{unrecovered_scanned} needing OCR."
+                    ),
+                    "action_needed": "Run extract with --ocr or inspect pages visually.",
+                }
+            )
+        elif ext_status not in ("ok", "ok_ocr", "ocr_partial"):
+            missing_information.append(
+                {
+                    "category": ext_status,
+                    "target": doc["source_locator"],
+                    "doc_id": doc["doc_id"],
+                    "description": ext.get("diagnostics") or f"Document '{doc['source_locator']}' failed parsing ({ext_status}).",
+                    "action_needed": "Inspect or replace the unreadable source document.",
+                }
+            )
+
         src_entry: Dict[str, Any] = {
             "doc_id": doc["doc_id"],
             "source_locator": doc["source_locator"],
-            "extraction_status": ext["extraction_status"],
+            "extraction_status": ext_status,
             "backend": ext["backend"],
             "page_count": ext["page_count"],
             "paragraph_count": len(doc.get("paragraphs", [])),
@@ -874,7 +1060,18 @@ def export_all(
             src_entry["source_id"] = doc["source_id"]
         sources_summary.append(src_entry)
 
-    # Determine honest status
+    # Decoupled parse_status: "ok" | "partial" | "failed"
+    if len(sources_summary) == 0 or (ok_parse_docs == 0 and partial_parse_docs == 0):
+        parse_status = "failed"
+    elif unreadable_docs > 0 or partial_parse_docs > 0 or missing_declared:
+        parse_status = "partial"
+    else:
+        parse_status = "ok"
+
+    # Compact document_structure from source_index.json
+    document_structure = build_document_structure(source_index)
+
+    # Determine honest initial status & case_status
     if status_override:
         status = status_override
         status_reason = status_reason_override or f"Explicit status set to {status}."
@@ -887,11 +1084,11 @@ def export_all(
             f"Exported in partial mode with {audit_report['summary']['error_count']} unresolved audit error(s); "
             "see audit_report.json and uncertainty."
         )
-    elif unreadable_docs > 0:
+    elif unreadable_docs > 0 or missing_declared:
         status = "partial"
         status_reason = (
-            f"Extracted {len(enriched)} verified Nanopublication(s), but {unreadable_docs}/{len(sources_summary)} "
-            "source file(s) had unreadable/scanned text layers."
+            f"Extracted {len(enriched)} verified Nanopublication(s), but "
+            f"{unreadable_docs} unreadable source(s) and {len(missing_declared)} missing declared file(s) were noted."
         )
     elif not enriched:
         status = "partial"
@@ -902,6 +1099,7 @@ def export_all(
             f"Successfully built, audited, and exported {len(enriched)} atomic Nanopublication(s) "
             f"from {len(sources_summary)} source document(s) with 0 audit errors."
         )
+    case_status = status
 
     # 1. TriG 1.1 export + strict syntax validation
     header_note = "[ILLUSTRATIVE SYNTHETIC EXAMPLE ONLY — NOT A FORMAL CASE OUTPUT]" if is_example else None
@@ -909,60 +1107,149 @@ def export_all(
     trig_errors = validate_trig_syntax(trig_text, expected_nanopub_count=len(enriched))
     if trig_errors:
         raise RuntimeError(f"Generated TriG failed syntax validation: {trig_errors}")
-    write_text_atomic(output_dir / "nanopubs.trig", trig_text)
 
-    # 2. JSON-LD 1.1 export
+    # 2. JSON-LD 1.1, JSONL, CSV
     jsonld_obj = serialize_collection_jsonld(enriched, case_id=case_id, is_illustrative_example=is_example)
-    write_json_atomic(output_dir / "nanopubs.jsonld", jsonld_obj)
-
-    # 3. JSONL export
     jsonl_text = "\n".join(json.dumps(item, ensure_ascii=False) for item in enriched) + ("\n" if enriched else "")
-    write_text_atomic(output_dir / "nanopubs.jsonl", jsonl_text)
-
-    # 4. CSV export
     csv_text = serialize_collection_csv(enriched)
-    write_text_atomic(output_dir / "nanopubs_table.csv", csv_text)
 
-    # 5. Markdown report
     uncertainty = list(draft.get("uncertainty") or [])
     change_records = list(draft.get("change_records") or [])
 
-    # 6. Mirror any explicit output filenames requested in case.json or task.md
-    requested_mirrors = discover_requested_output_filenames(manifest.get("case_data"), task_text=task_text)
+    requested_mirrors = discover_requested_output_filenames(case_data, task_text=task_text)
     mirrored_files: List[str] = []
-    artifact_contents = {
-        "trig": ("text", trig_text),
-        "jsonld": ("json", jsonld_obj),
-        "jsonl": ("text", jsonl_text),
-        "csv": ("text", csv_text),
-        "audit_report": ("json", audit_report),
-    }
-
-    md_report = render_markdown_report(
-        case_id=case_id,
-        status=status,
-        status_reason=status_reason,
-        nanopubs=enriched,
-        sources=sources_summary,
-        uncertainty=uncertainty,
-        change_records=change_records,
-        audit_report=audit_report,
-    )
-    write_text_atomic(output_dir / "nanopubs_report.md", md_report)
-    artifact_contents["markdown_report"] = ("text", md_report)
-
     for art_key, target_names in requested_mirrors.items():
-        if art_key not in artifact_contents:
-            continue
-        kind, content = artifact_contents[art_key]
-        for fname in target_names:
-            target_path = output_dir / fname
-            if kind == "json":
-                write_json_atomic(target_path, content)
-            else:
-                write_text_atomic(target_path, str(content))
-            mirrored_files.append(fname)
+        if art_key in ("trig", "jsonld", "jsonl", "csv", "audit_report", "markdown_report"):
+            mirrored_files.extend(target_names)
 
+    artifacts: Dict[str, Any] = {
+        "trig": "nanopubs.trig",
+        "jsonld": "nanopubs.jsonld",
+        "jsonl": "nanopubs.jsonl",
+        "csv": "nanopubs_table.csv",
+        "markdown_report": "nanopubs_report.md",
+        "audit_report": "audit_report.json",
+    }
+    if mirrored_files:
+        artifacts["mirrored_outputs"] = mirrored_files
+
+    # Preliminary audit_summary & provisional verification ledger for contract preservation + leak check
+    audit_summary: Dict[str, Any] = {
+        "passed": bool(audit_report["passed"]),
+        **audit_report["summary"],
+    }
+    provisional_verification = build_verification_ledger(audit_report, contract_leaks=[])
+
+    def _build_payload(
+        cur_status: str,
+        cur_case_status: str,
+        cur_reason: str,
+        cur_verification: Dict[str, Any],
+        cur_audit_summary: Dict[str, Any],
+    ) -> Dict[str, Any]:
+        p: Dict[str, Any] = {
+            "case_id": case_id,
+            "status": cur_status,
+            "case_status": cur_case_status,
+            "parse_status": parse_status,
+            "status_reason": cur_reason,
+            "summary": cur_reason,
+            "nanopublications": enriched,
+            "sources": sources_summary,
+            "document_structure": document_structure,
+            "missing_information": missing_information,
+            "uncertainty": uncertainty,
+            "change_records": change_records,
+            "artifacts": artifacts,
+            "audit_summary": cur_audit_summary,
+            "verification": cur_verification,
+        }
+        if is_example:
+            p["notice"] = "[ILLUSTRATIVE SYNTHETIC EXAMPLE ONLY — NOT A FORMAL CASE OUTPUT]"
+        return p
+
+    # Pack contract first and evaluate two-tier placeholder leak gate
+    initial_payload = _build_payload(status, case_status, status_reason, provisional_verification, audit_summary)
+    final_result = preserve_output_contract(
+        case_data,
+        initial_payload,
+        contract_values=contract_values,
+        task_text=task_text,
+    )
+    contract_leaks = find_contract_placeholder_leaks(final_result, case_data.get("output_contract"))
+    verification = build_verification_ledger(audit_report, contract_leaks=contract_leaks)
+
+    # Anti-contradiction handling when output_contract placeholder leaks exist
+    if contract_leaks:
+        leaked_fields = [lk["field"] for lk in contract_leaks]
+        leak_msg = (
+            f"Unfilled output_contract field(s) or placeholder leak(s) detected ({len(leaked_fields)}): "
+            f"{', '.join(leaked_fields)}."
+        )
+        if status == "completed":
+            status = "partial"
+        if case_status == "completed":
+            case_status = "partial"
+        status_reason = f"{status_reason} {leak_msg}".strip()
+        audit_summary = {
+            "passed": False,
+            **audit_report["summary"],
+            "contract_leak_count": len(contract_leaks),
+        }
+        uncertainty.append(
+            {
+                "scope": "output_contract",
+                "category": "output_contract_placeholder_leak",
+                "description": leak_msg,
+                "handling": (
+                    "Downgraded status/case_status to partial, set verification.output_contract_integrity to fail, "
+                    "and set audit_summary.passed=false. Supply verified values via --contract-values."
+                ),
+                "leaked_fields": leaked_fields,
+            }
+        )
+        for lk in contract_leaks:
+            missing_information.append(
+                {
+                    "category": "unfilled_contract_field",
+                    "target": lk["field"],
+                    "reason": lk["reason"],
+                    "description": f"Output contract field '{lk['field']}' failed placeholder check ({lk['reason']}).",
+                    "action_needed": "Supply a verified non-placeholder value via --contract-values.",
+                }
+            )
+
+        rebuilt_payload = _build_payload(status, case_status, status_reason, verification, audit_summary)
+        final_result = preserve_output_contract(
+            case_data,
+            rebuilt_payload,
+            contract_values=contract_values,
+            task_text=task_text,
+        )
+        # Hard anti-contradiction overrides on final_result regardless of contract_values or aliases
+        final_result["verification"] = verification
+        final_result["audit_summary"] = audit_summary
+        final_result["missing_information"] = missing_information
+        final_result["uncertainty"] = uncertainty
+        final_result["status_reason"] = status_reason
+        if "summary" not in contract_values:
+            final_result["summary"] = status_reason
+        if final_result.get("status") == "completed":
+            final_result["status"] = "partial"
+        if final_result.get("case_status") == "completed":
+            final_result["case_status"] = "partial"
+        for bool_alias in ("audit_passed", "passed", "verification_passed"):
+            if bool_alias in final_result and isinstance(final_result[bool_alias], bool):
+                final_result[bool_alias] = False
+    else:
+        final_result["verification"] = verification
+        if verification["status"] != "pass":
+            final_result["audit_summary"]["passed"] = False
+            for bool_alias in ("audit_passed", "passed", "verification_passed"):
+                if bool_alias in final_result and isinstance(final_result[bool_alias], bool):
+                    final_result[bool_alias] = False
+
+    # Record export & mirror change_records (reflecting finalized status_reason)
     if mirrored_files:
         change_records.append(
             {
@@ -980,47 +1267,65 @@ def export_all(
             "action": "export_nanopublications",
             "target": "nanopubs.trig, nanopubs.jsonld, nanopubs.jsonl, nanopubs_table.csv, nanopubs_report.md, result.json",
             "reason": status_reason,
-            "details": f"count={len(enriched)}, audit_errors={audit_report['summary']['error_count']}, audit_warnings={audit_report['summary']['warning_count']}",
+            "details": (
+                f"count={len(enriched)}, audit_errors={audit_report['summary']['error_count']}, "
+                f"audit_warnings={audit_report['summary']['warning_count']}, contract_leaks={len(contract_leaks)}"
+            ),
         }
     )
+    final_result["change_records"] = change_records
 
-    # 7. Harbor contract-compliant result.json
-    artifacts: Dict[str, Any] = {
-        "trig": "nanopubs.trig",
-        "jsonld": "nanopubs.jsonld",
-        "jsonl": "nanopubs.jsonl",
-        "csv": "nanopubs_table.csv",
-        "markdown_report": "nanopubs_report.md",
-        "audit_report": "audit_report.json",
-    }
-    if mirrored_files:
-        artifacts["mirrored_outputs"] = mirrored_files
-
-    payload: Dict[str, Any] = {
-        "case_id": case_id,
-        "status": status,
-        "status_reason": status_reason,
-        "summary": status_reason,
-        "nanopublications": enriched,
-        "sources": sources_summary,
-        "uncertainty": uncertainty,
-        "change_records": change_records,
-        "artifacts": artifacts,
-        "audit_summary": {
-            "passed": audit_report["passed"],
-            **audit_report["summary"],
-        },
-    }
-    if is_example:
-        payload["notice"] = "[ILLUSTRATIVE SYNTHETIC EXAMPLE ONLY — NOT A FORMAL CASE OUTPUT]"
-
-    final_result = preserve_output_contract(
-        manifest.get("case_data"),
-        payload,
-        contract_values=contract_values,
-        task_text=task_text,
+    # Render Markdown report using finalized status/verification/uncertainty so all outputs agree 100%
+    md_report = render_markdown_report(
+        case_id=case_id,
+        status=str(final_result.get("status") or status),
+        status_reason=status_reason,
+        nanopubs=enriched,
+        sources=sources_summary,
+        uncertainty=uncertainty,
+        change_records=change_records,
+        audit_report=audit_report,
+        parse_status=parse_status,
+        case_status=str(final_result.get("case_status") or case_status),
+        verification=verification,
     )
+
+    # Write all output artifacts atomically
+    write_text_atomic(output_dir / "nanopubs.trig", trig_text)
+    write_json_atomic(output_dir / "nanopubs.jsonld", jsonld_obj)
+    write_text_atomic(output_dir / "nanopubs.jsonl", jsonl_text)
+    write_text_atomic(output_dir / "nanopubs_table.csv", csv_text)
+    write_text_atomic(output_dir / "nanopubs_report.md", md_report)
+
+    artifact_contents = {
+        "trig": ("text", trig_text),
+        "jsonld": ("json", jsonld_obj),
+        "jsonl": ("text", jsonl_text),
+        "csv": ("text", csv_text),
+        "audit_report": ("json", audit_report),
+        "markdown_report": ("text", md_report),
+    }
+    for art_key, target_names in requested_mirrors.items():
+        if art_key not in artifact_contents:
+            continue
+        kind, content = artifact_contents[art_key]
+        for fname in target_names:
+            target_path = output_dir / fname
+            if kind == "json":
+                write_json_atomic(target_path, content)
+            else:
+                write_text_atomic(target_path, str(content))
+
     write_json_atomic(output_dir / "result.json", final_result)
+
+    if contract_leaks and enforce_strict:
+        raise ExportGateError(
+            f"Output contract integrity check failed ({len(contract_leaks)} leak(s)): "
+            + ", ".join(lk["field"] for lk in contract_leaks)
+            + ". Supply verified values via --contract-values or re-run with --allow-partial (without --strict).",
+            result=final_result,
+        )
+
     return final_result
 
 
@@ -1036,25 +1341,51 @@ def main(argv: Optional[List[str]] = None) -> int:
         help="Optional JSON file providing explicit values for custom output_contract fields.",
     )
     parser.add_argument(
+        "--strict",
+        action="store_true",
+        help="Fail with exit code 1 if any audit error or output_contract placeholder leak exists (overrides --allow-partial).",
+    )
+    parser.add_argument(
         "--allow-partial",
         action="store_true",
-        help="Allow exporting with honest status='partial' even if audit errors exist.",
+        help="Allow exporting with honest status='partial' even if audit errors or contract leaks exist (unless --strict is set).",
     )
-    parser.add_argument("--status", type=str, default=None, choices=["completed", "partial", "unverifiable", "failed"])
+    parser.add_argument(
+        "--status",
+        type=str,
+        default=None,
+        choices=["completed", "partial", "blocked", "unverifiable", "failed"],
+    )
     parser.add_argument("--status-reason", type=str, default=None)
     args = parser.parse_args(argv)
 
-    res = export_all(
-        work_dir=args.work_dir,
-        output_dir=args.output_dir,
-        draft_path=args.draft,
-        allow_partial=args.allow_partial,
-        status_override=args.status,
-        status_reason_override=args.status_reason,
-        contract_values_path=args.contract_values,
-    )
+    try:
+        res = export_all(
+            work_dir=args.work_dir,
+            output_dir=args.output_dir,
+            draft_path=args.draft,
+            allow_partial=args.allow_partial,
+            strict=args.strict,
+            status_override=args.status,
+            status_reason_override=args.status_reason,
+            contract_values_path=args.contract_values,
+        )
+    except ExportGateError as exc:
+        if isinstance(exc.result, dict):
+            r = exc.result
+            print(
+                f"[export] case_id={r.get('case_id')} status={r.get('status')} "
+                f"case_status={r.get('case_status')} parse_status={r.get('parse_status')} "
+                f"verification={(r.get('verification') or {}).get('status')} "
+                f"status_reason={r.get('status_reason')}"
+            )
+        print(f"[export] ERROR: {exc}", file=sys.stderr)
+        return 1
+
     print(
         f"[export] case_id={res['case_id']} status={res['status']} "
+        f"case_status={res.get('case_status')} parse_status={res.get('parse_status')} "
+        f"verification={(res.get('verification') or {}).get('status')} "
         f"nanopublications={len(res['nanopublications'])}"
     )
     return 0

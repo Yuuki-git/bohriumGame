@@ -20,6 +20,7 @@ Also provides deterministic `normalize_draft()` (CLI: `normalize-draft` / `snap-
 from __future__ import annotations
 
 import argparse
+import math
 import re
 import sys
 from collections import Counter, defaultdict
@@ -44,6 +45,7 @@ from common import (  # noqa: E402
     load_predicate_vocabulary,
     normalize_for_match,
     normalize_identifier_core,
+    normalize_scientific_notation,
     normalize_whitespace,
     read_json,
     split_sentences,
@@ -212,28 +214,42 @@ def _has_mid_sentence_contrast(text: str) -> bool:
     return False
 
 
+def _parse_numeric_float(raw: str) -> Optional[float]:
+    """Parse standard, percent, or scientific-notation numeric strings into float."""
+    s = normalize_scientific_notation(normalize_whitespace(str(raw or ""))).strip()
+    s = s.lstrip("+").replace(",", "").rstrip("%").strip()
+    if not s:
+        return None
+    if s.startswith("."):
+        s = "0" + s
+    elif s.startswith("-."):
+        s = "-0." + s[2:]
+    try:
+        return float(s)
+    except ValueError:
+        return None
+
+
 def _num_equivalent(target: str, pool: Set[str], evidence_text: str) -> bool:
     """Check whether numeric token `target` is grounded in `pool` or `evidence_text`."""
-    t_clean = target.strip().lstrip("+")
-    if t_clean in pool:
+    t_norm = normalize_scientific_notation(normalize_whitespace(target)).strip().lstrip("+")
+    if target.strip().lstrip("+") in pool or t_norm in pool:
         return True
-    t_no_pct = t_clean.rstrip("%")
-    try:
-        t_val = float(t_no_pct)
-    except ValueError:
-        return t_no_pct in evidence_text
+    t_val = _parse_numeric_float(target)
+    if t_val is None:
+        t_no_pct = t_norm.rstrip("%")
+        ev_norm = normalize_scientific_notation(normalize_whitespace(evidence_text))
+        return bool(t_no_pct) and (t_no_pct in evidence_text or t_no_pct in ev_norm)
 
     for cand in pool:
-        c_no_pct = cand.strip().lstrip("+").rstrip("%")
-        try:
-            c_val = float(c_no_pct)
-        except ValueError:
+        c_val = _parse_numeric_float(cand)
+        if c_val is None:
             continue
-        if abs(t_val - c_val) <= 1e-6:
+        if math.isclose(t_val, c_val, rel_tol=1e-6, abs_tol=1e-12):
             return True
-        if t_val < 0 and abs(abs(t_val) - c_val) <= 1e-6:
+        if t_val < 0 and math.isclose(abs(t_val), c_val, rel_tol=1e-6, abs_tol=1e-12):
             return True
-        if c_val < 0 and abs(t_val - abs(c_val)) <= 1e-6:
+        if c_val < 0 and math.isclose(t_val, abs(c_val), rel_tol=1e-6, abs_tol=1e-12):
             return True
 
     # Support qualified Roman numerals in evidence text (e.g. "Stage II" <-> "Stage 2", "Phase III" <-> "Phase 3")

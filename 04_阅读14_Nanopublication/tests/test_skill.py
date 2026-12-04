@@ -30,7 +30,11 @@ WORKFLOW_CLI = SCRIPTS_DIR / "nanopub_workflow.py"
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
+import audit_nanopubs  # noqa: E402
+import case_bootstrap  # noqa: E402
+import common  # noqa: E402
 import export_nanopubs  # noqa: E402
+import extract_source  # noqa: E402
 
 
 def run_cli(args: List[str], expect_rc: int = 0) -> subprocess.CompletedProcess:
@@ -875,22 +879,49 @@ def test_harbor_compliance() -> Dict[str, Any]:
                     raise AssertionError(f"Forbidden hardcoded local/submission path ({pat.pattern}) found in {fp}")
             files.append(fp)
 
-    assert len(files) <= 50, f"Too many files in submission/: {len(files)} > 50"
+    assert len(files) == 25, f"Expected exact 25 files in submission/, found {len(files)}"
     assert total_bytes <= 2 * 1024 * 1024, f"Submission exceeds 2 MB limit: {total_bytes} bytes"
 
-    # Validate SKILL.md YAML frontmatter
-    skill_md = (SUBMISSION_DIR / "SKILL.md").read_text(encoding="utf-8")
+    # Also verify zero __pycache__, zero .pyc, and zero symlinks anywhere under 04_阅读14_Nanopublication/
+    for root, dirs, filenames in os.walk(CHALLENGE_DIR):
+        assert "__pycache__" not in dirs, f"Found forbidden __pycache__ under {root}"
+        for d in dirs:
+            dp = Path(root) / d
+            assert not dp.is_symlink(), f"Forbidden symlink directory: {dp}"
+        for fn in filenames:
+            fp = Path(root) / fn
+            assert not fp.is_symlink(), f"Forbidden symlink file: {fp}"
+            assert not fn.endswith(".pyc"), f"Forbidden bytecode file: {fp}"
+
+    # Validate SKILL.md YAML frontmatter, size (~9-12 KB), required sections, and negative triggers
+    skill_md_path = SUBMISSION_DIR / "SKILL.md"
+    skill_md_bytes = skill_md_path.stat().st_size
+    assert 9 * 1024 <= skill_md_bytes <= 12 * 1024, (
+        f"SKILL.md size {skill_md_bytes} bytes is outside 9-12 KB target range!"
+    )
+    skill_md = skill_md_path.read_text(encoding="utf-8")
     fm = re.match(r"^---\s*\r?\n(.*?)\r?\n---\s*\r?\n", skill_md, re.DOTALL)
     assert fm, "SKILL.md missing valid YAML frontmatter!"
     fm_body = fm.group(1)
     assert re.search(r"^name:\s*nanopublication-builder\s*$", fm_body, re.MULTILINE), "SKILL.md frontmatter missing name!"
     assert re.search(r"^description:\s*\S+", fm_body, re.MULTILINE), "SKILL.md frontmatter missing description!"
+    assert "Do NOT trigger for" in fm_body, "SKILL.md frontmatter missing negative-trigger boundaries!"
+    for required_heading in (
+        "## Budget & Execution Discipline (64 requests / 900s / 16384 tokens)",
+        "## Workflow",
+        "## Validation",
+        "## Failure Modes & 900s Degradation Order",
+    ):
+        assert required_heading in skill_md, f"SKILL.md missing required heading: {required_heading}"
+    for py_match in re.finditer(r"python3?\s+[^\n`]+", skill_md):
+        snippet = skill_md[max(0, py_match.start() - 30) : py_match.end()]
+        assert "PYTHONDONTWRITEBYTECODE=1 python3 -B" in snippet, f"SKILL.md python command missing -B/env: {snippet}"
 
-    # Validate GITHUB_URL.txt presence and verbatim content
+    # Validate GITHUB_URL.txt presence and reading-04-v3 branch content
     gh_path = SUBMISSION_DIR / "GITHUB_URL.txt"
     assert gh_path.is_file(), "Missing GITHUB_URL.txt!"
     gh_lines = [ln.strip() for ln in gh_path.read_text(encoding="utf-8").splitlines() if ln.strip()]
-    assert gh_lines[0] == "https://github.com/Yuuki-git/bohriumGame/tree/main/04_%E9%98%85%E8%AF%BB14_Nanopublication/submission"
+    assert gh_lines[0] == "https://github.com/Yuuki-git/bohriumGame/tree/reading-04-v3/04_%E9%98%85%E8%AF%BB14_Nanopublication/submission"
     assert gh_lines[1] == "SKILL.md"
 
     # Validate all files use Harbor-supported extensions & JSON files parse cleanly
@@ -902,6 +933,7 @@ def test_harbor_compliance() -> Dict[str, Any]:
 
     metrics = {
         "file_count": len(files),
+        "skill_md_bytes": skill_md_bytes,
         "total_bytes": total_bytes,
         "total_kb": round(total_bytes / 1024, 2),
         "max_file_kb": round(max_file_bytes / 1024, 2),
@@ -1420,19 +1452,45 @@ def test_contract_automapping_custom_mirrors_and_w3c_fidelity() -> None:
         }
         (wrk / "nanopubs_draft.json").write_text(json.dumps(draft, indent=2), encoding="utf-8")
         cv_file = wrk / "contract_values.json"
+        # First supply ONLY custom_verdict (leaving unmapped_custom_note unfilled):
+        # exact-key contract preservation must NOT silently fabricate arbitrary custom fields!
         cv_file.write_text(json.dumps({"custom_verdict": "SUPPORTED_BY_DIRECT_COIN_CELL_DATA"}), encoding="utf-8")
 
         run_cli(["audit", "--work-dir", str(wrk), "--strict"], expect_rc=0)
         run_cli(
             ["export", "--work-dir", str(wrk), "--output-dir", str(out), "--contract-values", str(cv_file)],
+            expect_rc=1,
+        )
+        leaked_res = json.loads((out / "result.json").read_text(encoding="utf-8"))
+        assert "unmapped_custom_note" not in leaked_res, "Arbitrary custom field must NEVER be silently fabricated!"
+        assert leaked_res["status"] == "partial" and leaked_res["case_status"] == "partial"
+        assert leaked_res["verification"]["status"] == "fail"
+        assert leaked_res["verification"]["checks"]["output_contract_integrity"]["status"] == "fail"
+        assert leaked_res["audit_summary"]["passed"] is False
+
+        # Now supply BOTH custom fields via --contract-values -> strict export MUST PASS (exit 0)!
+        cv_file.write_text(
+            json.dumps(
+                {
+                    "custom_verdict": "SUPPORTED_BY_DIRECT_COIN_CELL_DATA",
+                    "unmapped_custom_note": "Direct coin-cell testing (n = 30) shows +14.4 percentage-point retention gain after 500 cycles.",
+                }
+            ),
+            encoding="utf-8",
+        )
+        run_cli(
+            ["export", "--work-dir", str(wrk), "--output-dir", str(out), "--strict", "--contract-values", str(cv_file)],
             expect_rc=0,
         )
 
-        # 1. Verify contract auto-mapping & zero null fields
+        # 1. Verify exact-key canonical mirroring + explicit contract_values + 8-item verification ledger
         res = json.loads((out / "result.json").read_text(encoding="utf-8"))
         for req_k in case_json["output_contract"]["required"]:
             assert req_k in res and res[req_k] is not None, f"Contract field '{req_k}' is missing or null!"
+        assert res["status"] == "completed" and res["case_status"] == "completed" and res["parse_status"] == "ok"
+        assert res["verification"]["status"] == "pass" and res["verification"]["total_checks"] == 8
         assert res["custom_verdict"] == "SUPPORTED_BY_DIRECT_COIN_CELL_DATA"
+        assert "14.4 percentage-point" in res["unmapped_custom_note"]
         assert isinstance(res["provenance"], dict) and "doc01" in res["provenance"]
         assert isinstance(res["deliverables"], list) and "nanopubs.trig" in res["deliverables"]
         assert res["trig_path"] == "nanopubs.trig"
@@ -1479,6 +1537,506 @@ def test_contract_automapping_custom_mirrors_and_w3c_fidelity() -> None:
         print("  [PASS] Contract auto-mapping, --contract-values, filename mirroring, and W3C TriG/JSON-LD 1.1 fidelity verified!")
 
 
+def test_year_context_re_no_historical_fabrication() -> None:
+    print("[TEST 12] YEAR_CONTEXT_RE ignores historical intro years while extracting genuine front-matter publication years")
+    # 1. Direct regex checks
+    assert extract_source.YEAR_CONTEXT_RE.search("Since 1998, researchers have studied single-atom catalysts.") is None
+    assert extract_source.YEAR_CONTEXT_RE.search("Earlier experiments in 1995 and 2001 explored Pt nanoparticles.") is None
+    for genuine_ctx in (
+        "© 2024 Nature Portfolio",
+        "(c) 2023 The Authors",
+        "Copyright 2022 Elsevier",
+        "Published: 15 March 2024",
+        "Received 10 Jan 2024; Accepted 20 Feb 2024",
+        "Posted as preprint 2024",
+        "Journal of Synthetic Materials, Vol. 18, Issue 4 (2024)",
+        "doi:10.5555/synth.cat.2025.001",
+    ):
+        assert extract_source.YEAR_CONTEXT_RE.search(genuine_ctx) is not None, f"Failed to match genuine context: {genuine_ctx}"
+
+    # 2. End-to-end extraction checks
+    with tempfile.TemporaryDirectory() as td:
+        td_path = Path(td)
+        inp, wrk, out = td_path / "in", td_path / "work", td_path / "out"
+        inp.mkdir(); wrk.mkdir(); out.mkdir()
+
+        (inp / "historical_intro.md").write_text(
+            "# Catalyst Stability Review\n\n"
+            "## Introduction\n\n"
+            "Since 1998, researchers have studied single-atom catalysts extensively.\n\n"
+            "## Results\n\n"
+            "Catalyst A increased conversion by 25%.\n",
+            encoding="utf-8",
+        )
+        (inp / "plain_historical.txt").write_text(
+            "Since 1998, researchers have studied single-atom catalysts extensively.\n\n"
+            "Catalyst A increased conversion by 25%.\n",
+            encoding="utf-8",
+        )
+        (inp / "front_copyright.md").write_text(
+            "# Fluorinated Perovskites\n\n"
+            "Copyright © 2023 Energy Materials Press | Published 2023\n\n"
+            "## Introduction\n\n"
+            "Since 1998, solar absorbers were investigated.\n",
+            encoding="utf-8",
+        )
+        (inp / "front_journal_doi.txt").write_text(
+            "Journal of Catalysis, Vol. 14, Issue 2 (2024) | doi:10.5555/jcat.2024.77\n\n"
+            "Since 1998, researchers have studied low-temperature CO oxidation.\n",
+            encoding="utf-8",
+        )
+        (inp / "case.json").write_text(json.dumps({"case_id": "test_year_reg_12"}), encoding="utf-8")
+
+        run_cli(["prepare", "--input-dir", str(inp), "--work-dir", str(wrk), "--output-dir", str(out)], expect_rc=0)
+        src_idx = json.loads((wrk / "source_index.json").read_text(encoding="utf-8"))
+        by_loc = {d["source_locator"]: d["provenance"] for d in src_idx["documents"]}
+
+        assert by_loc["historical_intro.md"]["year"] == "not_reported", f"False year: {by_loc['historical_intro.md']}"
+        assert by_loc["plain_historical.txt"]["year"] == "not_reported", f"False year: {by_loc['plain_historical.txt']}"
+        assert by_loc["front_copyright.md"]["year"] == 2023
+        assert by_loc["front_journal_doi.txt"]["year"] == 2024
+        print("  [PASS] Historical introduction years ignored; genuine front-matter copyright/publication years extracted!")
+
+
+def test_bootstrap_short_materials_not_fake_inline() -> None:
+    print("[TEST 13] case_bootstrap ignores short single-line list descriptions when real files or paths exist")
+    with tempfile.TemporaryDirectory() as td:
+        td_path = Path(td)
+
+        # Case A: input_dir has a real file + case.json has short single-line strings in materials/documents/inputs
+        inp_a, wrk_a, out_a = td_path / "in_a", td_path / "wrk_a", td_path / "out_a"
+        inp_a.mkdir(); wrk_a.mkdir(); out_a.mkdir()
+        (inp_a / "real_paper.md").write_text("# Results\n\nCatalyst X improved yield by 18%.\n", encoding="utf-8")
+        (inp_a / "case.json").write_text(
+            json.dumps(
+                {
+                    "case_id": "test_short_mat_a",
+                    "materials": [
+                        "Primary paper on single-atom Pt/CeO2 catalysis",
+                        "Supplementary reaction rate summary note",
+                    ],
+                    "documents": ["Short plain descriptor under 120 chars"],
+                    "inputs": ["Another short single-line input description"],
+                }
+            ),
+            encoding="utf-8",
+        )
+        run_cli(["bootstrap", "--input-dir", str(inp_a), "--work-dir", str(wrk_a), "--output-dir", str(out_a)], expect_rc=0)
+        man_a = json.loads((wrk_a / "manifest.json").read_text(encoding="utf-8"))
+        assert len(man_a["documents"]) == 1, f"Fake inline docs created: {[d['rel_path'] for d in man_a['documents']]}"
+        assert man_a["documents"][0]["rel_path"] == "real_paper.md"
+        assert man_a["missing_declared_files"] == [], f"Chemical formula falsely parsed as path: {man_a['missing_declared_files']}"
+
+        # Case B: no files on disk yet, but case.json declares a file path + short description in materials
+        inp_b, wrk_b, out_b = td_path / "in_b", td_path / "wrk_b", td_path / "out_b"
+        inp_b.mkdir(); wrk_b.mkdir(); out_b.mkdir()
+        (inp_b / "case.json").write_text(
+            json.dumps(
+                {
+                    "case_id": "test_short_mat_b",
+                    "files": ["missing_study.pdf"],
+                    "materials": ["Short descriptive label for missing study"],
+                }
+            ),
+            encoding="utf-8",
+        )
+        run_cli(["bootstrap", "--input-dir", str(inp_b), "--work-dir", str(wrk_b), "--output-dir", str(out_b)], expect_rc=0)
+        man_b = json.loads((wrk_b / "manifest.json").read_text(encoding="utf-8"))
+        assert len(man_b["documents"]) == 0
+        assert man_b["missing_declared_files"] == ["missing_study.pdf"]
+        res_b = json.loads((out_b / "result.json").read_text(encoding="utf-8"))
+        assert res_b["parse_status"] == "failed"
+        assert res_b["case_status"] == "unverifiable"
+        assert any(m["category"] == "missing_declared_file" and m["target"] == "missing_study.pdf" for m in res_b["missing_information"])
+
+        # Case C: real file exists + materials contains 1 short label (skip), 1 >=120 char passage (keep), 1 multi-line passage (keep)
+        inp_c, wrk_c, out_c = td_path / "in_c", td_path / "wrk_c", td_path / "out_c"
+        inp_c.mkdir(); wrk_c.mkdir(); out_c.mkdir()
+        (inp_c / "real_paper.md").write_text("# Results\n\nCatalyst X improved yield by 18%.\n", encoding="utf-8")
+        long_inline = (
+            "In controlled laboratory flow testing (n = 36 trials), single-atom Ni/TiO2 increased hydrogen evolution "
+            "rate by 3.4-fold relative to bare TiO2 under simulated sunlight (p < 0.001)."
+        )
+        multiline_inline = "Title: Pilot Alloy Study\nAnnealing at 500 K improved hardness by 22% (n = 12)."
+        (inp_c / "case.json").write_text(
+            json.dumps(
+                {
+                    "case_id": "test_short_mat_c",
+                    "materials": [
+                        "Short single-line label to ignore",
+                        long_inline,
+                        multiline_inline,
+                    ],
+                }
+            ),
+            encoding="utf-8",
+        )
+        run_cli(["bootstrap", "--input-dir", str(inp_c), "--work-dir", str(wrk_c), "--output-dir", str(out_c)], expect_rc=0)
+        man_c = json.loads((wrk_c / "manifest.json").read_text(encoding="utf-8"))
+        rels_c = [d["rel_path"] for d in man_c["documents"]]
+        assert len(rels_c) == 3, f"Expected 1 real file + 2 genuine inline passages, got: {rels_c}"
+        assert "case.json#materials[1]" not in rels_c
+        assert "case.json#materials[2]" in rels_c and "case.json#materials[3]" in rels_c
+
+        # Case D: inline-only case (zero real files, zero declared paths) still supports short single-line passage
+        inp_d, wrk_d, out_d = td_path / "in_d", td_path / "wrk_d", td_path / "out_d"
+        inp_d.mkdir(); wrk_d.mkdir(); out_d.mkdir()
+        (inp_d / "case.json").write_text(
+            json.dumps(
+                {
+                    "case_id": "test_short_mat_d",
+                    "materials": ["Drug Y lowered blood pressure by 12 mmHg in 40 patients (p = 0.002)."],
+                }
+            ),
+            encoding="utf-8",
+        )
+        run_cli(["bootstrap", "--input-dir", str(inp_d), "--work-dir", str(wrk_d), "--output-dir", str(out_d)], expect_rc=0)
+        man_d = json.loads((wrk_d / "manifest.json").read_text(encoding="utf-8"))
+        assert len(man_d["documents"]) == 1 and man_d["documents"][0]["rel_path"] == "case.json#materials[1]"
+        print("  [PASS] Short descriptive strings suppressed when real files/paths exist; genuine inline passages preserved!")
+
+
+def test_numeric_ranges_ordinals_and_scientific_notation() -> None:
+    print("[TEST 14] extract_numeric_tokens + _num_equivalent: hyphenated ranges, 2D/3D/ordinals, scientific notation")
+    # 1. Hyphenated numeric ranges must NOT drop the second bound
+    toks_range = common.extract_numeric_tokens("Catalyst A increased yield by 10-20% (95% CI: 6.1–10.7 mmHg).")
+    assert "10" in toks_range and "20%" in toks_range, f"Range second bound dropped: {toks_range}"
+    assert "6.1" in toks_range and "10.7" in toks_range, f"CI upper bound dropped: {toks_range}"
+
+    # 2. Exclude non-quantitative dimensional (2D, 3D) and ordinal (1st, 2nd, 3rd, 4th) tokens
+    toks_dim_ord = common.extract_numeric_tokens(
+        "2D sheets and 3D scaffolds in the 1st, 2nd, 3rd, and 4th cycles achieved 42% gain."
+    )
+    assert toks_dim_ord == ["42%"], f"Dimensional/ordinal tokens leaked into numeric list: {toks_dim_ord}"
+
+    # 3. Scientific notation parsing & equivalence
+    sci_text = "Values: 1.5 × 10^-3, 1.5 x 10^-3, 1.5 × 10^{-3}, 1.5×10⁻³, 10^-4, 10^{-4}, 10⁻⁴."
+    toks_sci = common.extract_numeric_tokens(sci_text)
+    assert toks_sci == ["1.5e-3", "1.5e-3", "1.5e-3", "1.5e-3", "1e-4", "1e-4", "1e-4"], f"Sci tokens: {toks_sci}"
+
+    for variant in ("1.5 × 10^-3", "1.5 x 10^-3", "1.5 × 10^{-3}", "1.5×10⁻³", "1.5e-3", "0.0015"):
+        assert audit_nanopubs._num_equivalent(variant, {"1.5e-3"}, "p = 1.5e-3"), f"Failed equiv for {variant}"
+        assert audit_nanopubs._num_equivalent("1.5e-3", {variant}, f"p = {variant}"), f"Failed reverse equiv for {variant}"
+    for variant in ("10^-4", "10^{-4}", "10⁻⁴", "1e-4", "0.0001"):
+        assert audit_nanopubs._num_equivalent(variant, {"1e-4"}, "p < 1e-4"), f"Failed equiv for {variant}"
+        assert audit_nanopubs._num_equivalent("1e-4", {variant}, f"p < {variant}"), f"Failed reverse equiv for {variant}"
+
+    # Precision guard: tiny exponents must NOT falsely equate
+    assert not audit_nanopubs._num_equivalent("1e-8", {"1e-9"}, "p = 1e-9")
+    assert not audit_nanopubs._num_equivalent("1.5e-3", {"1.5e-4"}, "p = 1.5e-4")
+    assert not audit_nanopubs._num_equivalent("30%", {"10", "20%"}, "gain of 10-20%")
+
+    # 4. End-to-end strict audit test with ranges, 3D/2nd, and scientific notation
+    with tempfile.TemporaryDirectory() as td:
+        td_path = Path(td)
+        inp, wrk, out = td_path / "in", td_path / "work", td_path / "out"
+        inp.mkdir(); wrk.mkdir(); out.mkdir()
+
+        (inp / "sci_paper.md").write_text(
+            "---\n"
+            "title: Three-Dimensional Catalyst Scaffolds\n"
+            "authors: [Lin Zhou]\n"
+            "year: 2025\n"
+            "doi: 10.5555/sci.2025.042\n"
+            "version: v1.0\n"
+            "license: CC-BY-4.0\n"
+            "---\n\n"
+            "# Results\n\n"
+            "In controlled testing of 3D scaffolds during the 2nd trial, catalyst A increased yield by 10-20% "
+            "(p = 1.5 × 10^-3, error floor 10⁻⁴).\n",
+            encoding="utf-8",
+        )
+        (inp / "case.json").write_text(json.dumps({"case_id": "test_num_14"}), encoding="utf-8")
+        run_cli(["prepare", "--input-dir", str(inp), "--work-dir", str(wrk), "--output-dir", str(out)], expect_rc=0)
+        src_idx = json.loads((wrk / "source_index.json").read_text(encoding="utf-8"))
+        p0 = src_idx["documents"][0]["paragraphs"][0]
+        prov = src_idx["documents"][0]["provenance"]
+
+        good_draft = {
+            "schema_version": "1.0.0",
+            "case_id": "test_num_14",
+            "provenance_registry": {"doc01": prov},
+            "nanopublications": [
+                {
+                    "assertion_id": "S001",
+                    "assertion": {
+                        "assertion_text": "Catalyst A increases yield by 10% to 20% in three-dimensional scaffolds during the second trial (p = 1.5e-3, floor 1e-4).",
+                        "subject": "catalyst A",
+                        "predicate": "increases",
+                        "object": "reaction yield",
+                        "polarity": "positive",
+                        "conditions_and_scope": "3D scaffolds during the 2nd trial",
+                        "quantitative_values": [
+                            {"metric": "yield increase", "value": "10-20%", "p_value": "p = 1.5e-3"},
+                            {"metric": "error floor", "value": "1e-4"},
+                        ],
+                    },
+                    "evidence": {
+                        "doc_id": "doc01",
+                        "section_id": p0["section_id"],
+                        "page": None,
+                        "paragraph_id": p0["paragraph_id"],
+                        "evidence_span": p0["text"],
+                        "evidence_type": "direct_evidence",
+                        "confidence": "high",
+                        "confidence_rationale": "Controlled catalytic experiment with exact range and scientific p-value.",
+                    },
+                    "provenance": prov,
+                }
+            ],
+            "uncertainty": [],
+            "change_records": [],
+        }
+        (wrk / "nanopubs_draft.json").write_text(json.dumps(good_draft, indent=2), encoding="utf-8")
+        run_cli(["audit", "--work-dir", str(wrk), "--strict"], expect_rc=0)
+
+        # Now corrupt upper bound 20% -> 30%: auditor MUST catch EVID_NUMERIC_CONFLICT!
+        bad_draft = json.loads(json.dumps(good_draft))
+        bad_draft["nanopublications"][0]["assertion"]["assertion_text"] = (
+            "Catalyst A increases yield by 10-30% in 3D scaffolds (p = 1.5e-3)."
+        )
+        bad_draft["nanopublications"][0]["assertion"]["quantitative_values"][0]["value"] = "10-30%"
+        (wrk / "nanopubs_draft.json").write_text(json.dumps(bad_draft, indent=2), encoding="utf-8")
+        run_cli(["audit", "--work-dir", str(wrk), "--strict"], expect_rc=1)
+        bad_rep = json.loads((wrk / "audit_report.json").read_text(encoding="utf-8"))
+        assert any(f["code"] == "EVID_NUMERIC_CONFLICT" for f in bad_rep["findings"])
+        print("  [PASS] Hyphenated ranges, 2D/3D/ordinals exclusion, and scientific notation equivalence verified!")
+
+
+def test_state_decoupling_structure_ledger_and_placeholder_leak_gate() -> None:
+    print("[TEST 15] State decoupling + document_structure + 8-item verification ledger + 3 contract shapes + placeholder leak gate")
+    with tempfile.TemporaryDirectory() as td:
+        td_path = Path(td)
+        inp, wrk, out = td_path / "in", td_path / "work", td_path / "out"
+        inp.mkdir(); wrk.mkdir(); out.mkdir()
+
+        (inp / "study.md").write_text(
+            "---\n"
+            "title: Solid-State Electrolyte Interphase Stabilization\n"
+            "authors: [Wei Chen, Sara Novak]\n"
+            "year: 2025\n"
+            "doi: 10.5555/sse.2025.901\n"
+            "version: v1.0\n"
+            "license: CC-BY-4.0\n"
+            "---\n\n"
+            "# Results\n\n"
+            "Controlled cell cycling (n = 20 cells) showed LiF coating increased critical current density by 38% (p < 0.001, Fig. 2, Table 1, Eq. (1)) [1].\n\n"
+            "# References\n\n"
+            "[1] Prior Solid-State Battery Study, 2022.\n",
+            encoding="utf-8",
+        )
+
+        # Shape 1: Flat template dict with literal token, pipe-choice, Chinese prompt, English template desc, nested dict
+        dict_contract = {
+            "literal_token": "preserve-me-exact",
+            "status": "completed|partial|failed",
+            "summary": "Brief summary of extracted scientific claims",
+            "nanopublications": [],
+            "document_structure": [],
+            "verification": {},
+            "custom_choice": "yes|no|uncertain",
+            "custom_zh": "请填写主要实验结论与定量依据",
+            "custom_en": "Provide a concise summary of the experimental evidence and limitations.",
+            "nested_assessment": {
+                "verdict": "supported|refuted|uncertain",
+                "rationale": "TBD",
+            },
+        }
+        (inp / "case.json").write_text(
+            json.dumps({"case_id": "test_gate_15", "files": ["study.md"], "output_contract": dict_contract}, indent=2),
+            encoding="utf-8",
+        )
+        (inp / "task.md").write_text("Extract Nanopublications and fill all contract fields.", encoding="utf-8")
+
+        # 1. Bootstrap checkpoint MUST decouple parse_status vs case_status and NEVER emit completed!
+        run_cli(["prepare", "--input-dir", str(inp), "--work-dir", str(wrk), "--output-dir", str(out)], expect_rc=0)
+        early = json.loads((out / "result.json").read_text(encoding="utf-8"))
+        assert early["parse_status"] == "ok"
+        assert early["case_status"] != "completed" and early["case_status"] == "partial"
+        assert early["literal_token"] == "preserve-me-exact"
+        assert any(m["category"] == "unfilled_contract_field" for m in early["missing_information"])
+
+        src_idx = json.loads((wrk / "source_index.json").read_text(encoding="utf-8"))
+        p0 = src_idx["documents"][0]["paragraphs"][0]
+        prov = src_idx["documents"][0]["provenance"]
+        clean_draft = {
+            "schema_version": "1.0.0",
+            "case_id": "test_gate_15",
+            "provenance_registry": {"doc01": prov},
+            "nanopublications": [
+                {
+                    "assertion_id": "G001",
+                    "assertion": {
+                        "assertion_text": "LiF coating increases critical current density by 38% in controlled cell cycling.",
+                        "subject": "LiF coating",
+                        "predicate": "increases",
+                        "object": "critical current density",
+                        "polarity": "positive",
+                        "conditions_and_scope": "Controlled solid-state cell cycling (n = 20 cells)",
+                        "quantitative_values": [{"metric": "critical current density increase", "value": "38%", "p_value": "p < 0.001", "sample_size": "n = 20 cells"}],
+                    },
+                    "evidence": {
+                        "doc_id": "doc01",
+                        "section_id": p0["section_id"],
+                        "page": None,
+                        "paragraph_id": p0["paragraph_id"],
+                        "figure_id": "Fig. 2",
+                        "table_id": "Table 1",
+                        "equation_id": "Eq. (1)",
+                        "evidence_span": p0["text"],
+                        "evidence_type": "direct_evidence",
+                        "confidence": "high",
+                        "confidence_rationale": "Controlled cell cycling experiment (n = 20, p < 0.001).",
+                    },
+                    "provenance": prov,
+                }
+            ],
+            "uncertainty": [],
+            "change_records": [],
+        }
+        (wrk / "nanopubs_draft.json").write_text(json.dumps(clean_draft, indent=2), encoding="utf-8")
+        run_cli(["audit", "--work-dir", str(wrk), "--strict"], expect_rc=0)
+
+        # 2. Unfilled contract placeholders -> default export, --strict, AND --strict --allow-partial MUST ALL exit 1!
+        for flags in (
+            ["export", "--work-dir", str(wrk), "--output-dir", str(out)],
+            ["export", "--work-dir", str(wrk), "--output-dir", str(out), "--strict"],
+            ["export", "--work-dir", str(wrk), "--output-dir", str(out), "--strict", "--allow-partial"],
+        ):
+            proc_fail = run_cli(flags, expect_rc=1)
+            assert "status=partial" in proc_fail.stdout
+            fail_res = json.loads((out / "result.json").read_text(encoding="utf-8"))
+            assert fail_res["status"] == "partial" and fail_res["case_status"] == "partial"
+            assert fail_res["parse_status"] == "ok"
+            assert fail_res["audit_summary"]["passed"] is False
+            assert fail_res["verification"]["status"] == "fail"
+            assert fail_res["verification"]["total_checks"] == 8
+            oci = fail_res["verification"]["checks"]["output_contract_integrity"]
+            assert oci["status"] == "fail"
+            assert {"custom_choice", "custom_zh", "custom_en", "nested_assessment.verdict", "nested_assessment.rationale"}.issubset(
+                set(oci["leaked_fields"])
+            )
+            assert "literal_token" not in oci["leaked_fields"]
+            assert any(u["category"] == "output_contract_placeholder_leak" for u in fail_res["uncertainty"])
+            assert any(m["category"] == "unfilled_contract_field" for m in fail_res["missing_information"])
+
+        # 3. Unfilled contract placeholders with --allow-partial (without --strict) -> exits 0 with honest partial status!
+        proc_part = run_cli(["export", "--work-dir", str(wrk), "--output-dir", str(out), "--allow-partial"], expect_rc=0)
+        assert "status=partial" in proc_part.stdout
+        part_res = json.loads((out / "result.json").read_text(encoding="utf-8"))
+        assert part_res["status"] == "partial" and part_res["case_status"] == "partial"
+        assert part_res["verification"]["status"] == "fail" and part_res["audit_summary"]["passed"] is False
+
+        # 4. Supply real Chinese & English prose via --contract-values -> 0 leaks, 0 false positives, exit 0 under --strict!
+        cv_good = wrk / "cv_good.json"
+        cv_good.write_text(
+            json.dumps(
+                {
+                    "custom_choice": "yes",
+                    "custom_zh": "本研究通过受控电池循环实验（n = 20）证实，LiF界面涂层使临界电流密度提升了38%（p < 0.001），结果具有直接实验证据支撑。",
+                    "custom_en": "Controlled solid-state cell cycling (n = 20 cells) directly demonstrates that LiF interphase coating increases critical current density by 38% (p < 0.001, Fig. 2, Table 1).",
+                    "nested_assessment": {
+                        "verdict": "supported",
+                        "rationale": "Direct controlled cycling evidence with statistical significance (p < 0.001) and zero audit defects.",
+                    },
+                },
+                ensure_ascii=False,
+                indent=2,
+            ),
+            encoding="utf-8",
+        )
+        run_cli(
+            ["export", "--work-dir", str(wrk), "--output-dir", str(out), "--strict", "--contract-values", str(cv_good)],
+            expect_rc=0,
+        )
+        ok_res = json.loads((out / "result.json").read_text(encoding="utf-8"))
+        assert ok_res["status"] == "completed" and ok_res["case_status"] == "completed" and ok_res["parse_status"] == "ok"
+        assert ok_res["literal_token"] == "preserve-me-exact"
+        assert ok_res["audit_summary"]["passed"] is True
+        assert ok_res["verification"]["status"] == "pass"
+        assert ok_res["verification"]["total_checks"] == 8 and ok_res["verification"]["passed_checks"] == 8
+        expected_8_checks = {
+            "atomicity",
+            "predicate_direction",
+            "evidence_grounding",
+            "evidence_discipline",
+            "provenance",
+            "deduplication",
+            "serialization",
+            "output_contract_integrity",
+        }
+        assert set(ok_res["verification"]["checks"].keys()) == expected_8_checks
+        assert all(v["status"] == "pass" for v in ok_res["verification"]["checks"].values())
+
+        # Verify compact top-level document_structure
+        ds = ok_res["document_structure"]
+        assert isinstance(ds, list) and len(ds) == 1
+        d0 = ds[0]
+        for dk in (
+            "doc_id",
+            "source_locator",
+            "title",
+            "authors",
+            "year",
+            "identifier",
+            "page_count",
+            "paragraph_count",
+            "sections",
+            "figures",
+            "tables",
+            "equations",
+            "citation_marker_count",
+            "has_references_section",
+        ):
+            assert dk in d0, f"document_structure missing key: {dk}"
+        assert d0["has_references_section"] is True
+        assert d0["citation_marker_count"] >= 1
+        assert len(d0["figures"]) >= 1 and len(d0["tables"]) >= 1 and len(d0["equations"]) >= 1
+        s0 = d0["sections"][0]
+        for sk in ("section_id", "section_title", "start_page", "end_page", "paragraph_count", "is_reference_section"):
+            assert sk in s0, f"document_structure.sections[0] missing key: {sk}"
+
+        # 5. Shape 2: list output_contract
+        list_contract = ["summary", "nanopublications", "custom_zh_answer", "custom_en_answer"]
+        list_payload = common.preserve_output_contract(
+            {"case_id": "list_case", "output_contract": list_contract},
+            {"summary": "Done.", "nanopublications": [], "status": "completed"},
+        )
+        list_leaks = common.find_contract_placeholder_leaks(list_payload, list_contract)
+        assert {lk["field"] for lk in list_leaks} == {"custom_zh_answer", "custom_en_answer"}
+        list_filled = common.preserve_output_contract(
+            {"case_id": "list_case", "output_contract": list_contract},
+            {"summary": "Done.", "nanopublications": [], "status": "completed"},
+            contract_values={
+                "custom_zh_answer": "实验结论清晰，所有关键数据均可在原文段落中逐字回溯。",
+                "custom_en_answer": "All quantitative assertions are verbatim grounded with zero placeholder leaks.",
+            },
+        )
+        assert common.find_contract_placeholder_leaks(list_filled, list_contract) == []
+
+        # 6. Shape 3: JSON Schema properties object without explicit `required` + literal `const`
+        props_contract = {
+            "properties": {
+                "summary": {"type": "string"},
+                "custom_finding": {"type": "string"},
+                "immutable_marker": {"type": "string", "const": "preserve-me-exact"},
+            }
+        }
+        props_missing = common.preserve_output_contract(
+            {"case_id": "props_case", "output_contract": props_contract},
+            {"summary": "Done.", "nanopublications": [], "status": "completed"},
+        )
+        assert props_missing["immutable_marker"] == "preserve-me-exact"
+        assert [lk["field"] for lk in common.find_contract_placeholder_leaks(props_missing, props_contract)] == ["custom_finding"]
+        props_ok = common.preserve_output_contract(
+            {"case_id": "props_case", "output_contract": props_contract},
+            {"summary": "Done.", "nanopublications": [], "status": "completed"},
+            contract_values={"custom_finding": "LiF coating increases critical current density by 38% (p < 0.001)."},
+        )
+        assert common.find_contract_placeholder_leaks(props_ok, props_contract) == []
+        print("  [PASS] State decoupling, document_structure, 8-item verification ledger, all 3 contract shapes & placeholder gate verified!")
+
+
 def main() -> int:
     test_pdf_pipeline_and_fault_injection()
     test_scanned_pdf_edge_case()
@@ -1487,6 +2045,10 @@ def main() -> int:
     test_harbor_polymorphic_inputs_and_workbench()
     test_normalize_draft_calibrated_audit_and_partial_export()
     test_contract_automapping_custom_mirrors_and_w3c_fidelity()
+    test_year_context_re_no_historical_fabrication()
+    test_bootstrap_short_materials_not_fake_inline()
+    test_numeric_ranges_ordinals_and_scientific_notation()
+    test_state_decoupling_structure_ledger_and_placeholder_leak_gate()
     metrics = test_harbor_compliance()
     print("\n=== ALL TESTS PASSED (100%) ===")
     print(json.dumps(metrics, indent=2))

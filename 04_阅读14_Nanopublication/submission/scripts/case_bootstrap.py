@@ -28,6 +28,7 @@ from common import (  # noqa: E402
     NOT_REPORTED,
     SCHEMA_VERSION,
     ensure_dir,
+    find_contract_placeholder_leaks,
     normalize_license_str,
     normalize_whitespace,
     preserve_output_contract,
@@ -306,12 +307,40 @@ def _collect_manifest_entries(manifest_obj: Any, base_dir: Path) -> Tuple[List[D
     return file_refs, inline_papers
 
 
+def _looks_like_file_ref(s: str, input_dir: Path) -> bool:
+    """Return True if a short single-line string is a file path rather than prose containing '/' (e.g., Pt/CeO2)."""
+    if not s or "\n" in s or len(s) >= 200:
+        return False
+    if _resolve_input_ref(s, input_dir, input_dir) is not None:
+        return True
+    if Path(s).suffix.lower() in SUPPORTED_SOURCE_EXTS and len(s.split()) <= 8 and not re.search(r"[,;!?]", s):
+        return True
+    if ("/" in s or "\\" in s) and not re.search(r"\s", s) and not re.search(r"[,;!?()]", s):
+        if s.startswith(("/", "./", "../", ".\\", "..\\")) or re.search(r"\.[A-Za-z0-9]{1,6}$", s):
+            return True
+    return False
+
+
 def _collect_case_declarations(
     case_data: Dict[str, Any], input_dir: Path
 ) -> Tuple[List[Dict[str, Any]], List[Tuple[str, Dict[str, Any]]]]:
     """Extract both declared file references and inline text/passage payloads from case.json."""
     declared_files: List[Dict[str, Any]] = []
     inline_entries: List[Tuple[str, Dict[str, Any]]] = []
+    short_single_line_list_strings: List[Tuple[str, Dict[str, Any]]] = []
+
+    has_real_input_files = False
+    if input_dir.exists():
+        for fp in input_dir.rglob("*"):
+            if not fp.is_file():
+                continue
+            if any(part.startswith(".") for part in fp.relative_to(input_dir).parts):
+                continue
+            if fp.name.lower() in METADATA_ONLY_FILENAMES and fp.parent == input_dir:
+                continue
+            if fp.suffix.lower() in SUPPORTED_SOURCE_EXTS:
+                has_real_input_files = True
+                break
 
     # 1. File-list / mixed-list keys
     list_keys = ("files", "documents", "sources", "materials", "inputs", "papers", "attachments")
@@ -330,13 +359,15 @@ def _collect_case_declarations(
         elif isinstance(val, list):
             for idx, item in enumerate(val, start=1):
                 if isinstance(item, str):
+                    stripped = item.strip()
                     # Check if this string looks like a filename/path vs raw inline passage
-                    if len(item) < 200 and ("\n" not in item) and (
-                        Path(item).suffix.lower() in SUPPORTED_SOURCE_EXTS or "/" in item or "\\" in item
-                    ):
-                        declared_files.append({"raw_ref": item, "hint": {}, "base_dir": input_dir})
-                    elif len(item.strip()) >= 20:
+                    if _looks_like_file_ref(stripped, input_dir):
+                        declared_files.append({"raw_ref": stripped, "hint": {}, "base_dir": input_dir})
+                    elif len(stripped) >= 120 or ("\n" in stripped and len(stripped) >= 20):
                         inline_entries.append((f"case.json#{key}[{idx}]", {"text": item}))
+                    elif len(stripped) >= 20:
+                        # Defer short single-line strings: only materialize if no real files/paths exist
+                        short_single_line_list_strings.append((f"case.json#{key}[{idx}]", {"text": item}))
                 elif isinstance(item, dict):
                     ref = _extract_path_ref(item)
                     if ref:
@@ -374,6 +405,10 @@ def _collect_case_declarations(
             if case_data.get(bk) not in (None, "", []):
                 direct_inline[bk] = case_data[bk]
         inline_entries.append(("case.json#inline", direct_inline))
+
+    # Materialize short single-line list strings ONLY in inline-only cases (no real files and no declared paths)
+    if not has_real_input_files and not declared_files:
+        inline_entries.extend(short_single_line_list_strings)
 
     return declared_files, inline_entries
 
@@ -706,16 +741,55 @@ def bootstrap_case(input_dir: Path, work_dir: Path, output_dir: Path) -> Dict[st
     }
     write_json_atomic(work_dir / "manifest.json", manifest)
 
-    # Save early honest partial result.json checkpoint preserving all output_contract keys
-    early_status = "partial" if documents else "unverifiable"
+    # Save early honest non-completed result.json checkpoint preserving all output_contract keys
+    readable_docs = [d for d in documents if d.get("readable", True)]
+    if not readable_docs:
+        early_parse_status = "failed"
+    elif (
+        missing_declared
+        or len(readable_docs) < len(documents)
+        or any(w.get("category") in ("malformed_case_json", "malformed_corpus_manifest") for w in bootstrap_warnings)
+    ):
+        early_parse_status = "partial"
+    else:
+        early_parse_status = "ok"
+
+    # Bootstrap checkpoint MUST NEVER be "completed"
+    early_status = "partial" if readable_docs else "unverifiable"
+    early_case_status = early_status
     early_reason = (
         f"Bootstrap discovered {len(documents)} source file(s); extraction and Nanopublication audit pending."
-        if documents
+        if readable_docs
         else "No readable source documents discovered in input directory."
     )
+
+    missing_information: List[Dict[str, Any]] = []
+    for mf in missing_declared:
+        missing_information.append(
+            {
+                "category": "missing_declared_file",
+                "target": mf,
+                "description": f"Declared source file '{mf}' was not found under input directory.",
+                "action_needed": "Provide the missing file or continue with remaining readable sources.",
+            }
+        )
+    for d in documents:
+        if not d.get("readable", True):
+            missing_information.append(
+                {
+                    "category": "empty_source_file",
+                    "target": d["rel_path"],
+                    "doc_id": d["doc_id"],
+                    "description": f"Source file '{d['rel_path']}' is 0 bytes and unreadable.",
+                    "action_needed": "Replace with a non-empty source file.",
+                }
+            )
+
     early_payload = {
         "case_id": case_id,
         "status": early_status,
+        "case_status": early_case_status,
+        "parse_status": early_parse_status,
         "status_reason": early_reason,
         "summary": early_reason,
         "nanopublications": [],
@@ -734,19 +808,37 @@ def bootstrap_case(input_dir: Path, work_dir: Path, output_dir: Path) -> Dict[st
             }
             for d in documents
         ],
+        "missing_information": missing_information,
         "uncertainty": bootstrap_warnings,
         "change_records": [
             {
                 "timestamp": utc_now_iso(),
                 "action": "bootstrap_checkpoint",
                 "target": "result.json",
-                "reason": "Early partial checkpoint saved immediately after case discovery.",
-                "details": f"Discovered {len(documents)} source document(s).",
+                "reason": "Early non-completed checkpoint saved immediately after case discovery.",
+                "details": f"Discovered {len(documents)} source document(s); parse_status={early_parse_status}.",
             }
         ],
         "artifacts": {},
     }
     contract_result = preserve_output_contract(case_data, early_payload, task_text=task_text)
+    early_leaks = find_contract_placeholder_leaks(contract_result, case_data.get("output_contract"))
+    for lk in early_leaks:
+        missing_information.append(
+            {
+                "category": "unfilled_contract_field",
+                "target": lk["field"],
+                "reason": lk["reason"],
+                "description": f"Output contract field '{lk['field']}' is pending population ({lk['reason']}).",
+                "action_needed": "Supply a verified non-placeholder value via --contract-values before final export.",
+            }
+        )
+    contract_result["missing_information"] = missing_information
+    # Guarantee bootstrap checkpoint is never marked completed even if contract defaults tried to set it
+    if contract_result.get("status") == "completed":
+        contract_result["status"] = "partial"
+    if contract_result.get("case_status") == "completed":
+        contract_result["case_status"] = "partial"
     write_json_atomic(output_dir / "result.json", contract_result)
     return manifest
 

@@ -1,2 +1,2 @@
-https://github.com/Yuuki-git/bohriumGame/tree/main/04_%E9%98%85%E8%AF%BB14_Nanopublication/submission
+https://github.com/Yuuki-git/bohriumGame/tree/reading-04-v3/04_%E9%98%85%E8%AF%BB14_Nanopublication/submission
 SKILL.md
