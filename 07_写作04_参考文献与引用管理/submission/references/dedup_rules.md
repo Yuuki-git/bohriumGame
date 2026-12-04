@@ -4,9 +4,10 @@ Implemented in `scripts/parse_and_dedup_library.py` and audited in `scripts/audi
 
 ## 1. Hard Protection Guards (Never Violated)
 
-1. **Distinct Published DOI Guard**:
-   - If Record A and Record B both carry valid **non-preprint** DOIs (excluding `10.48550/arXiv.*` and `10.1101/*`) and `doi_a != doi_b`, they are **NEVER merged**, regardless of author overlap or title similarity.
+1. **Distinct DOI Guard**:
+   - Each merged cluster can contain at most one valid DOI. A DOI-less version can join a cluster, but cannot bridge two clusters with different valid DOIs. The rule also applies when a preprint and a published record each carry a different valid DOI.
    - If they share authors (overlap ≥ 0.5) or have moderate title similarity (≥ 0.45), the pair is logged explicitly in `rejected_near_duplicates` with reason `homonymous_author_distinct_work` or `distinct_published_dois`.
+   - A merge rejected at the cluster boundary is logged as `distinct_dois_in_clusters` with both DOI values.
 2. **Homonymous-Author False-Merge Guard**:
    - Common author names (e.g., `Zhang, Wei` / `张伟`, `Li, Ming` / `李明`, `Wang, Fang`) frequently appear on unrelated papers across different years or venues.
    - Shared first author or high author overlap NEVER triggers a merge by itself. Without matching DOI/arXiv/PMID, bilingual title/coordinate equivalence, or near-exact title similarity (≥ 0.90), pairs sharing authors are **kept strictly separate** and documented in `rejected_near_duplicates` (`homonymous_author_distinct_work`).

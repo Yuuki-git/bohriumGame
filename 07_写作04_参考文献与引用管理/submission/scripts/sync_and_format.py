@@ -37,6 +37,7 @@ from analyze_manuscript_citations import (
     extract_citations_from_text,
     load_manuscript_blocks,
     match_author_year_to_canonical,
+    match_parsed_ref_to_canonical,
     score_claim_alignment,
     split_sentences_with_spans,
 )
@@ -342,6 +343,8 @@ def format_reference_entry(
                 bits.append(publisher)
             if v.get("year"):
                 bits.append(str(v["year"]))
+            if doi:
+                bits.append(f"doi: {doi}")
             body = f"{authors_str}, " + ", ".join(bits) + "."
         elif rtype == "preprint":
             tag = f"arXiv preprint arXiv:{arxiv_id}" if arxiv_id else (venue or "preprint")
@@ -399,43 +402,37 @@ def export_bibtex(records: Sequence[Dict[str, Any]]) -> str:
     for rec in records:
         btype = BIBTEX_TYPE_MAP.get(rec.get("ref_type", "other"), "misc")
         key = rec["citekey"]
-        lines = [f"@{btype}{{{key},"]
+        fields: Dict[str, Any] = {}
         authors = rec.get("authors") or []
         if authors:
-            a_str = " and ".join(
+            fields["author"] = " and ".join(
                 f"{{{a['full']}}}" if a.get("is_org") else (a["full"] if a.get("is_cjk") else f"{a['family']}, {a['given']}".strip(", "))
                 for a in authors
             )
-            lines.append(f"  author = {{{a_str}}},")
-        if rec.get("title"):
-            lines.append(f"  title = {{{rec['title']}}},")
-        if rec.get("alt_title"):
-            lines.append(f"  alt_title = {{{rec['alt_title']}}},")
+        for field in ("title", "alt_title"):
+            if rec.get(field):
+                fields[field] = rec[field]
         if rec.get("venue"):
             vfield = "booktitle" if btype in ("inproceedings", "incollection") else ("school" if btype == "phdthesis" else "journal")
-            lines.append(f"  {vfield} = {{{rec['venue']}}},")
-        if rec.get("year"):
-            lines.append(f"  year = {{{rec['year']}}},")
-        if rec.get("volume"):
-            lines.append(f"  volume = {{{rec['volume']}}},")
-        if rec.get("issue"):
-            lines.append(f"  number = {{{rec['issue']}}},")
+            fields[vfield] = rec["venue"]
+        for bib_field, record_field in (
+            ("year", "year"), ("volume", "volume"), ("number", "issue"),
+            ("publisher", "publisher"), ("address", "place"),
+        ):
+            if rec.get(record_field):
+                fields[bib_field] = rec[record_field]
         if rec.get("pages"):
-            lines.append(f"  pages = {{{rec['pages'].replace('-', '--')}}},")
-        if rec.get("publisher"):
-            lines.append(f"  publisher = {{{rec['publisher']}}},")
-        if rec.get("place"):
-            lines.append(f"  address = {{{rec['place']}}},")
+            fields["pages"] = rec["pages"].replace("-", "--")
         doi_ok = validate_doi_syntax(rec.get("doi_raw") or rec.get("doi") or "")
         if doi_ok["valid"]:
-            lines.append(f"  doi = {{{doi_ok['normalized']}}},")
+            fields["doi"] = doi_ok["normalized"]
         if rec.get("arxiv_id"):
-            lines.append(f"  eprint = {{{rec['arxiv_id']}}},")
-            lines.append("  archivePrefix = {arXiv},")
+            fields["eprint"] = rec["arxiv_id"]
+            fields["archivePrefix"] = "arXiv"
         if rec.get("url"):
-            lines.append(f"  url = {{{rec['url']}}},")
+            fields["url"] = rec["url"]
         if rec.get("language"):
-            lines.append(f"  language = {{{rec['language']}}},")
+            fields["language"] = rec["language"]
         notes = []
         if rec.get("note"):
             notes.append(rec["note"])
@@ -443,10 +440,32 @@ def export_bibtex(records: Sequence[Dict[str, Any]]) -> str:
             pp = rec["preprint_provenance"]
             notes.append(f"Consolidated from preprint {pp.get('preprint_arxiv_id') or pp.get('preprint_raw_id')}")
         if notes:
-            lines.append(f"  note = {{{'; '.join(notes)}}},")
+            fields["note"] = "; ".join(notes)
+        lines = [f"@{btype}{{{key},"]
+        for field, value in fields.items():
+            escaped = re.sub(r"(?<!\\)[%&#_]", r"\\\g<0>", str(value))
+            lines.append(f"  {field} = {{{escaped}}},")
         lines.append("}")
         blocks.append("\n".join(lines))
     return "\n\n".join(blocks) + ("\n" if blocks else "")
+
+
+_LATEX_ESCAPE_TABLE = str.maketrans({
+    "\\": r"\textbackslash{}", "{": r"\{", "}": r"\}", "%": r"\%",
+    "&": r"\&", "#": r"\#", "_": r"\_", "$": r"\$",
+    "~": r"\textasciitilde{}", "^": r"\textasciicircum{}",
+})
+
+
+def _latex_reference_text(formatted: str) -> str:
+    # The bibliography environment supplies its own entry numbers.
+    formatted = re.sub(r"^(?:\[\d+\]|\d+\.)\s+", "", formatted)
+    escaped = formatted.translate(_LATEX_ESCAPE_TABLE)
+    return re.sub(
+        r"(\*{1,2})([^*\n]+)\1",
+        lambda m: (r"\textbf{" if m.group(1) == "**" else r"\emph{") + m.group(2) + "}",
+        escaped,
+    )
 
 
 def export_ris(records: Sequence[Dict[str, Any]]) -> str:
@@ -920,7 +939,7 @@ def sync_and_format(
     plan = read_json(work_dir / "citation_plan.json") if (work_dir / "citation_plan.json").exists() else {}
 
     ms_candidate = manuscript_override or plan.get("manuscript_file") or (manifest.get("primary_manuscript") or {}).get("path")
-    if not ms_candidate:
+    if not ms_candidate or (not manuscript_override and plan.get("mode") == "bibliography_only"):
         return _sync_bibliography_only(work_dir, manifest, canonical_records, plan, style_override=style_override)
 
     manuscript_path = Path(ms_candidate).resolve()
@@ -931,7 +950,7 @@ def sync_and_format(
     notation_mode = notation_override or plan.get("notation_mode") or manifest.get("notation_mode") or (
         "latex_cite" if loaded["is_latex"] else ("author_year" if target_style in ("apa7", "gbt7714_author_year") else "bracket_numeric")
     )
-    if target_style in ("apa7", "gbt7714_author_year") and notation_mode != "latex_cite":
+    if target_style in ("apa7", "gbt7714_author_year") and notation_mode not in ("latex_cite", "footnote"):
         notation_mode = "author_year"
 
     # Build lookup maps
@@ -944,6 +963,10 @@ def sync_and_format(
             alias_to_canon.setdefault(ak, r["canonical_id"])
 
     old_ref_to_canon: Dict[str, Optional[str]] = dict(plan.get("old_ref_to_canonical") or {})
+    for entry in loaded["footnote_entries"]:
+        if entry["key"] not in old_ref_to_canon:
+            cid, _, _ = match_parsed_ref_to_canonical(entry["parsed"] or {}, canonical_records)
+            old_ref_to_canon[entry["key"]] = cid
     operations: List[Dict[str, Any]] = list(plan.get("operations") or [])
 
     # Check for section reordering
@@ -1072,7 +1095,7 @@ def sync_and_format(
 
             elif c["notation"] == "footnote":
                 for fn_id in c["targets"]:
-                    cid = old_ref_to_canon.get(fn_id) or alias_to_canon.get(fn_id)
+                    cid = old_ref_to_canon.get(f"footnote:{fn_id}")
                     if cid:
                         if cid not in global_delete_cids and cid not in resolved:
                             resolved.append(cid)
@@ -1132,7 +1155,7 @@ def sync_and_format(
                     ordered_cids_first_seen.append(cid)
                     first_seen_block[cid] = b["block_id"]
 
-    is_author_year = target_style in ("apa7", "gbt7714_author_year") and notation_mode != "latex_cite"
+    is_author_year = target_style in ("apa7", "gbt7714_author_year") and notation_mode not in ("latex_cite", "footnote")
 
     if is_author_year:
         def ay_sort_key(cid: str) -> Tuple[int, str, int, str]:
@@ -1280,7 +1303,9 @@ def sync_and_format(
                     out_parts.append(build_refs_section())
                     refs_emitted = True
                 continue
-            if b["type"] == "footnote_def" and notation_mode == "footnote":
+            if b["type"] == "footnote_def" and (
+                notation_mode == "footnote" or old_ref_to_canon.get(f"footnote:{b['footnote_id']}")
+            ):
                 continue
             out_parts.append(b["synced_text"])
 
@@ -1295,18 +1320,18 @@ def sync_and_format(
         has_bib_cmd = any("\\bibliography{" in b["text"] for b in blocks)
         refs_emitted = False
 
+        def build_latex_bibliography() -> str:
+            bib_lines = [r"\begin{thebibliography}{99}"]
+            for record, line in zip(final_records, formatted_refs):
+                bib_lines.append(r"\bibitem{" + record["citekey"] + "} " + _latex_reference_text(line))
+            bib_lines.append(r"\end{thebibliography}")
+            return "\n".join(bib_lines)
+
         for b in blocks:
             if b["section_zone"] == "references":
                 if not refs_emitted:
-                    if "\\begin{thebibliography}" in b["text"]:
-                        bib_lines = [r"\begin{thebibliography}{99}"]
-                        for idx, cid in enumerate(final_bib_cids, 1):
-                            rec = canon_by_id[cid]
-                            bib_lines.append(r"\bibitem{" + rec["citekey"] + "} " + formatted_refs[idx - 1])
-                        bib_lines.append(r"\end{thebibliography}")
-                        out_lines.append("\n".join(bib_lines))
-                    else:
-                        out_lines.append(r"\section*{" + ref_heading + "}\n" + "\n\n".join(formatted_refs))
+                    if "\\begin{thebibliography}" in b["text"] or not has_bib_cmd:
+                        out_lines.append(build_latex_bibliography())
                     refs_emitted = True
                 continue
             txt = b["synced_text"]
@@ -1315,18 +1340,14 @@ def sync_and_format(
             out_lines.append(txt)
 
         if not refs_emitted and not has_bib_cmd and formatted_refs:
-            bib_lines = [r"\begin{thebibliography}{99}"]
-            for idx, cid in enumerate(final_bib_cids, 1):
-                rec = canon_by_id[cid]
-                bib_lines.append(r"\bibitem{" + rec["citekey"] + "} " + formatted_refs[idx - 1])
-            bib_lines.append(r"\end{thebibliography}")
+            bibliography = build_latex_bibliography()
             # Insert before \end{document} if present
             joined = "\n\n".join(out_lines)
             if r"\end{document}" in joined:
-                joined = joined.replace(r"\end{document}", "\n".join(bib_lines) + "\n\n\\end{document}", 1)
+                joined = joined.replace(r"\end{document}", bibliography + "\n\n\\end{document}", 1)
                 write_text_atomic(out_manuscript, joined + "\n")
             else:
-                out_lines.append("\n".join(bib_lines))
+                out_lines.append(bibliography)
                 write_text_atomic(out_manuscript, "\n\n".join(out_lines) + "\n")
         else:
             write_text_atomic(out_manuscript, "\n\n".join(out_lines) + "\n")

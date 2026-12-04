@@ -15,10 +15,11 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
 from common import (
+    PUBLICATION_YEAR_PATTERN,
     author_overlap_score,
     has_cjk,
     is_chinese_record,
-    is_preprint_doi,
+    manuscript_has_text,
     normalize_doi,
     normalize_title,
     read_json,
@@ -30,6 +31,7 @@ from common import (
     write_json_atomic,
 )
 from analyze_manuscript_citations import (
+    author_year_surname_key,
     extract_citations_from_text,
     load_manuscript_blocks,
     match_parsed_ref_to_canonical,
@@ -39,6 +41,7 @@ from parse_and_dedup_library import parse_bibtex, parse_formatted_reference_line
 
 
 GBT_TYPE_RE = re.compile(r"\[(J/OL|C/OL|M/OL|D/OL|R/OL|S/OL|P/OL|EB/OL|J|C|M|D|R|S|P|N|Z)\]")
+PARENTHETICAL_YEAR_RE = re.compile(rf"\((?:{PUBLICATION_YEAR_PATTERN}[a-z]?|n\.d\.)\)")
 UNRESOLVED_TOK_RE = re.compile(r"<<(?:CITE|UNRESOLVED):[^>]*>>")
 
 
@@ -109,7 +112,9 @@ def run_audit(
     # Resolve target manuscript to audit (or gracefully run in bibliography_only mode!)
     bibliography_only = False
     if manuscript_path is None:
-        if renum.get("synced_manuscript") and Path(renum["synced_manuscript"]).exists():
+        if renum.get("mode") == "bibliography_only" or plan.get("mode") == "bibliography_only":
+            bibliography_only = True
+        elif renum.get("synced_manuscript") and Path(renum["synced_manuscript"]).exists():
             manuscript_path = Path(renum["synced_manuscript"])
         elif manifest.get("primary_manuscript") and Path(manifest["primary_manuscript"]["path"]).exists():
             manuscript_path = Path(manifest["primary_manuscript"]["path"])
@@ -129,12 +134,12 @@ def run_audit(
     )
 
     if bibliography_only:
-        loaded = {"blocks": [], "existing_refs_raw": [], "footnotes": {}, "is_latex": False}
+        loaded = {"blocks": [], "existing_refs_raw": [], "footnote_entries": [], "is_latex": False}
     else:
         loaded = load_manuscript_blocks(manuscript_path)  # type: ignore[arg-type]
     blocks = loaded["blocks"]
     is_latex = loaded["is_latex"]
-    is_author_year = target_style in ("apa7", "gbt7714_author_year") and notation_mode != "latex_cite"
+    is_author_year = target_style in ("apa7", "gbt7714_author_year") and notation_mode not in ("latex_cite", "footnote")
 
     errors: List[Dict[str, Any]] = []
     warnings: List[Dict[str, Any]] = []
@@ -165,8 +170,13 @@ def run_audit(
     # ------------------------------------------------------------------
     ax1_errors_before = len(errors)
     existing_refs = loaded["existing_refs_raw"]
+    footnote_mode = not bibliography_only and notation_mode == "footnote"
+    grounding_entries = loaded["footnote_entries"] if footnote_mode else existing_refs
     bib_entries_parsed: List[Dict[str, Any]] = []
     cited_canonical_ids: List[str] = []
+    empty_input = not canonical_records and not manuscript_has_text(blocks)
+    if empty_input:
+        add_issue("bidirectional_sync", "error", "empty_input", "No manuscript text or reference library records are available to audit.")
 
     if bibliography_only:
         # Load formatted references or canonical records for bibliography-only auditing
@@ -184,9 +194,9 @@ def run_audit(
         if not cited_canonical_ids:
             cited_canonical_ids = [r["canonical_id"] for r in canonical_records]
         checks["bidirectional_sync"] = {
-            "passed": True,
-            "applicable": False,
-            "mode": "bibliography_only",
+            "passed": not empty_input,
+            "applicable": empty_input,
+            "mode": "empty_input" if empty_input else "bibliography_only",
             "bibliography_entries_checked": len(bib_entries_parsed) or len(cited_canonical_ids),
         }
     elif notation_mode == "latex_cite":
@@ -235,7 +245,7 @@ def run_audit(
             if occ["notation"] != "author_year":
                 continue
             for ay in occ["targets"]:
-                first_k = surname_to_latin_key({"family": ay["first_author"], "is_cjk": has_cjk(ay["first_author"])})
+                first_k = author_year_surname_key(ay["first_author"])
                 yr = ay["year"]
                 yr_suf = (ay.get("year_suffix") or "").lower()
                 adisp = ay.get("author_display") or ""
@@ -244,7 +254,7 @@ def run_audit(
                 if not has_etal:
                     p_two = re.split(r"\s+(?:and|&)\s+|和|、", adisp, maxsplit=1, flags=re.I)
                     if len(p_two) == 2 and p_two[1].strip():
-                        second_k = surname_to_latin_key({"family": p_two[1].strip(), "is_cjk": has_cjk(p_two[1])})
+                        second_k = author_year_surname_key(p_two[1].strip())
 
                 best_idx: Optional[int] = None
                 best_score = -999.0
@@ -253,7 +263,7 @@ def run_audit(
                     p_yr = pr.get("year")
                     p_auths = pr.get("authors") or []
                     raw_l = er["raw_line"]
-                    yr_match = (p_yr == yr) or (str(yr) in raw_l)
+                    yr_match = (p_yr == yr) or (yr is not None and str(yr) in raw_l)
                     auth_match = (
                         (p_auths and surname_to_latin_key(p_auths[0]) == first_k and bool(first_k))
                         or (ay["first_author"].lower() in raw_l.lower())
@@ -266,7 +276,7 @@ def run_audit(
                             sc += 5.0
                         else:
                             sc -= 2.0
-                    elif re.search(rf"\b{yr}[a-z]\b", raw_l):
+                    elif yr is not None and re.search(rf"\b{yr}[a-z]\b", raw_l):
                         sc -= 1.5
                     # Disambiguate single-author Smith (2020) vs two-author Smith & Lee (2020) vs Smith et al. (2020)
                     raw_has_etal = bool(re.search(r"\bet\s+al\.?|等", raw_l, re.I))
@@ -309,27 +319,38 @@ def run_audit(
     else:
         # Sequential numeric (bracket, superscript, or footnote)
         first_seen_order: List[int] = []
-        for occ in in_text_occurrences:
-            if notation_mode == "footnote":
-                if occ["notation"] == "footnote":
-                    for t in occ["targets"]:
-                        if str(t).isdigit():
-                            num = int(t)
-                            if num not in first_seen_order:
-                                first_seen_order.append(num)
-            else:
-                if occ["notation"] in ("bracket_numeric", "superscript_numeric"):
-                    for num in occ["targets"]:
-                        if num not in first_seen_order:
-                            first_seen_order.append(num)
-
         bib_nums: List[int] = []
-        if notation_mode == "footnote":
-            for fk, fval in loaded["footnotes"].items():
-                if fk.isdigit():
-                    bib_nums.append(int(fk))
+        if footnote_mode:
+            cited_keys = list(dict.fromkeys(
+                f"footnote:{key}" for occ in in_text_occurrences if occ["notation"] == "footnote"
+                for key in occ["targets"]
+            ))
+            bib_keys = [entry["key"] for entry in grounding_entries]
+            for code, keys in (
+                ("dangling_footnotes", set(cited_keys) - set(bib_keys)),
+                ("uncited_footnote_definitions", set(bib_keys) - set(cited_keys)),
+                ("duplicate_footnote_definitions", {key for key, count in Counter(bib_keys).items() if count > 1}),
+            ):
+                if keys:
+                    add_issue("bidirectional_sync", "error", code, f"Footnote sync check {code}: {sorted(keys)}.", {"keys": sorted(keys)})
+            for er in grounding_entries:
+                parsed = er.get("parsed") or {}
+                if parsed:
+                    bib_entries_parsed.append(parsed)
+                if er["key"] in cited_keys:
+                    cid, _, _ = match_parsed_ref_to_canonical(parsed, canonical_records)
+                    if cid and cid not in cited_canonical_ids:
+                        cited_canonical_ids.append(cid)
+            # Compare IDs first. Check numbering separately when the notes use numeric IDs.
+            if all(key.removeprefix("footnote:").isdigit() for key in cited_keys + bib_keys):
+                first_seen_order = [int(key.removeprefix("footnote:")) for key in cited_keys]
+                bib_nums = [int(key.removeprefix("footnote:")) for key in bib_keys]
             bib_nums.sort()
         else:
+            first_seen_order = list(dict.fromkeys(
+                num for occ in in_text_occurrences
+                if occ["notation"] in ("bracket_numeric", "superscript_numeric") for num in occ["targets"]
+            ))
             for idx, er in enumerate(existing_refs, 1):
                 pr = er.get("parsed")
                 if pr:
@@ -347,11 +368,11 @@ def run_audit(
         uncited = sorted(bib_set - cited_set)
         dup_nums = sorted([n for n, c in Counter(bib_nums).items() if c > 1])
 
-        if dangling:
+        if dangling and not footnote_mode:
             add_issue("bidirectional_sync", "error", "dangling_in_text_citations", f"Dangling in-text numeric citations not in bibliography: {dangling}", {"numbers": dangling})
-        if uncited:
+        if uncited and not footnote_mode:
             add_issue("bidirectional_sync", "error", "uncited_bibliography_entries", f"Uncited bibliography entries present in reference list: {uncited}", {"numbers": uncited})
-        if dup_nums:
+        if dup_nums and not footnote_mode:
             add_issue("bidirectional_sync", "error", "duplicate_bibliography_numbers", f"Duplicate bibliography numbers detected: {dup_nums}", {"numbers": dup_nums})
         expected_seq = list(range(1, len(bib_nums) + 1))
         if bib_nums and bib_nums != expected_seq:
@@ -359,16 +380,18 @@ def run_audit(
         if first_seen_order and first_seen_order != list(range(1, len(first_seen_order) + 1)):
             add_issue("bidirectional_sync", "error", "out_of_order_first_appearance", f"Citations do not appear in continuous 1..N first-appearance order: {first_seen_order}", {"first_seen_order": first_seen_order})
 
-        for er in existing_refs:
-            cid, _, _ = match_parsed_ref_to_canonical(er.get("parsed") or {}, canonical_records)
-            if cid and cid not in cited_canonical_ids:
-                cited_canonical_ids.append(cid)
+        if not footnote_mode:
+            for er in existing_refs:
+                cid, _, _ = match_parsed_ref_to_canonical(er.get("parsed") or {}, canonical_records)
+                if cid and cid not in cited_canonical_ids:
+                    cited_canonical_ids.append(cid)
 
     if not bibliography_only:
         checks["bidirectional_sync"] = {
             "passed": len(errors) == ax1_errors_before,
             "in_text_markers_checked": len(in_text_occurrences),
-            "bibliography_entries_checked": len(existing_refs) if notation_mode != "footnote" else len(loaded["footnotes"]),
+            "bibliography_entries_checked": len(grounding_entries),
+            "cited_canonical_ids": cited_canonical_ids,
         }
 
     # ------------------------------------------------------------------
@@ -413,8 +436,10 @@ def run_audit(
     # 3a. Verify zero duplicate DOIs / arXiv / titles in final bibliography
     seen_dois: Dict[str, int] = {}
     seen_arxivs: Dict[str, int] = {}
+    doi_by_entry: List[str] = []
     for idx, pr in enumerate(bib_entries_parsed, 1):
         dcheck = validate_doi_syntax(pr.get("doi_raw") or pr.get("doi") or "")
+        doi_by_entry.append(dcheck["normalized"] if dcheck["valid"] else "")
         if dcheck["valid"]:
             dn = dcheck["normalized"]
             if dn in seen_dois:
@@ -428,21 +453,19 @@ def run_audit(
 
     for i in range(len(bib_entries_parsed)):
         for j in range(i + 1, len(bib_entries_parsed)):
+            if doi_by_entry[i] and doi_by_entry[j] and doi_by_entry[i] != doi_by_entry[j]:
+                continue
             ti, tj = bib_entries_parsed[i].get("title", ""), bib_entries_parsed[j].get("title", "")
             if ti and tj and title_similarity(ti, tj) >= 0.92 and author_overlap_score(bib_entries_parsed[i].get("authors", []), bib_entries_parsed[j].get("authors", [])) >= 0.5:
                 add_issue("deduplication_integrity", "error", "duplicate_title_in_final_bib", f"Near-duplicate titles remain in final bibliography (#{i+1} and #{j+1}): {ti!r}")
 
-    # 3b. Audit dedup_decisions.json to ensure no illegal false merge of distinct published DOIs
+    # 3b. Check each complete cluster for conflicting valid DOIs.
     for cl in dedup_data.get("merged_clusters", []):
         raw_members = [raw_by_id[rid] for rid in cl.get("merged_raw_ids", []) if rid in raw_by_id]
-        pub_dois = {
-            validate_doi_syntax(m.get("doi_raw") or "")["normalized"]
-            for m in raw_members
-            if validate_doi_syntax(m.get("doi_raw") or "").get("valid")
-            and not is_preprint_doi(validate_doi_syntax(m.get("doi_raw") or "")["normalized"])
-        }
-        if len(pub_dois) > 1:
-            add_issue("deduplication_integrity", "error", "illegal_distinct_doi_merge", f"Cluster {cl['canonical_id']} illegally merged distinct published DOIs: {sorted(pub_dois)}")
+        checks_for_members = [validate_doi_syntax(m.get("doi_raw") or m.get("doi") or "") for m in raw_members]
+        distinct_dois = {check["normalized"] for check in checks_for_members if check["valid"]}
+        if len(distinct_dois) > 1:
+            add_issue("deduplication_integrity", "error", "illegal_distinct_doi_merge", f"Cluster {cl['canonical_id']} illegally merged distinct valid DOIs: {sorted(distinct_dois)}")
 
     checks["deduplication_integrity"] = {
         "passed": len(errors) == ax3_errors_before,
@@ -454,7 +477,7 @@ def run_audit(
     # AXIS 4: Style & Format Conformance
     # ------------------------------------------------------------------
     ax4_errors_before = len(errors)
-    ref_lines_to_check = [er["raw_line"] for er in existing_refs]
+    ref_lines_to_check = [er["raw_line"] for er in grounding_entries]
     if not ref_lines_to_check and (work_dir / "references_formatted.md").exists():
         ref_lines_to_check = [
             ln.strip()
@@ -464,11 +487,12 @@ def run_audit(
 
     for idx, line in enumerate(ref_lines_to_check, 1):
         # Strip LaTeX \bibitem{key} prefix if present
+        has_bibitem_number = is_latex and line.startswith(r"\bibitem")
         clean_line = re.sub(r"^\\bibitem(?:\[[^\]]*\])?\{[^}]+\}\s*", "", line)
         if target_style in ("gbt7714_numeric", "gbt7714_author_year"):
             if not GBT_TYPE_RE.search(clean_line):
                 add_issue("style_conformance", "error", "gbt_missing_type_indicator", f"GB/T 7714 entry #{idx} missing document type indicator ([J]/[C]/[M]/[D]/[EB/OL]): {clean_line[:85]}")
-            if target_style == "gbt7714_numeric" and not re.match(r"^\[\d+\]\s+", clean_line):
+            if target_style == "gbt7714_numeric" and not has_bibitem_number and not re.match(r"^\[\d+\]\s+", clean_line):
                 add_issue("style_conformance", "error", "gbt_missing_bracket_number", f"GB/T 7714 numeric entry #{idx} must start with '[n] ': {clean_line[:80]}")
             # Check CN/EN et al vs 等 consistency
             pre_type = clean_line.split("[")[0] if "[" in clean_line else clean_line[:60]
@@ -482,20 +506,20 @@ def run_audit(
             if re.search(r"\]\s*[。，]|，\s*(?:19|20)\d{2}\b", clean_line):
                 add_issue("style_conformance", "warning", "gbt_fullwidth_punctuation", f"GB/T 7714 entry #{idx} contains full-width separator punctuation; standard requires half-width ASCII punctuation.")
         elif target_style == "apa7":
-            if not re.search(r"\((?:(?:19|20)\d{2}[a-z]?|n\.d\.)\)", clean_line):
+            if not PARENTHETICAL_YEAR_RE.search(clean_line):
                 add_issue("style_conformance", "error", "apa_missing_year_parens", f"APA 7th entry #{idx} missing parenthetical year '(YYYY)': {clean_line[:85]}")
             if "DOI:" in clean_line and "https://doi.org/" not in clean_line:
                 add_issue("style_conformance", "warning", "apa_non_url_doi", f"APA 7th entry #{idx} should format DOI as https://doi.org/... rather than 'DOI:'.")
         elif target_style == "ieee":
-            if not re.match(r"^\[\d+\]\s+", clean_line):
+            if not has_bibitem_number and not re.match(r"^\[\d+\]\s+", clean_line):
                 add_issue("style_conformance", "error", "ieee_missing_bracket_number", f"IEEE entry #{idx} must start with '[n] ': {clean_line[:80]}")
         elif target_style == "nature":
-            if not re.match(r"^\d+\.\s+", clean_line):
+            if not has_bibitem_number and not re.match(r"^\d+\.\s+", clean_line):
                 add_issue("style_conformance", "error", "nature_missing_number", f"Nature entry #{idx} must start with 'n. ': {clean_line[:80]}")
-            if not re.search(r"\((?:(?:19|20)\d{2}|n\.d\.)\)", clean_line):
+            if not PARENTHETICAL_YEAR_RE.search(clean_line):
                 add_issue("style_conformance", "error", "nature_missing_year", f"Nature entry #{idx} missing '(YYYY)': {clean_line[:80]}")
         elif target_style == "vancouver":
-            if not re.match(r"^\d+\.\s+", clean_line):
+            if not has_bibitem_number and not re.match(r"^\d+\.\s+", clean_line):
                 add_issue("style_conformance", "error", "vancouver_missing_number", f"Vancouver entry #{idx} must start with 'n. ': {clean_line[:80]}")
 
     checks["style_conformance"] = {
@@ -510,7 +534,7 @@ def run_audit(
     ax5_errors_before = len(errors)
     checked_cids_ax5: Set[str] = set()
     # Verify every bibliography entry traces to canonical library -> raw snapshot
-    for idx, er in enumerate(existing_refs, 1):
+    for idx, er in enumerate(grounding_entries, 1):
         cid, score, reason = match_parsed_ref_to_canonical(er.get("parsed") or {}, canonical_records)
         if not cid:
             add_issue("metadata_and_anti_fabrication", "error", "ungrounded_bibliography_entry", f"Bibliography entry #{idx} cannot be traced to any input library record: {er['raw_line'][:90]}")
@@ -659,7 +683,7 @@ def run_audit(
 
     report = {
         "schema_version": "2.0",
-        "mode": "bibliography_only" if bibliography_only else "manuscript_and_library",
+        "mode": "empty_input" if empty_input else ("bibliography_only" if bibliography_only else "manuscript_and_library"),
         "generated_at": utc_now_iso(),
         "audited_manuscript": str(manuscript_path) if manuscript_path else None,
         "target_style": target_style,

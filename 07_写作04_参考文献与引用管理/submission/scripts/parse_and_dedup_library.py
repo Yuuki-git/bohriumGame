@@ -26,6 +26,8 @@ from common import (
     extract_year,
     has_cjk,
     is_chinese_record,
+    PUBLICATION_YEAR_PATTERN,
+    is_arxiv_eprint,
     is_preprint_doi,
     is_preprint_record,
     make_clean_citekey,
@@ -319,11 +321,12 @@ def parse_bibtex(text: str, source_file: str) -> List[Dict[str, Any]]:
         rec["publisher"] = fields.get("publisher") or fields.get("school") or fields.get("institution") or ""
         rec["place"] = fields.get("address") or fields.get("location") or ""
         rec["doi_raw"] = fields.get("doi", "")
-        rec["arxiv_id"] = fields.get("eprint") or fields.get("arxiv") or ""
-        if fields.get("archiveprefix", "").lower() == "arxiv" and fields.get("eprint"):
-            rec["arxiv_id"] = fields["eprint"]
+        rec["arxiv_id"] = fields.get("arxiv") or ""
+        eprint = fields.get("eprint", "")
+        if eprint and (fields.get("archiveprefix", "").casefold() == "arxiv" or is_arxiv_eprint(eprint)):
+            rec["arxiv_id"] = eprint
         rec["pmid"] = fields.get("pmid", "")
-        rec["url"] = fields.get("url", "")
+        rec["url"] = re.sub(r"\\([%&#_])", r"\1", fields.get("url", ""))
         rec["isbn"] = fields.get("isbn", "")
         rec["issn"] = fields.get("issn", "")
         rec["abstract"] = fields.get("abstract", "")
@@ -978,13 +981,19 @@ def parse_formatted_reference_line(line: str, source_file: str, idx: int) -> Opt
         orig_num = m_num.group(1) or m_num.group(2) or m_num.group(3) or ""
         body = m_num.group(4).strip()
 
+    # Restore style delimiters so LaTeX books and journals use the same parser.
+    for cmd, literal in ((r"\textasciitilde{}", "~"), (r"\textasciicircum{}", "^"), (r"\textbackslash{}", "\\")):
+        body = body.replace(cmd, literal)
+    body = re.sub(r"\\(?:emph|textit)\{((?:\\[{}]|[^{}])*)\}", r"*\1*", body)
+    body = re.sub(r"\\textbf\{((?:\\[{}]|[^{}])*)\}", r"**\1**", body)
+
     rec = _make_empty_raw(source_file, "formatted_list", original_key=orig_num or f"line_{idx}")
     rec["raw_fields"] = {"raw_line": raw, "original_number": int(orig_num) if orig_num.isdigit() else None}
 
     # Extract DOI (handles https://doi.org/..., DOI: ..., doi:...)
     m_doi = re.search(r"(?:https?://(?:dx\.)?doi\.org/|doi\s*[:：]\s*)(10\.\d{4,9}/\S+)", body, re.I)
     if m_doi:
-        rec["doi_raw"] = m_doi.group(1).rstrip(".,;)")
+        rec["doi_raw"] = m_doi.group(1).rstrip(".,")
         body_no_doi = (body[: m_doi.start()] + " " + body[m_doi.end() :]).strip()
         body_no_doi = re.sub(r"\s+", " ", body_no_doi).rstrip(" .;,")
     else:
@@ -1015,7 +1024,7 @@ def parse_formatted_reference_line(line: str, source_file: str, idx: int) -> Opt
         if is_proc_slash:
             right = right.lstrip("/ ").strip()
         # Handle author-year GB/T 7714: "ZHANG S, 2023. Title[J]..."
-        m_gbt_ay = re.match(r"^(.+?)[,，]\s*((?:19|20)\d{2}[a-z]?)\s*[.．。]\s*(.+)$", left)
+        m_gbt_ay = re.match(rf"^(.+?)[,，]\s*({PUBLICATION_YEAR_PATTERN}[a-z]?)\s*[.．。]\s*(.+)$", left)
         if m_gbt_ay:
             rec["authors_raw"] = m_gbt_ay.group(1).strip()
             rec["year"] = extract_year(m_gbt_ay.group(2))
@@ -1027,7 +1036,7 @@ def parse_formatted_reference_line(line: str, source_file: str, idx: int) -> Opt
         # Strip access date [YYYY-MM-DD] and URL from right before parsing coordinates
         right_clean = re.sub(r"\[\d{4}-\d{2}-\d{2}\]", "", right)
         right_clean = re.sub(r"https?://\S+", "", right_clean).strip(" .;,")
-        m_yr = re.search(r"\b((?:19|20)\d{2})\b", right_clean)
+        m_yr = re.search(rf"\b({PUBLICATION_YEAR_PATTERN})\b", right_clean)
         if m_yr:
             if rec["year"] is None:
                 rec["year"] = int(m_yr.group(1))
@@ -1080,12 +1089,23 @@ def parse_formatted_reference_line(line: str, source_file: str, idx: int) -> Opt
         return _finalize_raw_record(rec)
 
     # Pattern 2: APA style: Authors (YYYY). Title. Venue, Vol(Issue), Pages. (with OR without *italics*)
-    m_apa = re.match(r"^(.+?)\s*[（(]((?:19|20)\d{2}[a-z]?|n\.d\.)[)）]\s*[.．。]\s+(.+)$", body_no_doi)
+    m_apa = re.match(rf"^(.+?)\s*[（(]({PUBLICATION_YEAR_PATTERN}[a-z]?|n\.d\.)[)）]\s*[.．。]\s+(.+)$", body_no_doi)
     if m_apa:
         rec["authors_raw"] = m_apa.group(1).strip()
         rec["year"] = extract_year(m_apa.group(2))
         rest = re.sub(r"https?://\S+", "", m_apa.group(3)).strip(" .")
         m_ital = re.search(r"\*([^*]+)\*", rest)
+        if m_ital and m_ital.start() == 0:
+            rec["title"] = m_ital.group(1).strip()
+            source = rest[m_ital.end() :].strip(" .,")
+            if rec["arxiv_id"] or re.search(r"\b(?:arxiv|preprint)\b", source, re.I):
+                rec["raw_type"] = "preprint"
+                rec["venue"] = source
+            else:
+                rec["raw_type"] = "book"
+                rec["publisher"] = source
+            rec["authors"] = parse_authors_list(rec["authors_raw"])
+            return _finalize_raw_record(rec)
         if m_ital:
             pre_ital = rest[: m_ital.start()].strip(" .")
             if pre_ital.lower().endswith(" in"):
@@ -1161,8 +1181,25 @@ def parse_formatted_reference_line(line: str, source_file: str, idx: int) -> Opt
         rec["authors"] = parse_authors_list(rec["authors_raw"])
         return _finalize_raw_record(rec)
 
+    # IEEE books put the italicized title directly after the authors.
+    m_ieee_book = re.match(r"^(.+?),\s*\*([^*]+)\*\s*(?:,\s*(.*?))?\.?$", body_no_doi)
+    if m_ieee_book:
+        rec["raw_type"] = "book"
+        rec["authors_raw"] = m_ieee_book.group(1).strip()
+        rec["authors"] = parse_authors_list(rec["authors_raw"])
+        rec["title"] = m_ieee_book.group(2).strip()
+        tail = m_ieee_book.group(3) or ""
+        year_at_end = re.search(rf"(?:^|,\s*)({PUBLICATION_YEAR_PATTERN})$", tail)
+        if year_at_end:
+            rec["year"] = int(year_at_end.group(1))
+            tail = tail[: year_at_end.start()].strip()
+        parts = re.split(r":\s+|,\s+", tail)
+        rec["publisher"] = parts[-1]
+        rec["place"] = ", ".join(parts[:-1])
+        return _finalize_raw_record(rec)
+
     # Pattern 4: Vancouver style: Authors. Title. Journal. YYYY;Vol(Issue):Pages.
-    m_vanc = re.search(r"\.\s*((?:19|20)\d{2})\s*;\s*(\d+)\s*(?:\(([^)]+)\))?\s*:\s*([A-Za-z0-9\-–—]+)", body_no_doi)
+    m_vanc = re.search(rf"\.\s*({PUBLICATION_YEAR_PATTERN})\s*;\s*(\d+)\s*(?:\(([^)]+)\))?\s*:\s*([A-Za-z0-9\-–—]+)", body_no_doi)
     if m_vanc:
         rec["year"] = int(m_vanc.group(1))
         rec["volume"] = m_vanc.group(2)
@@ -1182,9 +1219,9 @@ def parse_formatted_reference_line(line: str, source_file: str, idx: int) -> Opt
         return _finalize_raw_record(rec)
 
     # Pattern 5: Nature style: Authors. Title. *Journal* **Vol**, Pages (YYYY).
-    m_nat = re.search(r"\s+\*\*(\d+)\*\*\s*,\s*([A-Za-z0-9\-–—]+)\s*\(((?:19|20)\d{2})\)", body_no_doi)
+    m_nat = re.search(rf"\s+\*\*(\d+)\*\*\s*,\s*([A-Za-z0-9\-–—]+)\s*\(({PUBLICATION_YEAR_PATTERN})[a-z]?\)", body_no_doi)
     if not m_nat:
-        m_nat = re.search(r"\s+(\d+)\s*,\s*([A-Za-z0-9\-–—]+)\s*\(((?:19|20)\d{2})\)\s*\.?$", body_no_doi)
+        m_nat = re.search(rf"\s+(\d+)\s*,\s*([A-Za-z0-9\-–—]+)\s*\(({PUBLICATION_YEAR_PATTERN})[a-z]?\)\s*\.?$", body_no_doi)
     if m_nat:
         rec["volume"] = m_nat.group(1)
         rec["pages"] = m_nat.group(2)
@@ -2019,6 +2056,8 @@ def process_libraries(
         fmt = spec.get("format_hint")
         try:
             parsed = parse_library_file(p, format_hint=fmt)
+            if not parsed:
+                parse_errors.append({"file": spec.get("relative_path") or p.name, "error": "No reference records found."})
             for rec in parsed:
                 rec["raw_id"] = f"raw_{raw_counter:04d}"
                 raw_counter += 1
@@ -2043,17 +2082,14 @@ def process_libraries(
     # Union-Find deduplication
     n = len(raw_records)
     parent = list(range(n))
+    doi_checks = [validate_doi_syntax(r["doi_raw"]) for r in raw_records]
+    cluster_dois = [{c["normalized"]} if c["valid"] else set() for c in doi_checks]
 
     def find(x: int) -> int:
         while parent[x] != x:
             parent[x] = parent[parent[x]]
             x = parent[x]
         return x
-
-    def union(x: int, y: int) -> None:
-        rx, ry = find(x), find(y)
-        if rx != ry:
-            parent[ry] = rx
 
     cluster_edges: Dict[Tuple[int, int], Dict[str, Any]] = {}
     rejected_near_duplicates: List[Dict[str, Any]] = []
@@ -2062,7 +2098,22 @@ def process_libraries(
         for j in range(i + 1, n):
             ev = evaluate_pair(raw_records[i], raw_records[j])
             if ev.get("merge"):
-                union(i, j)
+                left, right = find(i), find(j)
+                combined_dois = cluster_dois[left] | cluster_dois[right]
+                if len(combined_dois) > 1:
+                    rejected_near_duplicates.append({
+                        "raw_id_a": raw_records[i]["raw_id"],
+                        "raw_id_b": raw_records[j]["raw_id"],
+                        "title_a": raw_records[i].get("title", ""),
+                        "title_b": raw_records[j].get("title", ""),
+                        "reason": "distinct_dois_in_clusters",
+                        "signals": {"cluster_dois": sorted(combined_dois)},
+                        "explanation": "Joining these clusters would combine distinct valid DOIs.",
+                    })
+                    continue
+                if left != right:
+                    parent[right] = left
+                    cluster_dois[left] = combined_dois
                 cluster_edges[(i, j)] = {
                     "raw_id_a": raw_records[i]["raw_id"],
                     "raw_id_b": raw_records[j]["raw_id"],

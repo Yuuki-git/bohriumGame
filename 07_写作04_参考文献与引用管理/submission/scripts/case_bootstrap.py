@@ -14,13 +14,18 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from common import (
+    assess_input_parse,
+    build_document_structure,
+    build_verification,
     extract_pdf_text,
     extract_requested_output_files,
+    find_contract_placeholder_leaks,
     has_cjk,
     preserve_output_contract,
     probe_environment,
     read_json,
     read_text,
+    result_sources,
     sha256_file,
     utc_now_iso,
     write_json_atomic,
@@ -29,6 +34,12 @@ from common import (
 
 BIB_EXTENSIONS = {".bib", ".ris", ".enw", ".nbib", ".net", ".csv", ".tsv"}
 MANUSCRIPT_EXTENSIONS = {".md", ".markdown", ".tex", ".docx"}
+STYLE_PATTERNS = {
+    "apa7": re.compile(r"\bapa(?:\s*7(?:th)?)?\b", re.I | re.ASCII),
+    "ieee": re.compile(r"\bieee\b", re.I | re.ASCII),
+    "nature": re.compile(r"\bnature\b(?:\s+(?:style|citation|reference|journal))?", re.I | re.ASCII),
+    "vancouver": re.compile(r"\b(?:vancouver|icmje)\b", re.I | re.ASCII),
+}
 
 
 def sniff_text_content_role(text: str) -> Tuple[str, str]:
@@ -65,9 +76,9 @@ def sniff_text_content_role(text: str) -> Tuple[str, str]:
         if (
             re.match(r"^(?:\[\d+\]|\d+\.|\(\d+\))\s+", ln)
             and (
-                re.search(r"\b(?:19|20)\d{2}\b", ln)
-                or re.search(r"\[(?:J/OL|C/OL|M/OL|EB/OL|J|C|M|D|R|S|P|N|Z)\]", ln)
+                re.search(r"\[(?:J/OL|C/OL|M/OL|EB/OL|J|C|M|D|R|S|P|N|Z)\]", ln)
                 or re.search(r"10\.\d{4,9}/", ln)
+                or re.search(r"(?:[,.;]\s+|\()\d{4}[a-z]?(?:[).;,:]|$)", ln)
             )
         )
         or (
@@ -75,10 +86,10 @@ def sniff_text_content_role(text: str) -> Tuple[str, str]:
             and re.search(r"\b(?:19|20)\d{2}\b", ln)
         )
         or (
-            re.match(r"^[A-Z][A-Za-z\-']+,\s+[A-Z]\..*\((?:19|20)\d{2}[a-z]?\)\.", ln)
+            re.match(r"^[A-Z][\w\-']+,\s+[A-Z]\..*\((?:\d{4}[a-z]?|n\.d\.)\)\.", ln)
         )
     )
-    if len(lines) >= 2 and ref_like / min(len(lines), 40) >= 0.50:
+    if ref_like / min(len(lines), 40) >= 0.50:
         has_sections = any(
             re.match(r"^(?:#{1,3}\s+|(?:Abstract|Introduction|Methods|Results|Discussion|摘要|引言|方法|结果|讨论)\b)", ln, re.I)
             for ln in lines[:20]
@@ -110,7 +121,7 @@ def sniff_json_file_role(path: Path) -> Tuple[str, str]:
                 break
     if items:
         bib_keys = {"title", "author", "authors", "DOI", "doi", "container-title", "issued", "journal", "year", "type"}
-        if any(len(set(it.keys()) & bib_keys) >= 2 for it in items[:5]):
+        if any(isinstance(it, dict) and len(it.keys() & bib_keys) >= 2 for it in items[:5]):
             return ("library", "csl_json")
     return ("other", "json_metadata")
 
@@ -132,26 +143,23 @@ def detect_target_style(case_data: Dict[str, Any], task_text: str, manuscript_sa
     ).strip().lower()
 
     style = ""
-    if explicit_style in ("gbt7714_numeric", "gbt7714_author_year", "apa7", "ieee", "nature", "vancouver"):
+    explicit_alias = next((name for name, pattern in STYLE_PATTERNS.items() if pattern.fullmatch(explicit_style)), "")
+    if explicit_style in ("gbt7714_numeric", "gbt7714_author_year"):
         style = explicit_style
+    elif explicit_alias:
+        style = explicit_alias
     elif "gb/t 7714" in combined_l or "gbt 7714" in combined_l or "gbt7714" in combined_l or "国标" in combined:
         if "著者" in combined or "author-year" in combined_l or "author_year" in combined_l or "出版年制" in combined:
             style = "gbt7714_author_year"
         else:
             style = "gbt7714_numeric"
-    elif "apa" in combined_l:
-        style = "apa7"
-    elif "ieee" in combined_l:
-        style = "ieee"
-    elif "nature" in combined_l:
-        style = "nature"
-    elif "vancouver" in combined_l or "icmje" in combined_l:
-        style = "vancouver"
-    elif "著者" in combined or "author-year" in combined_l:
-        style = "gbt7714_author_year" if has_cjk(manuscript_sample) else "apa7"
     else:
-        # Fallback based on manuscript language
-        style = "gbt7714_numeric" if has_cjk(manuscript_sample) else "ieee"
+        style = next((name for name, pattern in STYLE_PATTERNS.items() if pattern.search(combined)), "")
+        if not style:
+            if "著者" in combined or "author-year" in combined_l:
+                style = "gbt7714_author_year" if has_cjk(manuscript_sample) else "apa7"
+            else:
+                style = "gbt7714_numeric" if has_cjk(manuscript_sample) else "ieee"
 
     # Notation mode
     explicit_notation = str(case_data.get("notation_mode") or "").strip().lower()
@@ -159,10 +167,10 @@ def detect_target_style(case_data: Dict[str, Any], task_text: str, manuscript_sa
         notation = explicit_notation
     elif manuscript_ext == ".tex" and "plain numeric" not in combined_l:
         notation = "latex_cite"
-    elif style in ("gbt7714_author_year", "apa7"):
-        notation = "author_year"
     elif "脚注" in combined or "footnote" in combined_l:
         notation = "footnote"
+    elif style in ("gbt7714_author_year", "apa7"):
+        notation = "author_year"
     elif "上标" in combined or "superscript" in combined_l or style == "nature":
         notation = "superscript_numeric"
     else:
@@ -179,12 +187,14 @@ def detect_requested_actions(task_text: str, case_data: Dict[str, Any]) -> List[
         ("deduplicate", ["去重", "重复", "归并", "dedup", "duplicate", "merge", "preprint", "预印本"]),
         ("citation_placement", ["插入", "定位", "挂得对", "insert", "placement", "add citation", "补引"]),
         ("renumber_and_sync", ["编号", "重排", "调序", "删除", "同步", "renumber", "reorder", "sync", "编得顺"]),
-        ("format_conversion", ["格式", "转换", "gb/t", "7714", "apa", "ieee", "nature", "vancouver", "bibtex", "ris", "cnki", "endnote", "convert"]),
+        ("format_conversion", ["格式", "转换", "gb/t", "7714", "bibtex", "ris", "cnki", "endnote", "convert"]),
         ("metadata_verification", ["核验", "真实", "元数据", "doi", "编造", "verify", "metadata", "fabricat", "audit"]),
         ("claim_alignment", ["论断", "匹配", "对得上", "证据", "alignment", "claim", "support", "逐句"]),
     ]
     for name, keywords in checks:
-        if any(kw in tl for kw in keywords):
+        if any(kw in tl for kw in keywords) or (
+            name == "format_conversion" and any(pattern.search(text) for pattern in STYLE_PATTERNS.values())
+        ):
             actions.append(name)
     if not actions:
         actions = [
@@ -198,10 +208,22 @@ def detect_requested_actions(task_text: str, case_data: Dict[str, Any]) -> List[
     return actions
 
 
+def _resolve_input_file(input_dir: Path, value: str) -> Optional[Path]:
+    if "\n" in value or "\r" in value:
+        return None
+    try:
+        path = (input_dir / value).resolve()
+        if path.is_relative_to(input_dir) and path.is_file():
+            return path
+    except (OSError, ValueError, RuntimeError):
+        pass
+    return None
+
+
 def collect_explicit_paths(case_data: Dict[str, Any], input_dir: Path) -> Dict[str, List[Path]]:
     explicit: Dict[str, List[Path]] = {"manuscripts": [], "libraries": [], "source_pdfs": []}
     key_map = {
-        "manuscripts": ("manuscript", "manuscript_file", "manuscript_path", "manuscripts", "draft", "draft_file"),
+        "manuscripts": ("manuscript", "manuscript_file", "manuscript_path", "manuscripts", "draft", "draft_file", "document"),
         "libraries": ("library", "library_file", "library_files", "libraries", "bibliography", "references_file", "reference_files", "bib_files"),
         "source_pdfs": ("source_pdfs", "papers", "reference_pdfs"),
     }
@@ -216,10 +238,8 @@ def collect_explicit_paths(case_data: Dict[str, Any], input_dir: Path) -> Dict[s
                     item = item.get("path") or item.get("file") or ""
                 if not isinstance(item, str) or not item.strip():
                     continue
-                p = Path(item)
-                if not p.is_absolute():
-                    p = (input_dir / p).resolve()
-                if p.exists() and p.is_file() and p not in explicit[role]:
+                p = _resolve_input_file(input_dir, item)
+                if p and p not in explicit[role]:
                     explicit[role].append(p)
     return explicit
 
@@ -248,6 +268,7 @@ def _extract_inline_inputs_from_json(
         "manuscript_text", "draft_text", "manuscript_content", "paper_text", "article_text",
         "manuscript", "draft", "article", "document", "manuscript_md", "manuscript_body", "body_text",
     }
+    ambiguous_ms_keys = {"manuscript", "draft", "article", "document"}
     bib_keys = {
         "references", "bibliography", "library", "reference_list", "bib_entries", "bibtex",
         "ris", "enw", "nbib", "cnki", "raw_references", "library_records", "entries", "records", "papers", "citations",
@@ -288,7 +309,8 @@ def _extract_inline_inputs_from_json(
         # 1. Inline manuscript string (not an existing file path)
         if kl in ms_keys and isinstance(val, str):
             s = val.strip()
-            if len(s) >= 80 and not ((input_dir / s).exists() if len(s) < 220 and "\n" not in s else False):
+            min_length = 80 if kl in ambiguous_ms_keys else 20
+            if len(s) >= min_length and not _resolve_input_file(input_dir, s):
                 role, fmt = sniff_text_content_role(s)
                 if role == "library":
                     counter[0] += 1
@@ -304,7 +326,7 @@ def _extract_inline_inputs_from_json(
                         "sha256": sha256_file(out_p),
                         "inline_origin": f"{origin_label}#{k}",
                     })
-                else:
+                elif not manuscripts and role == "manuscript":
                     counter[0] += 1
                     is_tex = "\\documentclass" in s or "\\begin{document}" in s
                     ext = ".tex" if is_tex else ".md"
@@ -339,40 +361,27 @@ def _extract_inline_inputs_from_json(
                         "sha256": sha256_file(out_p),
                         "inline_origin": f"{origin_label}#{k}",
                     })
-                elif all(isinstance(x, str) for x in val) and not all(len(x) < 180 and (input_dir / x).exists() for x in val):
-                    joined = "\n".join(x.strip() for x in val if x.strip())
-                    if len(joined) >= 20:
-                        role, fmt = sniff_text_content_role(joined)
-                        counter[0] += 1
-                        out_p = inline_dir / f"inline_library_{counter[0]}.txt"
-                        write_text_atomic(out_p, joined + "\n")
-                        libraries.append({
-                            "path": str(out_p.resolve()),
-                            "relative_path": f"{origin_label}#{k}",
-                            "name": out_p.name,
-                            "extension": ".txt",
-                            "format_hint": fmt if role == "library" else "formatted_list",
-                            "size_bytes": out_p.stat().st_size,
-                            "sha256": sha256_file(out_p),
-                            "inline_origin": f"{origin_label}#{k}",
-                        })
+                elif all(isinstance(x, str) for x in val):
+                    val = "\n".join(x.strip() for x in val if x.strip() and not _resolve_input_file(input_dir, x))
             elif isinstance(val, str):
-                s = val.strip()
-                if len(s) >= 25 and not ((input_dir / s).exists() if len(s) < 220 and "\n" not in s else False):
-                    role, fmt = sniff_text_content_role(s)
-                    counter[0] += 1
-                    out_p = inline_dir / f"inline_library_{counter[0]}.txt"
-                    write_text_atomic(out_p, s + "\n")
-                    libraries.append({
-                        "path": str(out_p.resolve()),
-                        "relative_path": f"{origin_label}#{k}",
-                        "name": out_p.name,
-                        "extension": ".txt",
-                        "format_hint": fmt if role == "library" else "formatted_list",
-                        "size_bytes": out_p.stat().st_size,
-                        "sha256": sha256_file(out_p),
-                        "inline_origin": f"{origin_label}#{k}",
-                    })
+                val = val.strip()
+            if isinstance(val, str) and val and not _resolve_input_file(input_dir, val):
+                role, fmt = sniff_text_content_role(val)
+                if role != "library":
+                    continue
+                counter[0] += 1
+                out_p = inline_dir / f"inline_library_{counter[0]}.txt"
+                write_text_atomic(out_p, val + "\n")
+                libraries.append({
+                    "path": str(out_p.resolve()),
+                    "relative_path": f"{origin_label}#{k}",
+                    "name": out_p.name,
+                    "extension": ".txt",
+                    "format_hint": fmt,
+                    "size_bytes": out_p.stat().st_size,
+                    "sha256": sha256_file(out_p),
+                    "inline_origin": f"{origin_label}#{k}",
+                })
 
 
 def _extract_inline_inputs_from_task_md(
@@ -392,18 +401,17 @@ def _extract_inline_inputs_from_task_md(
         if len(body) < 30:
             continue
         role, fmt = sniff_text_content_role(body)
-        if lang in ("bib", "bibtex", "ris", "enw", "nbib", "medline") or role == "library":
+        if role == "library":
             if not libraries:
                 counter[0] += 1
                 out_p = inline_dir / f"task_inline_library_{counter[0]}.txt"
                 write_text_atomic(out_p, body + "\n")
-                fmt_final = "bibtex" if lang in ("bib", "bibtex") else ("nbib" if lang in ("nbib", "medline") else (lang if lang in ("ris", "enw") else fmt))
                 libraries.append({
                     "path": str(out_p.resolve()),
                     "relative_path": f"task.md#code_block_{counter[0]}",
                     "name": out_p.name,
                     "extension": ".txt",
-                    "format_hint": fmt_final,
+                    "format_hint": fmt,
                     "size_bytes": out_p.stat().st_size,
                     "sha256": sha256_file(out_p),
                     "inline_origin": f"task.md#code_block_{counter[0]}",
@@ -445,6 +453,8 @@ def bootstrap_case(
     if case_json_path.exists():
         try:
             case_data = read_json(case_json_path)
+            if not isinstance(case_data, dict):
+                raise ValueError("case.json must contain a JSON object")
         except Exception as exc:
             case_data = {"case_id": input_dir.name, "parse_error": str(exc)}
     else:
@@ -456,16 +466,17 @@ def bootstrap_case(
     manuscripts: List[Dict[str, Any]] = []
     libraries: List[Dict[str, Any]] = []
     source_pdfs: List[Dict[str, Any]] = []
+    pdf_candidates: List[Dict[str, Any]] = []
     other_files: List[Dict[str, Any]] = []
 
     seen: set[Path] = set()
 
     def register(path: Path, role: str, fmt: str) -> None:
         rp = path.resolve()
-        if rp in seen:
+        if rp in seen or not rp.is_relative_to(input_dir):
             return
         seen.add(rp)
-        rel = str(rp.relative_to(input_dir)) if str(rp).startswith(str(input_dir)) else rp.name
+        rel = rp.relative_to(input_dir).as_posix()
         info = {
             "path": str(rp),
             "relative_path": rel.replace("\\", "/"),
@@ -499,7 +510,7 @@ def bootstrap_case(
         if not p.is_file():
             continue
         rp = p.resolve()
-        if rp in seen:
+        if rp in seen or not rp.is_relative_to(input_dir):
             continue
         if p.name.startswith(".") or p.name in ("case.json", "task.md"):
             continue
@@ -523,24 +534,26 @@ def bootstrap_case(
         elif ext == ".pdf":
             # Decide whether PDF is a manuscript or a source paper
             name_l = p.stem.lower()
-            parent_l = p.parent.name.lower()
+            parent_l = p.parent.relative_to(input_dir).as_posix().lower()
             if any(k in name_l for k in ("manuscript", "draft", "稿件", "论文初稿")) and not manuscripts:
                 register(p, "manuscript", "pdf")
             elif any(k in parent_l for k in ("paper", "source", "ref", "literature", "文献")):
                 register(p, "source_pdf", "pdf")
             else:
-                source_pdfs.append({
-                    "path": str(rp),
-                    "relative_path": str(rp.relative_to(input_dir)).replace("\\", "/"),
-                    "name": rp.name,
-                    "extension": ".pdf",
-                    "format_hint": "pdf",
-                    "size_bytes": rp.stat().st_size,
-                    "sha256": sha256_file(rp),
-                })
-                seen.add(rp)
+                register(p, "source_pdf", "pdf")
+                pdf_candidates.append(source_pdfs[-1])
         else:
             register(p, "other", ext.lstrip(".") or "binary")
+
+    # Complete on-disk manuscript discovery before considering inline prose.
+    if not manuscripts and pdf_candidates:
+        named_draft = next((p for p in pdf_candidates if any(
+            word in p["name"].lower() for word in ("paper", "article", "稿", "论文")
+        )), None)
+        promoted = named_draft or (pdf_candidates[0] if len(pdf_candidates) == 1 or not libraries else None)
+        if promoted:
+            source_pdfs.remove(promoted)
+            manuscripts.append(promoted)
 
     # Harvest inline manuscripts / inline libraries embedded in case.json, material*.json, or task.md
     inline_dir = work_dir / "_inline_inputs"
@@ -554,12 +567,6 @@ def bootstrap_case(
             except Exception:
                 pass
     _extract_inline_inputs_from_task_md(task_text, inline_dir, manuscripts, libraries, inline_counter)
-
-    # If no text/docx/tex manuscript was found, promote first PDF if any (unless libraries exist and PDF looks like a source paper)
-    if not manuscripts and source_pdfs:
-        if not libraries or any(k in source_pdfs[0]["name"].lower() for k in ("manuscript", "draft", "paper", "article", "稿", "论文")):
-            promoted = source_pdfs.pop(0)
-            manuscripts.append(promoted)
 
     # Read a sample of primary manuscript to detect language/style
     manuscript_sample = ""
@@ -579,6 +586,7 @@ def bootstrap_case(
         elif primary_ext == ".pdf":
             pdf_res = extract_pdf_text(pm, max_pages=5)
             manuscript_sample = pdf_res.get("text", "")[:4000]
+            manuscripts[0]["pdf_page_count"] = pdf_res["page_count"] if pdf_res["ok"] else None
     elif libraries:
         try:
             manuscript_sample = read_text(Path(libraries[0]["path"]))[:2500]
@@ -618,55 +626,70 @@ def bootstrap_case(
 
     write_json_atomic(work_dir / "manifest.json", manifest)
 
-    # Early honest partial checkpoint in output_dir/result.json
-    sources = []
-    for group_name, items in (("manuscript", manuscripts), ("library", libraries), ("source_pdf", source_pdfs)):
-        for it in items:
-            sources.append({
-                "role": group_name,
-                "path": it["relative_path"],
-                "format": it["format_hint"],
-                "sha256": it["sha256"],
-            })
+    write_case_checkpoint(manifest, output_dir)
+    return manifest
 
-    early_result = preserve_output_contract(
+
+def write_case_checkpoint(
+    manifest: Dict[str, Any],
+    output_dir: Path,
+    analysis: Optional[Dict[str, Any]] = None,
+    raw_snapshot: Optional[Dict[str, Any]] = None,
+    dedup_summary: Optional[Dict[str, Any]] = None,
+    alignments: Optional[List[Dict[str, Any]]] = None,
+) -> Dict[str, Any]:
+    prepared = analysis is not None or raw_snapshot is not None
+    workflow_mode = manifest["workflow_mode"]
+    parse_status, missing_information = assess_input_parse(manifest, analysis, raw_snapshot)
+    case_status = "partial"
+    if parse_status == "failed":
+        case_status = "blocked" if workflow_mode == "empty_input" else "failed"
+    verification = build_verification()
+    case_data = manifest["case_data"]
+    checkpoint = preserve_output_contract(
         case_data,
         {
-            "status": "partial",
-            "stage": "bootstrapped",
+            "status": "failed" if case_status == "failed" else "partial",
+            "parse_status": parse_status,
+            "case_status": case_status,
+            "stage": "prepared" if prepared else "bootstrapped",
             "workflow_mode": workflow_mode,
-            "target_style": target_style,
-            "notation_mode": notation_mode,
+            "target_style": manifest["target_style"],
+            "notation_mode": manifest["notation_mode"],
             "summary": (
-                f"Case bootstrapped ({workflow_mode}): discovered {len(manuscripts)} manuscript(s), "
-                f"{len(libraries)} library file(s), and {len(source_pdfs)} source PDF(s). "
-                "Awaiting library deduplication, citation analysis, synchronization, and audit."
+                f"Discovered {len(manifest['manuscripts'])} manuscript(s), {len(manifest['libraries'])} "
+                f"library file(s), and {len(manifest['source_pdfs'])} source PDF(s). "
+                "Final synchronization, audit, and contract verification are pending."
             ),
-            "sources": sources,
+            "sources": result_sources(manifest),
             "uncertainty": [
                 {
                     "type": "workflow_incomplete",
                     "severity": "info",
-                    "message": "Early partial checkpoint created during Turn-1 bootstrap; final sync and 7-axis audit not yet completed.",
+                    "message": "The result is a checkpoint awaiting the remaining workflow stages.",
                 }
             ],
             "change_records": [],
             "artifacts": [],
-        },
-        semantic_data={
-            "references": [],
-            "citations": [],
-            "dedup_decisions": {},
-            "renumbering_map": {},
-            "claim_alignments": [],
-            "verification_report": {},
-            "issues": [],
-            "revised_manuscript": "",
-            "bibliography_output": "",
+            "missing_information": missing_information,
+            "document_structure": build_document_structure(
+                manifest, analysis, dedup_summary or (
+                    {"raw_records": 0, "canonical_records": 0} if workflow_mode == "empty_input" else None
+                ), alignments=alignments or [],
+            ),
+            "verification": verification,
+            "output_contract_integrity": verification["checks"]["output_contract_integrity"],
+            "audit_passed": False,
+            "citation_audit_passed": False,
+            "verification_passed": False,
         },
     )
-    write_json_atomic(output_dir / "result.json", early_result)
-    return manifest
+    checkpoint["contract_leaks"] = find_contract_placeholder_leaks(case_data, checkpoint)
+    missing_information.extend({
+        "code": leak["reason"], "path": leak["path"], "message": "The contract field still needs a verified value.",
+    } for leak in checkpoint["contract_leaks"])
+    write_json_atomic(output_dir / "result.json", checkpoint)
+    return checkpoint
 
 
 def main() -> int:
@@ -685,9 +708,12 @@ def main() -> int:
         style_override=args.style,
         notation_override=args.notation,
     )
+    checkpoint = read_json(args.output_dir / "result.json")
     print(json.dumps({
-        "ok": True,
+        "ok": checkpoint["parse_status"] != "failed",
         "case_id": manifest["case_id"],
+        "parse_status": checkpoint["parse_status"],
+        "case_status": checkpoint["case_status"],
         "target_style": manifest["target_style"],
         "notation_mode": manifest["notation_mode"],
         "manuscripts": [m["relative_path"] for m in manifest["manuscripts"]],

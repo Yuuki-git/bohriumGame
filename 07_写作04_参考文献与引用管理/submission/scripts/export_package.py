@@ -18,9 +18,15 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from common import (
+    assess_input_parse,
+    build_document_structure,
+    build_verification,
+    find_contract_placeholder_leaks,
+    output_relative_path,
     preserve_output_contract,
     read_json,
     read_text,
+    result_sources,
     sha256_file,
     utc_now_iso,
     write_json_atomic,
@@ -468,13 +474,24 @@ def _mirror_requested_output_files(
 ) -> List[str]:
     """Mirror generated deliverables to any explicit filenames requested in case.json or task.md."""
     mirrored: List[str] = []
+    output_dir = output_dir.resolve()
     existing_names = {a["path"] for a in artifacts}
+    try:
+        previous_result = read_json(output_dir / "result.json")
+    except (OSError, ValueError):
+        previous_result = {}
+    managed_mirrors = {
+        item.get("path"): item.get("sha256")
+        for item in previous_result.get("artifacts", [])
+        if item.get("role") == "requested_output_mirror"
+    } if isinstance(previous_result, dict) else {}
 
     for req_name in requested_files:
-        if req_name in existing_names or (output_dir / req_name).exists():
+        dest = _requested_output_path(output_dir, req_name)
+        if dest is None or req_name in existing_names:
             continue
-        ext = Path(req_name).suffix.lower()
-        stem_l = Path(req_name).stem.lower()
+        ext = dest.suffix.lower()
+        words = set(re.split(r"[\W_]+", dest.stem.lower()))
         src_cand: Optional[Path] = None
 
         if ext == ".bib":
@@ -487,44 +504,64 @@ def _mirror_requested_output_files(
         elif ext == ".tex":
             if synced_ms_path and synced_ms_path.suffix.lower() == ".tex" and synced_ms_path.exists():
                 src_cand = synced_ms_path
+        elif ext in (".pdf", ".png"):
+            previews = [a["path"] for a in artifacts if a["role"].endswith(f"_preview_{ext[1:]}")]
+            if len(previews) == 1:
+                src_cand = output_dir / previews[0]
         elif ext == ".json":
-            if any(k in stem_l for k in ("csl", "bib", "ref")):
-                src_cand = output_dir / "references_canonical.csl.json"
-            elif any(k in stem_l for k in ("dedup", "dup", "merge")):
+            if words & {"dedup", "deduplication", "duplicates", "merge"}:
                 src_cand = output_dir / "dedup_decisions.json"
-            elif any(k in stem_l for k in ("renum", "sync", "map")):
+            elif words & {"renum", "renumber", "renumbering"} or "map" in words and "sync" in words:
                 src_cand = output_dir / "renumbering_map.json"
-            elif any(k in stem_l for k in ("meta", "verif", "anomal")):
+            elif words & {"meta", "metadata", "anomalies"}:
                 src_cand = output_dir / "metadata_audit.json"
-            elif "audit" in stem_l:
+            elif words & {"audit", "verification"}:
                 src_cand = output_dir / "citation_audit_report.json"
-            else:
+            elif words & {"csl", "bib", "bibliography", "references", "refs"} and not words & {"report", "analysis", "ledger", "manuscript"}:
                 src_cand = output_dir / "references_canonical.csl.json"
         elif ext in (".md", ".txt"):
-            if any(k in stem_l for k in ("align", "claim", "ledger")):
+            if words & {"align", "alignment", "ledger"}:
                 src_cand = output_dir / "claim_alignment_ledger.md"
-            elif any(k in stem_l for k in ("report", "verif", "audit", "dedup", "summary", "log")):
+            elif words & {"report", "verification", "audit", "dedup", "summary", "log"}:
                 src_cand = output_dir / "dedup_and_sync_report.md"
-            elif any(k in stem_l for k in ("ref", "biblio", "参考文献", "文献")):
+            elif words & {"manuscript", "draft", "稿件", "论文", "主稿"}:
+                if synced_ms_path and synced_ms_path.suffix.lower() in (".md", ".txt"):
+                    src_cand = synced_ms_path
+            elif words & {"ref", "refs", "references", "biblio", "bibliography", "参考文献", "文献"}:
                 src_cand = output_dir / "references_formatted.md"
-            elif synced_ms_path and synced_ms_path.suffix.lower() in (".md", ".txt") and synced_ms_path.exists():
+            elif synced_ms_path and synced_ms_path.suffix.lower() in (".md", ".txt"):
                 src_cand = synced_ms_path
             else:
                 src_cand = output_dir / "references_formatted.md"
 
-        if src_cand and src_cand.exists():
-            dest = output_dir / req_name
+        digest = sha256_file(dest) if dest.is_file() else None
+        source_digest = sha256_file(src_cand) if src_cand and src_cand.is_file() else None
+        refresh = digest is not None and managed_mirrors.get(req_name) == digest and digest != source_digest
+        if source_digest and (not dest.exists() or refresh):
+            dest.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(src_cand, dest)
-            artifacts.append({
-                "role": "requested_output_mirror",
-                "path": req_name,
-                "mirrored_from": src_cand.name,
-                "size_bytes": dest.stat().st_size,
-                "sha256": sha256_file(dest),
-            })
-            existing_names.add(req_name)
+            digest = source_digest
+        if digest is None:
+            continue
+        artifact = {"role": "requested_output", "path": req_name, "size_bytes": dest.stat().st_size, "sha256": digest}
+        if digest == source_digest:
+            artifact.update(role="requested_output_mirror", mirrored_from=src_cand.name)
             mirrored.append(req_name)
+        artifacts.append(artifact)
+        existing_names.add(req_name)
     return mirrored
+
+
+def _requested_output_path(output_dir: Path, name: str) -> Optional[Path]:
+    if not output_relative_path(name):
+        return None
+    dest = output_dir / name
+    try:
+        if dest.resolve().is_relative_to(output_dir):
+            return dest
+    except (OSError, RuntimeError):
+        pass
+    return None
 
 
 def export_package(
@@ -539,6 +576,7 @@ def export_package(
 
     manifest = read_json(work_dir / "manifest.json") if (work_dir / "manifest.json").exists() else {}
     canon_data = read_json(work_dir / "library_canonical.json") if (work_dir / "library_canonical.json").exists() else {"records": []}
+    raw_snapshot = read_json(work_dir / "library_raw_snapshot.json") if (work_dir / "library_raw_snapshot.json").exists() else None
     dedup = read_json(work_dir / "dedup_decisions.json") if (work_dir / "dedup_decisions.json").exists() else {}
     meta_audit = read_json(work_dir / "metadata_audit.json") if (work_dir / "metadata_audit.json").exists() else {}
     analysis = read_json(work_dir / "manuscript_analysis.json") if (work_dir / "manuscript_analysis.json").exists() else {}
@@ -560,7 +598,8 @@ def export_package(
         if not src.exists():
             return None
         dest = output_dir / dest_name
-        shutil.copy2(src, dest)
+        if src.resolve() != dest.resolve():
+            shutil.copy2(src, dest)
         artifacts.append({
             "role": role,
             "path": dest_name,
@@ -594,7 +633,7 @@ def export_package(
                     artifacts.append({"role": f"{role_pref}_preview_png", "path": png_rel, "size_bytes": png_file.stat().st_size, "sha256": sha256_file(png_file)})
 
     # 2. Bibliography & structured exports
-    copy_artifact(work_dir / "references_formatted.md", "references_formatted.md", "synchronized_bibliography")
+    dest_bib = copy_artifact(work_dir / "references_formatted.md", "references_formatted.md", "synchronized_bibliography")
     copy_artifact(work_dir / "references_canonical.bib", "references_canonical.bib", "bibtex_export")
     copy_artifact(work_dir / "references_canonical.ris", "references_canonical.ris", "ris_export")
     copy_artifact(work_dir / "references_canonical.csl.json", "references_canonical.csl.json", "csl_json_export")
@@ -633,17 +672,12 @@ def export_package(
     # 4. Mirror to any explicit filenames requested in case.json or task.md
     requested_files = manifest.get("requested_output_files") or []
     mirrored_files = _mirror_requested_output_files(requested_files, output_dir, dest_ms, artifacts)
+    missing_outputs = [
+        name for name in requested_files
+        if not ((dest := _requested_output_path(output_dir, name)) and dest.is_file())
+    ]
 
-    # Build traceable sources list
-    sources: List[Dict[str, Any]] = []
-    for role, key in (("manuscript", "manuscripts"), ("library", "libraries"), ("source_pdf", "source_pdfs")):
-        for item in manifest.get(key, []):
-            sources.append({
-                "role": role,
-                "path": item.get("relative_path") or item.get("name"),
-                "format": item.get("format_hint"),
-                "sha256": item.get("sha256"),
-            })
+    sources = result_sources(manifest)
 
     # Build honest uncertainty & limitation entries
     uncertainty: List[Dict[str, Any]] = [
@@ -700,13 +734,33 @@ def export_package(
     for rm in renum.get("removed_old_references", []):
         change_records.append({"category": "reference_removed", **rm})
 
-    audit_status = audit.get("overall_status", "FAIL")
-    final_status = "completed" if audit_status in ("PASS", "PASS_WITH_WARNINGS") else "partial"
+    audit_status = audit.get("overall_status", "NOT_RUN")
+    parse_status, missing_information = assess_input_parse(
+        manifest, analysis or None, raw_snapshot,
+    )
+    case_status = "partial"
+    if parse_status == "failed":
+        case_status = "failed" if manifest.get("primary_manuscript") or manifest.get("libraries") else "blocked"
+    elif parse_status == "ok" and audit_status in ("PASS", "PASS_WITH_WARNINGS") and renum and (dest_ms or dest_bib):
+        case_status = "completed"
+    if not audit:
+        missing_information.append({"code": "audit_not_run", "message": "A citation audit report is unavailable."})
+    if not renum:
+        missing_information.append({"code": "sync_not_run", "message": "A synchronized result is unavailable."})
+    elif renum.get("unresolved_leftovers"):
+        missing_information.append({
+            "code": "unresolved_citations",
+            "message": f"{len(renum['unresolved_leftovers'])} citation marker(s) need a source or correction.",
+        })
+    for name in missing_outputs:
+        missing_information.append({"code": "missing_requested_output", "path": name, "message": "The requested output file is unavailable."})
+    if audit_status == "FAIL":
+        missing_information.append({"code": "citation_audit_failed", "message": "See citation_audit_report.json for failed checks."})
 
-    # Build rich structured semantic_data for automatic contract-field population (zero None stubs!)
+    # Populate known contract fields from the actual deliverables.
     canon_by_id = {r["canonical_id"]: r for r in canon_data.get("records", [])}
-    formatted_bib_text = read_text(output_dir / "references_formatted.md") if (output_dir / "references_formatted.md").exists() else ""
-    formatted_lines = [ln.strip() for ln in formatted_bib_text.splitlines() if ln.strip() and not ln.strip().startswith("#")]
+    formatted_bib_text = read_text(dest_bib) if dest_bib else None
+    formatted_lines = [ln.strip() for ln in (formatted_bib_text or "").splitlines() if ln.strip() and not ln.strip().startswith("#")]
     structured_refs: List[Dict[str, Any]] = []
     for idx, ent in enumerate(renum.get("entries") or []):
         rec = canon_by_id.get(ent["canonical_id"], {})
@@ -725,7 +779,7 @@ def export_package(
             "verification_status": rec.get("verification_status", ""),
             "formatted": formatted_lines[idx] if idx < len(formatted_lines) else "",
         })
-    if not structured_refs and canon_data.get("records"):
+    if not renum and canon_data.get("records"):
         for idx, rec in enumerate(canon_data["records"]):
             structured_refs.append({
                 "canonical_id": rec["canonical_id"],
@@ -740,7 +794,7 @@ def export_package(
                 "formatted": formatted_lines[idx] if idx < len(formatted_lines) else "",
             })
 
-    ms_text_str = ""
+    ms_text_str = None
     if dest_ms and dest_ms.suffix.lower() in (".md", ".txt", ".tex") and dest_ms.exists():
         ms_text_str = read_text(dest_ms)
 
@@ -762,8 +816,9 @@ def export_package(
         "references": structured_refs,
         "formatted_bibliography_text": formatted_bib_text,
         "citations": plan.get("claim_alignments") or renum.get("entries") or [],
-        "dedup_decisions": dedup,
-        "renumbering_map": renum,
+        "dedup_decisions": dedup or None,
+        "merged_clusters": dedup.get("merged_clusters"),
+        "renumbering_map": renum or None,
         "claim_alignments": plan.get("claim_alignments") or [],
         "verification_report": {
             "overall_status": audit_status,
@@ -774,29 +829,24 @@ def export_package(
             "manuscript_ref_metadata_conflicts": ms_conflicts,
             "errors": audit.get("errors", []),
             "warnings": audit.get("warnings", []),
-        },
-        "issues": consolidated_issues,
-        "revised_manuscript": synced_ms_out_name or "references_formatted.md",
+        } if audit else None,
+        "issues": consolidated_issues if audit or meta_audit else None,
+        "revised_manuscript": synced_ms_out_name or None,
         "manuscript_text": ms_text_str,
-        "bibliography_output": "references_formatted.md",
-        "sources": sources,
-        "uncertainty": uncertainty,
-        "change_records": change_records,
-        "artifacts": artifacts,
-        "target_style": renum.get("target_style", manifest.get("target_style", "")),
-        "notation_mode": renum.get("notation_mode", manifest.get("notation_mode", "")),
-        "status": final_status,
+        "bibliography_output": dest_bib.name if dest_bib else None,
     }
 
     case_data = manifest.get("case_data") or {"case_id": manifest.get("case_id", "unknown_case")}
     payload: Dict[str, Any] = {
-        "status": final_status,
+        "status": "partial" if case_status == "blocked" else case_status,
+        "parse_status": parse_status,
+        "case_status": case_status,
         "stage": "exported",
-        "workflow_mode": renum.get("mode") or manifest.get("workflow_mode", "manuscript_and_library"),
+        "workflow_mode": manifest.get("workflow_mode") or renum.get("mode", "manuscript_and_library"),
         "target_style": renum.get("target_style", manifest.get("target_style", "")),
         "notation_mode": renum.get("notation_mode", manifest.get("notation_mode", "")),
-        "primary_manuscript_output": synced_ms_out_name,
-        "bibliography_output": "references_formatted.md",
+        "primary_manuscript_output": synced_ms_out_name or None,
+        "bibliography_output": dest_bib.name if dest_bib else None,
         "mirrored_requested_outputs": mirrored_files,
         "summary": (
             f"Processed {dedup.get('summary', {}).get('raw_records', 0)} raw records into "
@@ -816,17 +866,55 @@ def export_package(
         "uncertainty": uncertainty,
         "change_records": change_records,
         "artifacts": artifacts,
+        "missing_information": missing_information,
+        "document_structure": build_document_structure(
+            manifest, analysis, dedup.get("summary"), renum, plan.get("claim_alignments") or [], audit,
+        ),
     }
-    semantic_data["summary"] = payload["summary"]
 
-    result_json = preserve_output_contract(
+    provisional_verification = build_verification(audit, missing_outputs=missing_outputs)
+    _set_verification_payload(payload, provisional_verification)
+    provisional = preserve_output_contract(
         case_data,
         payload,
         semantic_data=semantic_data,
         contract_values=merged_contract_vals,
     )
+    contract_leaks = find_contract_placeholder_leaks(case_data, provisional, merged_contract_vals)
+    verification = build_verification(audit, contract_leaks, missing_outputs)
+    for leak in contract_leaks:
+        missing_information.append({
+            "code": leak["reason"], "path": leak["path"],
+            "message": "Supply a grounded value for this output contract field.",
+        })
+    if verification["status"] != "pass" and case_status == "completed":
+        payload.update(status="partial", case_status="partial")
+    payload["contract_leaks"] = contract_leaks
+    _set_verification_payload(payload, verification)
+    result_json = preserve_output_contract(case_data, payload, semantic_data, merged_contract_vals)
     write_json_atomic(output_dir / "result.json", result_json)
     return result_json
+
+
+def _set_verification_payload(payload: Dict[str, Any], verification: Dict[str, Any]) -> None:
+    passed = verification["status"] == "pass"
+    payload.update(
+        verification=verification,
+        output_contract_integrity=verification["checks"]["output_contract_integrity"],
+        audit_passed=passed,
+        citation_audit_passed=passed,
+        verification_passed=passed,
+    )
+
+
+def add_export_validation_flags(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--strict", action="store_true", help="Exit with code 1 when the exported result is incomplete or fails verification.")
+    parser.add_argument("--allow-partial", action="store_true", help="Keep the reported partial or failed status and allow a zero exit code.")
+
+
+def export_exit_code(result: Dict[str, Any], strict: bool, allow_partial: bool) -> int:
+    incomplete = result["case_status"] != "completed" or result["verification"]["status"] != "pass"
+    return int(strict and not allow_partial and incomplete)
 
 
 def main() -> int:
@@ -834,6 +922,7 @@ def main() -> int:
     parser.add_argument("--work-dir", type=Path, default=Path("/app/work"))
     parser.add_argument("--output-dir", type=Path, default=Path("/app/output"))
     parser.add_argument("--contract-values", type=Path, default=None, help="Optional JSON file overriding/supplying custom output_contract field values.")
+    add_export_validation_flags(parser)
     args = parser.parse_args()
 
     res = export_package(
@@ -841,15 +930,19 @@ def main() -> int:
         output_dir=args.output_dir,
         contract_values_path=args.contract_values,
     )
+    exit_code = export_exit_code(res, args.strict, args.allow_partial)
     print(json.dumps({
-        "ok": True,
+        "ok": exit_code == 0,
         "case_id": res.get("case_id"),
         "status": res.get("status"),
+        "parse_status": res.get("parse_status"),
+        "case_status": res.get("case_status"),
+        "contract_leaks": res.get("contract_leaks"),
         "audit_overall_status": res.get("audit_overall_status"),
         "mirrored_requested_outputs": res.get("mirrored_requested_outputs", []),
         "artifacts_count": len(res.get("artifacts", [])),
     }, ensure_ascii=False, indent=2))
-    return 0
+    return exit_code
 
 
 if __name__ == "__main__":

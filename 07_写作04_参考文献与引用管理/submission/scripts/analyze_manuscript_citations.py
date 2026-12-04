@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
 from common import (
+    PUBLICATION_YEAR_PATTERN,
     STOPWORDS_EN,
     author_overlap_score,
     extract_pdf_text,
@@ -22,12 +23,14 @@ from common import (
     normalize_doi,
     normalize_title,
     normalize_whitespace,
+    parse_author_name,
     read_json,
     read_text,
     surname_to_latin_key,
     title_similarity,
     title_tokens,
     utc_now_iso,
+    validate_doi_syntax,
     write_json_atomic,
 )
 from parse_and_dedup_library import parse_formatted_reference_line, process_libraries
@@ -46,6 +49,12 @@ CAPTION_RE = re.compile(
     r"^(?:\*\*)?(?:Fig(?:ure)?\.?|Table|Tab\.?|Scheme|Algorithm|图|表)\s*[S]?\d+[A-Za-z]?[\s.:：—\-]",
     re.I,
 )
+PDF_HEADING_RE = re.compile(
+    r"^(?:(?P<number>\d+(?:\.\d+)*)[.)]?\s+)?"
+    r"(?P<title>Abstract|Introduction|Background|Materials and methods|Methods|Results"
+    r"|Discussion|Conclusions?|Acknowledg(?:e)?ments|摘要|引言|背景|材料与方法|方法|结果|讨论|结论)$",
+    re.I,
+)
 
 # Citation extraction regexes
 LATEX_CITE_RE = re.compile(
@@ -56,18 +65,19 @@ SUP_CARET_RE = re.compile(r"(?<!\[)\^(?:\{(\d+(?:\s*[-–—]\s*\d+)?(?:\s*[,，
 SUP_UNICODE_RE = re.compile(r"([⁻⁺]?[¹²³⁴⁵⁶⁷⁸⁹⁰]+(?:[⁻,][¹²³⁴⁵⁶⁷⁸⁹⁰]+)*[⁺⁻]?)")
 FOOTNOTE_RE = re.compile(r"\[\^([A-Za-z0-9_\-]+)\](?!:)")
 IEEE_RANGE_RE = re.compile(r"\[(\d+)\]\s*[-–—]\s*\[(\d+)\]")
-BRACKET_NUM_RE = re.compile(r"(?<!\^)\[(\d+(?:\s*[-–—]\s*\d+)?(?:\s*[,，;]\s*\d+(?:\s*[-–—]\s*\d+)?)*)\](?!\s*[\(:])")
-PAREN_AY_RE = re.compile(r"([\(（])([^()（）]{3,180}?(?:19|20)\d{2}[a-z]?[^()（）]{0,40})([\)）])")
+BRACKET_NUM_RE = re.compile(r"(?<!\^)\[(?!0\s*[,，]\s*\d+\])(\d+(?:\s*[-–—]\s*\d+)?(?:\s*[,，;]\s*\d+(?:\s*[-–—]\s*\d+)?)*)\](?!\s*[\(:])")
+AY_DATE_PATTERN = rf"(?:{PUBLICATION_YEAR_PATTERN}[a-z]?|n\.d\.)"
+PAREN_AY_RE = re.compile(rf"([\(（])([^()（）]{{2,180}}?{AY_DATE_PATTERN}[^()（）]{{0,40}})([\)）])")
 NARRATIVE_AY_EN_RE = re.compile(
     r"\b((?:(?:van|von|de|del|della|der|den|di|da|du|la|le)\s+)*[A-Z][A-Za-z\-']+"
     r"(?:\s+(?:and|&)\s+(?:(?:van|von|de|del|della|der|den|di|da|du|la|le)\s+)*[A-Z][A-Za-z\-']+|\s+et\s+al\.?)?)"
-    r"\s*\(((?:19|20)\d{2}[a-z]?)\)"
+    rf"\s*\(({AY_DATE_PATTERN})\)"
 )
 NARRATIVE_AY_ZH_RE = re.compile(
-    r"([\u4e00-\u9fff]{2,4}(?:等)?)\s*[（(]((?:19|20)\d{2}[a-z]?)[）)]"
+    rf"([\u4e00-\u9fff]{{1,4}}(?:等)?)\s*[（(]({AY_DATE_PATTERN})[）)]"
 )
 
-# Inline/display math and inline code spans to skip when matching superscript citations
+# Inline/display math and inline code spans excluded from citation matching
 PROTECTED_MATH_CODE_RE = re.compile(
     r"``.+?``"
     r"|`[^`\n]+`"
@@ -190,9 +200,11 @@ def expand_numeric_spec(spec: str) -> List[int]:
     return nums
 
 
-def _find_protected_spans(text: str) -> List[Tuple[int, int]]:
-    """Return character spans of inline/display math and inline code that must not be parsed as superscript citations."""
-    return [(m.start(), m.end()) for m in PROTECTED_MATH_CODE_RE.finditer(text)]
+def _find_protected_spans(text: str, is_latex: bool) -> List[Tuple[int, int]]:
+    spans = [m.span() for m in PROTECTED_MATH_CODE_RE.finditer(text)]
+    if is_latex:
+        spans.extend(m.span() for m in re.finditer(r"(?<!\\)(?:\\\\)*%[^\n]*", text))
+    return spans
 
 
 def _in_spans(start: int, end: int, spans: Sequence[Tuple[int, int]]) -> bool:
@@ -240,13 +252,13 @@ def _is_non_citation_superscript_context(
 
 def parse_author_year_clause(clause: str, is_narrative: bool = False) -> Optional[Dict[str, Any]]:
     s = clause.strip()
-    m = re.match(r"^(.+?)[,，\s]+((?:19|20)\d{2})([a-z])?$", s)
+    m = re.fullmatch(rf"(.+?)[,，\s]+(?:({PUBLICATION_YEAR_PATTERN})([a-z])?|(n\.d\.))", s)
     if not m:
         return None
     author_part = m.group(1).strip(" ,;，；")
-    year = int(m.group(2))
+    year = int(m.group(2)) if m.group(2) else None
     suffix = m.group(3) or ""
-    if len(author_part) < 2 or re.match(r"^\d+$", author_part):
+    if re.fullmatch(r"\d+", author_part):
         return None
 
     # Strip leading citation introducers like "e.g.," or "see " ONLY in parenthetical form when an author follows
@@ -255,7 +267,7 @@ def parse_author_year_clause(clause: str, is_narrative: bool = False) -> Optiona
         stripped_intro = re.sub(r"^(?:e\.g\.,?\s+|see\s+|cf\.?\s+|如\s+)", "", author_part, flags=re.I).strip()
         if stripped_intro and stripped_intro != author_part:
             author_clean = stripped_intro
-    if not author_clean or len(author_clean) < 2:
+    if not author_clean or (len(author_clean) < 2 and not has_cjk(author_clean)):
         return None
 
     has_etal = bool(re.search(r"(?:\bet\s+al\.?|等)\s*$", author_clean, re.I))
@@ -297,14 +309,13 @@ def extract_citations_from_text(text: str, is_latex: bool = False) -> List[Dict[
     """Extract all in-text citations from a single block/paragraph with exact character spans."""
     found: List[Dict[str, Any]] = []
     occupied: List[Tuple[int, int]] = []
-    protected_spans = _find_protected_spans(text)
-    code_spans = [(m.start(), m.end()) for m in re.finditer(r"``.+?``|`[^`\n]+`", text)]
+    protected_spans = _find_protected_spans(text, is_latex)
 
     def overlaps(s: int, e: int) -> bool:
         return any(not (e <= os_ or s >= oe_) for os_, oe_ in occupied)
 
     def add_hit(s: int, e: int, raw: str, style: str, targets: List[Any], extra: Optional[Dict[str, Any]] = None) -> None:
-        if overlaps(s, e):
+        if overlaps(s, e) or _in_spans(s, e, protected_spans):
             return
         occupied.append((s, e))
         item = {
@@ -325,14 +336,10 @@ def extract_citations_from_text(text: str, is_latex: bool = False) -> List[Dict[
 
     # 2. Footnotes [^id]
     for m in FOOTNOTE_RE.finditer(text):
-        if _in_spans(m.start(), m.end(), code_spans):
-            continue
         add_hit(m.start(), m.end(), m.group(0), "footnote", [m.group(1)])
 
     # 3. HTML superscript <sup>1</sup>
     for m in SUP_HTML_RE.finditer(text):
-        if _in_spans(m.start(), m.end(), code_spans):
-            continue
         nums = expand_numeric_spec(m.group(1))
         if nums:
             add_hit(m.start(), m.end(), m.group(0), "superscript_numeric", nums, {"spec": m.group(1)})
@@ -340,8 +347,6 @@ def extract_citations_from_text(text: str, is_latex: bool = False) -> List[Dict[
     # 4. Caret superscript ^1, ^[1-3], ^{1,2}
     if not is_latex:
         for m in SUP_CARET_RE.finditer(text):
-            if _in_spans(m.start(), m.end(), protected_spans):
-                continue
             is_explicit_bracketed = m.group(2) is not None
             if _is_non_citation_superscript_context(
                 text, m.start(), m.end(), m.group(0), is_explicit_bracketed=is_explicit_bracketed
@@ -354,8 +359,6 @@ def extract_citations_from_text(text: str, is_latex: bool = False) -> List[Dict[
 
     # 5. Unicode superscripts ¹⁻³
     for m in SUP_UNICODE_RE.finditer(text):
-        if _in_spans(m.start(), m.end(), protected_spans):
-            continue
         if _is_non_citation_superscript_context(
             text, m.start(), m.end(), m.group(1), is_explicit_bracketed=False
         ):
@@ -366,15 +369,13 @@ def extract_citations_from_text(text: str, is_latex: bool = False) -> List[Dict[
 
     # 5b. IEEE range syntax [1]-[3] or [1]–[3]
     for m in IEEE_RANGE_RE.finditer(text):
-        if _in_spans(m.start(), m.end(), code_spans):
-            continue
         a, b = int(m.group(1)), int(m.group(2))
         nums = list(range(a, b + 1)) if a <= b and (b - a) <= 50 else [a, b]
         add_hit(m.start(), m.end(), m.group(0), "bracket_numeric", nums, {"spec": f"{a}-{b}"})
 
     # 6. Bracket numeric [1], [1, 2], [1-3]
     for m in BRACKET_NUM_RE.finditer(text):
-        if _in_spans(m.start(), m.end(), code_spans):
+        if re.search(r"(?:∈|\\in)\s*$", text[: m.start()]):
             continue
         # Skip if immediately inside a LaTeX \cite[...] option
         if is_latex and m.start() > 0 and text[max(0, m.start() - 12) : m.start()].endswith("cite"):
@@ -385,8 +386,6 @@ def extract_citations_from_text(text: str, is_latex: bool = False) -> List[Dict[
 
     # 7. Parenthetical Author-Year (Smith et al., 2020; Zhang, 2023)
     for m in PAREN_AY_RE.finditer(text):
-        if _in_spans(m.start(), m.end(), code_spans):
-            continue
         inner = m.group(2)
         clauses = [c.strip() for c in re.split(r"[;；]+", inner) if c.strip()]
         parsed_clauses = []
@@ -400,8 +399,6 @@ def extract_citations_from_text(text: str, is_latex: bool = False) -> List[Dict[
     # 8. Narrative Author-Year: Smith (2020), Smith et al. (2020), O'Brien (2021), or 张伟（2023）/ 张伟等（2023）
     for pat in (NARRATIVE_AY_EN_RE, NARRATIVE_AY_ZH_RE):
         for m in pat.finditer(text):
-            if _in_spans(m.start(), m.end(), protected_spans):
-                continue
             pcl = parse_author_year_clause(f"{m.group(1)}, {m.group(2)}", is_narrative=True)
             if pcl:
                 add_hit(m.start(), m.end(), m.group(0), "author_year", [pcl], {"form": "narrative"})
@@ -414,7 +411,7 @@ def split_sentences_with_spans(text: str) -> List[Dict[str, Any]]:
     """Split a paragraph into sentences while respecting academic abbreviations & Chinese punctuation."""
     if not text.strip():
         return []
-    abbrevs = ("et al.", "Fig.", "Figs.", "Tab.", "Eq.", "Eqs.", "Dr.", "Prof.", "e.g.", "i.e.", "vs.", "No.", "Vol.", "pp.", "ref.", "Ref.")
+    abbrevs = ("et al.", "Fig.", "Figs.", "Tab.", "Eq.", "Eqs.", "Dr.", "Prof.", "e.g.", "i.e.", "n.d.", "vs.", "No.", "Vol.", "pp.", "ref.", "Ref.")
     trailing_sup_re = re.compile(
         r"^(?:<sup>\s*\[?\d+(?:\s*[-–—]\s*\d+)?(?:\s*[,，]\s*\d+(?:\s*[-–—]\s*\d+)?)*\]?\s*</sup>"
         r"|\^(?:\{[\d,\s\-–—]+\}|\[[\d,\s\-–—]+\]|\d+(?:[-–—]\d+)?(?:,\d+(?:[-–—]\d+)?)*)"
@@ -474,6 +471,9 @@ def load_manuscript_blocks(path: Path) -> Dict[str, Any]:
     blocks: List[Dict[str, Any]] = []
     existing_refs_raw: List[Dict[str, Any]] = []
     footnotes: Dict[str, str] = {}
+    footnote_entries: List[Dict[str, Any]] = []
+    parse_issues: List[str] = []
+    pdf_page_count: Optional[int] = None
     is_latex = ext == ".tex"
     editable_conversion_needed = False
     raw_lines: List[str] = []
@@ -554,6 +554,12 @@ def load_manuscript_blocks(path: Path) -> Dict[str, Any]:
             if m_fn:
                 flush_para(lineno - 1)
                 footnotes[m_fn.group(1)] = m_fn.group(2).strip()
+                footnote_entries.append({
+                    "key": f"footnote:{m_fn.group(1)}",
+                    "line_no": lineno,
+                    "raw_line": m_fn.group(2),
+                    "parsed": parse_formatted_reference_line(m_fn.group(2), path.name, lineno),
+                })
                 blocks.append({
                     "block_id": f"B{len(blocks) + 1:03d}",
                     "type": "footnote_def",
@@ -595,7 +601,7 @@ def load_manuscript_blocks(path: Path) -> Dict[str, Any]:
                 continue
 
             if in_refs:
-                if not stripped:
+                if not stripped or (is_latex and stripped.startswith("%")):
                     continue
                 if stripped.startswith("#") or (is_latex and stripped.startswith("\\section")):
                     in_refs = False
@@ -616,6 +622,7 @@ def load_manuscript_blocks(path: Path) -> Dict[str, Any]:
                         "line_no": lineno,
                         "raw_line": stripped,
                         "key": bkey,
+                        "body_text": btext,
                         "parsed": parse_formatted_reference_line(btext, path.name, lineno),
                     })
                 elif (
@@ -630,6 +637,7 @@ def load_manuscript_blocks(path: Path) -> Dict[str, Any]:
                     prev = existing_refs_raw[-1]
                     prev["raw_line"] = prev["raw_line"] + " " + stripped
                     btext = re.sub(r"^\\bibitem(?:\[[^\]]*\])?\{[^}]+\}\s*", "", prev["raw_line"]) if is_latex else prev["raw_line"]
+                    prev["body_text"] = btext
                     prev["parsed"] = parse_formatted_reference_line(btext, path.name, prev["line_no"])
                 else:
                     existing_refs_raw.append({
@@ -721,40 +729,76 @@ def load_manuscript_blocks(path: Path) -> Dict[str, Any]:
                 })
                 continue
             btype = "heading" if "heading" in style_name or "title" in style_name else ("caption" if "caption" in style_name or CAPTION_RE.match(stripped) else "paragraph")
+            heading_level = re.search(r"heading\s+(\d+)", style_name)
             blocks.append({
                 "block_id": f"B{len(blocks) + 1:03d}",
                 "type": btype,
                 "section_zone": "appendix" if in_appendix else "body",
                 "docx_para_index": idx,
+                "heading_level": int(heading_level.group(1)) if heading_level else 1,
                 "text": stripped,
             })
 
     elif ext == ".pdf":
         editable_conversion_needed = True
         pdf_res = extract_pdf_text(path, max_pages=50)
-        text = pdf_res.get("text", "")
+        pdf_page_count = pdf_res["page_count"] if pdf_res["ok"] else None
+        page_texts = pdf_res.get("page_texts", [])
+        if not pdf_res["ok"]:
+            parse_issues.append(f"PDF extraction failed: {pdf_res.get('error', 'unknown error')}")
+        elif not pdf_res["text"].strip():
+            parse_issues.append("PDF contains no extractable text. OCR or a text version is required.")
+        elif pdf_page_count > len(page_texts):
+            parse_issues.append(f"Extracted {len(page_texts)} of {pdf_page_count} PDF pages.")
         in_refs = False
-        for idx, para_txt in enumerate([p.strip() for p in re.split(r"\n\s*\n", text) if p.strip()], 1):
-            if REF_HEADING_RE.match(para_txt):
-                in_refs = True
-                blocks.append({"block_id": f"B{len(blocks) + 1:03d}", "type": "references_heading", "section_zone": "references", "text": para_txt})
-                continue
-            if in_refs:
-                for sub_idx, ln in enumerate(para_txt.splitlines(), 1):
-                    if ln.strip():
-                        existing_refs_raw.append({
-                            "line_no": idx * 100 + sub_idx,
-                            "raw_line": ln.strip(),
-                            "key": "",
-                            "parsed": parse_formatted_reference_line(ln.strip(), path.name, sub_idx),
-                        })
-            else:
-                blocks.append({
-                    "block_id": f"B{len(blocks) + 1:03d}",
-                    "type": "caption" if CAPTION_RE.match(para_txt) else "paragraph",
-                    "section_zone": "body",
-                    "text": para_txt,
-                })
+        in_appendix = False
+        for page, page_text in enumerate(page_texts, 1):
+            paragraph: List[str] = []
+
+            def flush_pdf_paragraph() -> None:
+                if paragraph:
+                    text = "\n".join(paragraph)
+                    blocks.append({
+                        "block_id": f"B{len(blocks) + 1:03d}",
+                        "type": "caption" if CAPTION_RE.match(text) else "paragraph",
+                        "section_zone": "appendix" if in_appendix else "body",
+                        "page": page,
+                        "text": text,
+                    })
+                    paragraph.clear()
+
+            for line_no, line in enumerate(page_text.splitlines(), 1):
+                line = line.strip()
+                if not line:
+                    flush_pdf_paragraph()
+                    continue
+                is_refs = bool(REF_HEADING_RE.match(line))
+                is_appendix = bool(APPENDIX_HEADING_RE.match(line))
+                heading = PDF_HEADING_RE.fullmatch(line)
+                if is_refs or is_appendix or heading:
+                    flush_pdf_paragraph()
+                    in_refs = is_refs
+                    in_appendix = in_appendix or is_appendix
+                    number = heading.group("number") if heading else ""
+                    blocks.append({
+                        "block_id": f"B{len(blocks) + 1:03d}",
+                        "type": "references_heading" if is_refs else "heading",
+                        "section_zone": "references" if is_refs else ("appendix" if in_appendix else "body"),
+                        "page": page,
+                        "heading_level": 1 + number.count(".") if number else 1,
+                        "text": heading.group("title") if heading else line,
+                    })
+                elif in_refs:
+                    existing_refs_raw.append({
+                        "line_no": line_no,
+                        "page": page,
+                        "raw_line": line,
+                        "key": "",
+                        "parsed": parse_formatted_reference_line(line, path.name, line_no),
+                    })
+                else:
+                    paragraph.append(line)
+            flush_pdf_paragraph()
 
     return {
         "file": str(path),
@@ -764,6 +808,9 @@ def load_manuscript_blocks(path: Path) -> Dict[str, Any]:
         "blocks": blocks,
         "existing_refs_raw": existing_refs_raw,
         "footnotes": footnotes,
+        "footnote_entries": footnote_entries,
+        "pdf_page_count": pdf_page_count,
+        "parse_issues": parse_issues,
     }
 
 
@@ -837,6 +884,11 @@ def match_parsed_ref_to_canonical(
     return None, 0.0, "unmatched_in_canonical_library"
 
 
+def author_year_surname_key(display: str) -> str:
+    author = parse_author_name(display) if has_cjk(display) else {"family": display}
+    return surname_to_latin_key(author)
+
+
 def match_author_year_to_canonical(
     ay_target: Dict[str, Any],
     canonical_records: Sequence[Dict[str, Any]],
@@ -845,7 +897,7 @@ def match_author_year_to_canonical(
     year = ay_target.get("year")
     author_display = ay_target.get("author_display") or ""
     year_suffix = (ay_target.get("year_suffix") or "").lower()
-    first_key = surname_to_latin_key({"family": first, "is_cjk": has_cjk(first)})
+    first_key = author_year_surname_key(first)
     if not first_key:
         return None
 
@@ -855,13 +907,13 @@ def match_author_year_to_canonical(
         parts_two = re.split(r"\s+(?:and|&)\s+|和|、", author_display, maxsplit=1, flags=re.I)
         if len(parts_two) == 2 and parts_two[1].strip():
             s_cand = parts_two[1].strip()
-            second_key = surname_to_latin_key({"family": s_cand, "is_cjk": has_cjk(s_cand)})
+            second_key = author_year_surname_key(s_cand)
 
     scored_candidates: List[Tuple[int, int, str]] = []
     for idx, rec in enumerate(canonical_records):
         ry = rec.get("year")
         pre_y = (rec.get("preprint_provenance") or {}).get("preprint_year")
-        if year is not None and ry != year and pre_y != year:
+        if ry != year and (year is None or pre_y != year):
             continue
         author_lists = [rec.get("authors") or [], rec.get("authors_zh") or [], rec.get("authors_en") or []]
         best_author_score = -1
@@ -1590,11 +1642,19 @@ def analyze_manuscript(work_dir: Path, manuscript_path: Optional[Path] = None) -
     else:
         canonical_records = []
 
-    if not canonical_records and loaded["existing_refs_raw"]:
+    embedded_refs = loaded["existing_refs_raw"] + [
+        entry for entry in loaded["footnote_entries"]
+        if entry["parsed"] and (
+            entry["parsed"]["authors"] and entry["parsed"]["year"]
+            or validate_doi_syntax(entry["parsed"]["doi_raw"])["valid"]
+            or entry["parsed"]["arxiv_id"]
+        )
+    ]
+    if not canonical_records and embedded_refs:
         # Write temporary extracted list and run process_libraries so embedded refs get full dedup & metadata audit!
         embedded_txt = work_dir / "_embedded_manuscript_refs.txt"
         embedded_txt.write_text(
-            "\n".join(item["raw_line"] for item in loaded["existing_refs_raw"]),
+            "\n".join(item.get("body_text", item["raw_line"]) for item in embedded_refs),
             encoding="utf-8",
         )
         process_libraries(
@@ -1620,7 +1680,7 @@ def analyze_manuscript(work_dir: Path, manuscript_path: Optional[Path] = None) -
     canonical_to_old_nums: Dict[str, List[str]] = {}
     manuscript_ref_metadata_conflicts: List[Dict[str, Any]] = []
 
-    for idx, entry in enumerate(loaded["existing_refs_raw"], 1):
+    for idx, entry in enumerate(loaded["existing_refs_raw"] + loaded["footnote_entries"], 1):
         parsed = entry.get("parsed")
         orig_num = None
         if parsed and parsed.get("raw_fields", {}).get("original_number") is not None:
@@ -1734,16 +1794,15 @@ def analyze_manuscript(work_dir: Path, manuscript_path: Optional[Path] = None) -
                         unresolved_targets.append(ay["raw_clause"])
             elif c["notation"] == "footnote":
                 for fn_id in c["targets"]:
-                    cited_old_keys.add(fn_id)
-                    fn_text = loaded["footnotes"].get(fn_id, "")
-                    parsed_fn = parse_formatted_reference_line(fn_text, manuscript_path.name, 0) if fn_text else None
-                    cid, _, _ = match_parsed_ref_to_canonical(parsed_fn or {}, canonical_records)
+                    key = f"footnote:{fn_id}"
+                    cited_old_keys.add(key)
+                    cid = old_ref_to_canonical.get(key)
                     if cid:
                         resolved_ids.append(cid)
                         cited_canonical_ids.add(cid)
                     else:
                         resolved_ids.append(None)
-                        unresolved_targets.append(f"footnote:{fn_id}")
+                        unresolved_targets.append(key)
 
             occ = {
                 "occurrence_id": f"C{len(citation_occurrences) + 1:03d}",
@@ -1837,10 +1896,12 @@ def analyze_manuscript(work_dir: Path, manuscript_path: Optional[Path] = None) -
         "extension": loaded["extension"],
         "is_latex": loaded["is_latex"],
         "editable_conversion_needed": loaded["editable_conversion_needed"],
+        "pdf_page_count": loaded["pdf_page_count"],
+        "parse_issues": loaded["parse_issues"],
         "summary": {
             "blocks_count": len(loaded["blocks"]),
             "in_text_citation_markers": len(citation_occurrences),
-            "existing_bibliography_entries": len(loaded["existing_refs_raw"]),
+            "existing_bibliography_entries": len(loaded["existing_refs_raw"]) + len(loaded["footnote_entries"]),
             "resolved_unique_canonical_cited": len(cited_canonical_ids),
             "dangling_citations_count": len(dangling_citations),
             "uncited_existing_refs_count": len(uncited_existing_refs),

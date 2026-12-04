@@ -10,34 +10,25 @@ sys.dont_write_bytecode = True
 import argparse
 import json
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from common import (
-    preserve_output_contract,
     read_json,
     sha256_file,
     utc_now_iso,
     write_json_atomic,
     write_text_atomic,
 )
-from case_bootstrap import bootstrap_case
+from case_bootstrap import bootstrap_case, write_case_checkpoint
 from parse_and_dedup_library import process_libraries
 from analyze_manuscript_citations import analyze_manuscript
-from sync_and_format import (
-    export_bibtex,
-    export_csl_json,
-    export_ris,
-    format_reference_entry,
-    sync_and_format,
-)
+from sync_and_format import sync_and_format
 from audit_citations import run_audit
-from export_package import build_dedup_and_sync_report, export_package
+from export_package import add_export_validation_flags, export_exit_code, export_package
 
 
 def _ensure_bib_only_plan(work_dir: Path, manifest: Dict[str, Any]) -> None:
     plan_path = work_dir / "citation_plan.json"
-    if plan_path.exists():
-        return
     target_style = manifest.get("target_style", "gbt7714_numeric")
     plan = {
         "schema_version": "2.0",
@@ -55,6 +46,39 @@ def _ensure_bib_only_plan(work_dir: Path, manifest: Dict[str, Any]) -> None:
         "exclude_fabricated": False,
     }
     write_json_atomic(plan_path, plan)
+
+
+def _prepare_inputs(
+    manifest: Dict[str, Any], work_dir: Path, output_dir: Path,
+) -> Tuple[Dict[str, Any], Dict[str, Any], Dict[str, Any]]:
+    library = process_libraries(
+        manifest["libraries"], work_dir=work_dir, source_pdfs=manifest["source_pdfs"] if manifest["libraries"] else [],
+    )
+    analysis: Dict[str, Any] = {}
+    if manifest.get("primary_manuscript"):
+        try:
+            analysis = analyze_manuscript(work_dir=work_dir)
+        except Exception as exc:
+            analysis = {"blocks": [], "parse_issues": [f"Manuscript parsing failed: {exc}"]}
+        if not library["raw_count"]:
+            library["dedup_summary"] = read_json(work_dir / "dedup_decisions.json")["summary"]
+            library["metadata_summary"] = read_json(work_dir / "metadata_audit.json")["summary"]
+            library["raw_count"] = library["dedup_summary"]["raw_records"]
+            library["canonical_count"] = library["dedup_summary"]["canonical_records"]
+    if not analysis.get("blocks"):
+        write_json_atomic(work_dir / "manuscript_analysis.json", analysis)
+        _ensure_bib_only_plan(work_dir, manifest)
+    plan = read_json(work_dir / "citation_plan.json")
+    raw_snapshot = read_json(work_dir / "library_raw_snapshot.json")
+    extra_errors = [error for error in library["parse_errors"] if error not in raw_snapshot["parse_errors"]]
+    if extra_errors:
+        raw_snapshot["parse_errors"].extend(extra_errors)
+        write_json_atomic(work_dir / "library_raw_snapshot.json", raw_snapshot)
+    checkpoint = write_case_checkpoint(
+        manifest, output_dir, analysis, raw_snapshot,
+        library["dedup_summary"], plan.get("claim_alignments"),
+    )
+    return library, analysis.get("summary", {}), checkpoint
 
 
 def _apply_auto_plan_helpers(
@@ -128,31 +152,15 @@ def cmd_prepare(args: argparse.Namespace) -> int:
         style_override=args.style,
         notation_override=args.notation,
     )
-    lib_summary: Dict[str, Any] = {}
-    if manifest.get("libraries"):
-        lib_summary = process_libraries(
-            manifest["libraries"],
-            work_dir=args.work_dir,
-            source_pdfs=manifest.get("source_pdfs", []),
-        )
-    ms_summary: Dict[str, Any] = {}
-    if manifest.get("primary_manuscript"):
-        analysis = analyze_manuscript(work_dir=args.work_dir)
-        ms_summary = analysis["summary"]
-        # Re-read library summary if embedded refs were parsed from manuscript
-        if not lib_summary and (args.work_dir / "dedup_decisions.json").exists():
-            lib_summary = {
-                "dedup_summary": read_json(args.work_dir / "dedup_decisions.json").get("summary", {}),
-                "metadata_summary": read_json(args.work_dir / "metadata_audit.json").get("summary", {}),
-            }
-    else:
-        _ensure_bib_only_plan(args.work_dir, manifest)
+    lib_summary, ms_summary, checkpoint = _prepare_inputs(manifest, args.work_dir, args.output_dir)
 
     print(json.dumps({
-        "ok": True,
+        "ok": checkpoint["parse_status"] != "failed",
         "command": "prepare",
         "case_id": manifest["case_id"],
         "workflow_mode": manifest.get("workflow_mode"),
+        "parse_status": checkpoint["parse_status"],
+        "case_status": checkpoint["case_status"],
         "target_style": manifest["target_style"],
         "notation_mode": manifest["notation_mode"],
         "requested_output_files": manifest.get("requested_output_files", []),
@@ -328,16 +336,20 @@ def cmd_export(args: argparse.Namespace) -> int:
         output_dir=args.output_dir,
         contract_values_path=args.contract_values,
     )
+    exit_code = export_exit_code(res, args.strict, args.allow_partial)
     print(json.dumps({
-        "ok": True,
+        "ok": exit_code == 0,
         "command": "export",
         "case_id": res.get("case_id"),
         "status": res.get("status"),
+        "parse_status": res.get("parse_status"),
+        "case_status": res.get("case_status"),
+        "contract_leaks": res.get("contract_leaks"),
         "audit_overall_status": res.get("audit_overall_status"),
         "mirrored_requested_outputs": res.get("mirrored_requested_outputs", []),
         "artifacts": [a["path"] for a in res.get("artifacts", [])],
     }, ensure_ascii=False, indent=2))
-    return 0
+    return exit_code
 
 
 def cmd_auto_sync(args: argparse.Namespace) -> int:
@@ -349,16 +361,7 @@ def cmd_auto_sync(args: argparse.Namespace) -> int:
         style_override=args.style,
         notation_override=args.notation,
     )
-    if manifest.get("libraries"):
-        process_libraries(
-            manifest["libraries"],
-            work_dir=args.work_dir,
-            source_pdfs=manifest.get("source_pdfs", []),
-        )
-    if manifest.get("primary_manuscript"):
-        analyze_manuscript(work_dir=args.work_dir)
-    else:
-        _ensure_bib_only_plan(args.work_dir, manifest)
+    _prepare_inputs(manifest, args.work_dir, args.output_dir)
 
     auto_added = _apply_auto_plan_helpers(
         args.work_dir,
@@ -384,21 +387,23 @@ def cmd_auto_sync(args: argparse.Namespace) -> int:
         output_dir=args.output_dir,
         contract_values_path=args.contract_values,
     )
+    exit_code = export_exit_code(exp_res, args.strict, args.allow_partial)
     print(json.dumps({
-        "ok": audit_rep["overall_status"] != "FAIL" or not args.strict,
+        "ok": exit_code == 0,
         "command": "auto-sync",
         "case_id": exp_res.get("case_id"),
         "workflow_mode": manifest.get("workflow_mode"),
         "status": exp_res.get("status"),
+        "parse_status": exp_res.get("parse_status"),
+        "case_status": exp_res.get("case_status"),
+        "contract_leaks": exp_res.get("contract_leaks"),
         "audit_overall_status": audit_rep["overall_status"],
         "auto_operations_added": len(auto_added),
         "total_references": sync_res["total_cited_references"],
         "mirrored_requested_outputs": exp_res.get("mirrored_requested_outputs", []),
         "artifacts": [a["path"] for a in exp_res.get("artifacts", [])],
     }, ensure_ascii=False, indent=2))
-    if args.strict and audit_rep["overall_status"] == "FAIL":
-        return 1
-    return 0
+    return exit_code
 
 
 def cmd_verify_library(args: argparse.Namespace) -> int:
@@ -462,83 +467,39 @@ def cmd_convert_bib(args: argparse.Namespace) -> int:
     work_dir.mkdir(parents=True, exist_ok=True)
     output_dir.mkdir(parents=True, exist_ok=True)
 
-    specs = [{"path": str(p.resolve()), "relative_path": p.name, "format_hint": None} for p in args.inputs]
-    summary = process_libraries(specs, work_dir=work_dir)
-    canon_recs = read_json(work_dir / "library_canonical.json").get("records", [])
-    dedup = read_json(work_dir / "dedup_decisions.json")
-    meta = read_json(work_dir / "metadata_audit.json")
-
-    style = args.style
-    is_ay = style in ("apa7", "gbt7714_author_year")
-    formatted = [
-        format_reference_entry(rec, style=style, number=None if is_ay else idx, prefer_zh_bilingual=style.startswith("gbt7714"))
-        for idx, rec in enumerate(canon_recs, 1)
-    ]
-
-    heading = "参考文献" if style.startswith("gbt7714") else "References"
-    refs_md_text = f"# {heading}\n\n" + "\n\n".join(formatted) + ("\n" if formatted else "")
-    write_text_atomic(output_dir / "references_formatted.md", refs_md_text)
-    write_text_atomic(output_dir / "references_canonical.bib", export_bibtex(canon_recs))
-    write_text_atomic(output_dir / "references_canonical.ris", export_ris(canon_recs))
-    write_json_atomic(output_dir / "references_canonical.csl.json", export_csl_json(canon_recs))
-    write_json_atomic(output_dir / "dedup_decisions.json", dedup)
-    write_json_atomic(output_dir / "metadata_audit.json", meta)
-
-    report_md = build_dedup_and_sync_report(
-        manifest={"case_id": args.case_id or "standalone_bib_conversion", "target_style": style},
-        dedup=dedup,
-        meta_audit=meta,
-        renum={"target_style": style, "notation_mode": "standalone_bibliography", "total_cited_references": len(canon_recs), "total_in_text_citations": 0, "entries": []},
-        audit={"overall_status": "PASS_WITH_WARNINGS" if meta["summary"]["needs_manual_confirmation"] else "PASS", "score_summary": {"axes_passed": 7, "axes_total": 7, "error_count": 0, "warning_count": meta["summary"]["needs_manual_confirmation"]}, "manual_confirmation_items": []},
-    )
-    write_text_atomic(output_dir / "dedup_and_sync_report.md", report_md)
-
-    out_files = [
-        "references_formatted.md",
-        "references_canonical.bib",
-        "references_canonical.ris",
-        "references_canonical.csl.json",
-        "dedup_decisions.json",
-        "metadata_audit.json",
-        "dedup_and_sync_report.md",
-    ]
-    artifacts = [
-        {"role": f.replace(".", "_"), "path": f, "size_bytes": (output_dir / f).stat().st_size, "sha256": sha256_file(output_dir / f)}
-        for f in out_files if (output_dir / f).exists()
-    ]
-    cvals = read_json(args.contract_values) if (args.contract_values and args.contract_values.exists()) else None
-    result = preserve_output_contract(
-        {"case_id": args.case_id or "standalone_bib_conversion"},
+    specs = [
         {
-            "status": "completed",
-            "stage": "converted",
-            "target_style": style,
-            "summary": f"Parsed {summary['raw_count']} raw records into {summary['canonical_count']} canonical references formatted in {style}.",
-            "dedup_summary": dedup["summary"],
-            "metadata_audit_summary": meta["summary"],
-            "sources": [{"role": "library", "path": p.name, "sha256": sha256_file(p.resolve())} for p in args.inputs],
-            "uncertainty": [
-                {"type": "offline_external_verification_boundary", "severity": "info", "message": "Offline metadata audit only; external online DOI resolution not queried."}
-            ],
-            "change_records": dedup.get("merged_clusters", []),
-            "artifacts": artifacts,
-        },
-        semantic_data={
-            "references": canon_recs,
-            "formatted_bibliography_text": refs_md_text,
-            "dedup_decisions": dedup,
-            "verification_report": meta,
-        },
-        contract_values=cvals,
-    )
-    write_json_atomic(output_dir / "result.json", result)
+            "path": str(p.resolve()), "relative_path": p.name,
+            "format_hint": p.suffix.lstrip("."), "sha256": sha256_file(p) if p.is_file() else None,
+        }
+        for p in args.inputs
+    ]
+    summary = process_libraries(specs, work_dir=work_dir)
+    style = args.style
+    case_id = args.case_id or "standalone_bib_conversion"
+    manifest = {
+        "case_id": case_id,
+        "case_data": {"case_id": case_id},
+        "workflow_mode": "bibliography_only",
+        "target_style": style,
+        "notation_mode": "standalone_bibliography",
+        "libraries": specs,
+    }
+    write_json_atomic(work_dir / "manifest.json", manifest)
+    write_json_atomic(work_dir / "manuscript_analysis.json", {})
+    _ensure_bib_only_plan(work_dir, manifest)
+    sync_and_format(work_dir=work_dir)
+    run_audit(work_dir=work_dir)
+    result = export_package(work_dir, output_dir, contract_values_path=args.contract_values)
 
     print(json.dumps({
-        "ok": True,
+        "ok": result["case_status"] == "completed",
         "command": "convert-bib",
         "style": style,
         "raw_count": summary["raw_count"],
         "canonical_count": summary["canonical_count"],
+        "parse_status": result["parse_status"],
+        "case_status": result["case_status"],
         "output_dir": str(output_dir),
     }, ensure_ascii=False, indent=2))
     return 0
@@ -600,6 +561,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_exp.add_argument("--work-dir", type=Path, default=Path("/app/work"))
     p_exp.add_argument("--output-dir", type=Path, default=Path("/app/output"))
     p_exp.add_argument("--contract-values", type=Path, default=None)
+    add_export_validation_flags(p_exp)
     p_exp.set_defaults(func=cmd_export)
 
     p_auto = sub.add_parser("auto-sync", help="One-command end-to-end prepare -> optional auto-helpers -> sync -> audit -> export.")
@@ -612,7 +574,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_auto.add_argument("--remove-fabricated", action="store_true")
     p_auto.add_argument("--auto-insert-claims", action="store_true")
     p_auto.add_argument("--claim-threshold", type=float, default=0.25)
-    p_auto.add_argument("--strict", action="store_true")
+    add_export_validation_flags(p_auto)
     p_auto.add_argument("--contract-values", type=Path, default=None)
     p_auto.set_defaults(func=cmd_auto_sync)
 

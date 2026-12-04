@@ -18,7 +18,7 @@ import re
 import shutil
 import tempfile
 import unicodedata
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
 SKILL_ROOT = Path(__file__).resolve().parent.parent
@@ -326,13 +326,14 @@ def normalize_whitespace(text: str) -> str:
     return re.sub(r"\s+", " ", (text or "").strip())
 
 
-def strip_latex_braces(text: str) -> str:
+def strip_latex_braces(text: str, *, normalize_dashes: bool = True) -> str:
     if not text:
         return ""
     out = text
     for k, v in LATEX_ACCENT_MAP.items():
         out = out.replace(k, v)
-    out = out.replace("---", "—").replace("--", "–")
+    if normalize_dashes:
+        out = out.replace("---", "—").replace("--", "–")
     # Remove simple LaTeX formatting commands while keeping inner content
     out = re.sub(r"\\(?:textit|textbf|emph|textrm|texttt|textsc)\{([^{}]*)\}", r"\1", out)
     # Iteratively unwrap grouping braces
@@ -393,13 +394,20 @@ def title_similarity(t1: str, t2: str) -> float:
 def normalize_doi(raw: str) -> str:
     if not raw:
         return ""
-    s = strip_latex_braces(raw).strip()
+    s = strip_latex_braces(raw, normalize_dashes=False).strip()
+    if s.startswith("<") and s.endswith(">"):
+        s = s[1:-1]
     s = re.sub(r"^(?:https?://(?:dx\.)?doi\.org/|doi\s*:\s*)", "", s, flags=re.I)
-    s = s.strip().rstrip(".,;)>]}")
-    # Extract DOI substring if embedded in text
-    m = re.search(r"(10\.\d{4,9}/\S+)", s)
-    if m:
-        s = m.group(1).rstrip(".,;)>]}")
+    s = s.strip()
+    if s.startswith("<") and s.endswith(">"):
+        s = s[1:-1]
+    if not s.startswith("10."):
+        m = re.search(r"\b10\.\d{4,9}/\S+", s)
+        if m:
+            s = m.group()
+    s = s.rstrip(".,]}")
+    while s.endswith(")") and s.count(")") > s.count("("):
+        s = s[:-1]
     return s.lower()
 
 
@@ -410,7 +418,7 @@ def validate_doi_syntax(raw_doi: str) -> Dict[str, Any]:
     issues: List[str] = []
     if any(ch.isspace() for ch in norm):
         issues.append("doi_contains_whitespace")
-    if not re.match(r"^10\.\d{4,9}/[-._;()/:a-z0-9]+$", norm, flags=re.I):
+    if not re.fullmatch(r"10\.\d{4,9}/[-._;()/:+<>&#%a-z0-9]+", norm, flags=re.I | re.ASCII):
         issues.append("invalid_doi_syntax")
     for pat in PLACEHOLDER_PATTERNS:
         if pat.search(norm) or pat.search(str(raw_doi)):
@@ -426,19 +434,27 @@ def validate_doi_syntax(raw_doi: str) -> Dict[str, Any]:
     }
 
 
+_ARXIV_ID = r"(?:\d{4}\.\d{4,5}|[a-z\-]+(?:\.[a-z\-]+)?/\d{7})"
+_ARXIV_EPRINT_RE = re.compile(rf"(?:arxiv:\s*{_ARXIV_ID}|\d{{4}}\.\d{{4,5}})(?:v[1-9]\d*)?", re.I)
+
+
 def normalize_arxiv(raw: str) -> str:
     if not raw:
         return ""
     s = str(raw).strip()
-    # Match modern arXiv IDs: YYMM.NNNNN(vN)
-    m = re.search(r"(?:arxiv[:/\s.]*)?(\d{4}\.\d{4,5})(?:v\d+)?", s, flags=re.I)
-    if m:
-        return m.group(1)
-    # Match legacy arXiv IDs: archive/YYMMNNN
-    m2 = re.search(r"arxiv[:/\s]+([a-z\-]+(?:\.[a-z\-]+)?/\d{7})(?:v\d+)?", s, flags=re.I)
-    if m2:
-        return m2.group(1).lower()
-    return ""
+    bare = re.fullmatch(rf"({_ARXIV_ID})(?:v[1-9]\d*)?", s, re.I)
+    prefixed = bare or re.search(
+        rf"\barxiv(?:\s*[:.]\s*|\.org/(?:abs|pdf)/|\s+)({_ARXIV_ID})(?:v[1-9]\d*)?(?![\w/])",
+        s, re.I,
+    )
+    return prefixed.group(1).lower() if prefixed else ""
+
+
+def is_arxiv_eprint(value: str) -> bool:
+    if not _ARXIV_EPRINT_RE.fullmatch(value):
+        return False
+    arxiv_id = normalize_arxiv(value)
+    return bool(arxiv_id) and validate_arxiv_consistency(arxiv_id, None, True)["valid"]
 
 
 def normalize_pmid(raw: str) -> str:
@@ -448,10 +464,13 @@ def normalize_pmid(raw: str) -> str:
     return m.group(1) if m else ""
 
 
+PUBLICATION_YEAR_PATTERN = r"(?:1[5-9]\d{2}|20\d{2}|21\d{2})"
+
+
 def extract_year(raw: Any) -> Optional[int]:
     if raw is None:
         return None
-    m = re.search(r"\b(1[5-9]\d{2}|20\d{2}|21\d{2})\b", str(raw))
+    m = re.search(rf"\b({PUBLICATION_YEAR_PATTERN})[a-z]?\b", str(raw))
     if m:
         return int(m.group(1))
     return None
@@ -485,12 +504,11 @@ def extract_doi_year(doi: str) -> Optional[int]:
         yr = 2000 + yy if yy <= 35 else 1900 + yy
         if 1950 <= yr <= 2035:
             return yr
-    # Explicit 4-digit year delimited in Elsevier/IEEE/CNKI/ACM/Wiley/MDPI/Oxford DOIs
+    # Explicit 4-digit years in these publisher-specific DOI formats
     for pat in (
         r"10\.1016/j\.[a-z0-9\-]+\.((?:19|20)\d{2})\.",
         r"10\.1109/[a-z0-9\-]+\.((?:19|20)\d{2})\.",
         r"10\.11897/[a-z0-9.\-]+\.((?:19|20)\d{2})\.",
-        r"10\.\d{4,9}/[a-z0-9.\-_]*[./\-_]((?:19[7-9]\d|20[0-3]\d))[./\-_]",
     ):
         m = re.search(pat, norm)
         if m:
@@ -548,8 +566,12 @@ def validate_arxiv_consistency(arxiv_id: str, year: Optional[int], is_preprint: 
                     issues.append("arxiv_year_mismatch")
                 elif not is_preprint and year < arxiv_year - 1:
                     issues.append("published_year_precedes_arxiv")
-    elif not re.match(r"^[a-z\-]+(?:\.[a-z\-]+)?/\d{7}$", raw, re.I):
-        issues.append("invalid_arxiv_syntax")
+    else:
+        legacy = re.fullmatch(r"[a-z\-]+(?:\.[a-z\-]+)?/\d{2}(\d{2})\d{3}", raw, re.I)
+        if not legacy:
+            issues.append("invalid_arxiv_syntax")
+        elif not 1 <= int(legacy.group(1)) <= 12:
+            issues.append("invalid_arxiv_month")
     return {"present": True, "valid": len(issues) == 0, "issues": issues, "arxiv_year": arxiv_year}
 
 
@@ -998,7 +1020,7 @@ def extract_pdf_text(path: Path, max_pages: int = 20) -> Dict[str, Any]:
         for i in range(min(total, max_pages)):
             pages.append(doc[i].get_text("text"))
         doc.close()
-        return {"ok": True, "engine": "pymupdf", "page_count": total, "text": "\n\n".join(pages)}
+        return {"ok": True, "engine": "pymupdf", "page_count": total, "text": "\n\n".join(pages), "page_texts": pages}
     except Exception:
         pass
     try:
@@ -1006,36 +1028,46 @@ def extract_pdf_text(path: Path, max_pages: int = 20) -> Dict[str, Any]:
         reader = pypdf.PdfReader(str(path))
         total = len(reader.pages)
         pages = [reader.pages[i].extract_text() or "" for i in range(min(total, max_pages))]
-        return {"ok": True, "engine": "pypdf", "page_count": total, "text": "\n\n".join(pages)}
+        return {"ok": True, "engine": "pypdf", "page_count": total, "text": "\n\n".join(pages), "page_texts": pages}
     except Exception as exc:
         return {"ok": False, "engine": "none", "page_count": 0, "text": "", "error": str(exc)}
+
+
+_OUTPUT_EXTENSION = r"(?:md|txt|tex|docx|bib|ris|json|csv|tsv|pdf|png)"
+_OUTPUT_PATH_SEGMENT = r"[A-Za-z0-9_\-\u4e00-\u9fff][A-Za-z0-9_.\-\u4e00-\u9fff]*"
+
+
+def output_relative_path(raw_name: str) -> Optional[str]:
+    """Accept only portable, relative output paths without traversal components."""
+    if not isinstance(raw_name, str) or not re.fullmatch(rf"(?:{_OUTPUT_PATH_SEGMENT}/)*{_OUTPUT_PATH_SEGMENT}", raw_name):
+        return None
+    path = Path(raw_name)
+    if raw_name.lower() == "result.json" or not re.fullmatch(rf"\.{_OUTPUT_EXTENSION}", path.suffix, re.I):
+        return None
+    if any(part.endswith(".") or PureWindowsPath(part).is_reserved() for part in path.parts):
+        return None
+    return raw_name
 
 
 def extract_requested_output_files(case_data: Dict[str, Any], task_text: str = "") -> List[str]:
     """Extract explicit output filenames requested under /app/output/ from case.json and task.md."""
     found: List[str] = []
-    allowed_exts = {".md", ".txt", ".tex", ".docx", ".bib", ".ris", ".json", ".csv", ".tsv", ".pdf"}
 
     def _add(raw_name: str) -> None:
-        s = (raw_name or "").strip().strip("`'\"()[]<>.,;:")
+        s = (raw_name or "").strip().strip("`'\"()[]<>,;:")
         if not s:
             return
         # Strip leading /app/output/ or output/
         s = re.sub(r"^(?:/app/output/|app/output/|output/|\./output/)", "", s, flags=re.I)
-        if not s or "/" in s or "\\" in s or s == "result.json":
-            return
-        p = Path(s)
-        if p.suffix.lower() in allowed_exts and re.match(r"^[A-Za-z0-9_\-\u4e00-\u9fff][A-Za-z0-9_.\-\u4e00-\u9fff]*$", s):
-            if s not in found:
-                found.append(s)
+        if output_relative_path(s) and s not in found:
+            found.append(s)
 
     # 1. Inspect explicit keys in case.json and output_contract
     def _scan_obj(obj: Any, parent_key: str = "") -> None:
         if isinstance(obj, str):
             pk = parent_key.lower()
             if any(tok in pk for tok in ("output", "deliverable", "artifact", "file", "path", "manuscript", "bib", "report")):
-                if re.search(r"\.(?:md|txt|tex|docx|bib|ris|json|csv|tsv|pdf)$", obj.strip(), re.I):
-                    _add(obj)
+                _add(obj)
             elif "/app/output/" in obj or obj.startswith("output/"):
                 _add(obj)
         elif isinstance(obj, list):
@@ -1051,145 +1083,154 @@ def extract_requested_output_files(case_data: Dict[str, Any], task_text: str = "
 
     # 2. Scan task.md for explicit /app/output/<filename> or output/<filename> paths
     if task_text:
-        for m in re.finditer(r"(?:/app/output/|(?<![A-Za-z0-9_/])output/)([A-Za-z0-9_\-\u4e00-\u9fff][A-Za-z0-9_.\-\u4e00-\u9fff]*\.(?:md|txt|tex|docx|bib|ris|json|csv|tsv))", task_text):
+        for m in re.finditer(
+            rf"(?:/app/output/|(?<![A-Za-z0-9_/])output/)([\w./\\-]+\.{_OUTPUT_EXTENSION})(?=$|[^\w./\\-]|\.(?=\s|$))",
+            task_text, re.I,
+        ):
             _add(m.group(1))
 
     return found
 
 
-def _is_schema_descriptor(val: Any) -> bool:
-    if not isinstance(val, dict):
+
+_CONTRACT_META_KEYS = {"required_fields", "properties", "fields", "schema", "required", "$schema", "$id", "$defs", "additionalProperties"}
+_AUDIT_BOOL_KEYS = {"audit_passed", "citation_audit_passed", "verification_passed"}
+_RESULT_STATE_KEYS = {
+    "case_id", "status", "stage", "parse_status", "case_status", "verification",
+    "output_contract_integrity", "contract_leaks", "missing_information", "document_structure",
+    "audit_overall_status", "output_contract", *_AUDIT_BOOL_KEYS,
+}
+_CONTRACT_ALIASES = {
+    "manuscript_text": ("revised_manuscript_text", "synced_manuscript_text", "manuscript_text", "manuscript_content", "edited_text"),
+    "revised_manuscript": ("revised_manuscript", "synced_manuscript", "edited_manuscript", "output_manuscript", "primary_manuscript_output", "manuscript_path", "manuscript_file", "manuscript"),
+    "formatted_bibliography_text": ("formatted_bibliography", "bibliography_text", "formatted_references_text", "reference_list_text"),
+    "bibliography_output": ("bibliography_output", "bibliography_file", "references_file", "bibliography_path"),
+    "references": ("references", "bibliography", "canonical_references", "reference_list", "clean_references", "formatted_references", "bib_entries", "cited_references"),
+    "citations": ("citations", "in_text_citations", "citation_points", "citation_list", "citation_map", "inserted_citations"),
+    "dedup_decisions": ("dedup_decisions", "deduplication_decisions", "dedup", "deduplication", "dedup_report", "deduplication_report"),
+    "merged_clusters": ("merged_clusters", "duplicate_clusters", "duplicates"),
+    "renumbering_map": ("renumbering_map", "renumbering", "number_mapping", "citation_renumbering", "sync_map"),
+    "claim_alignments": ("claim_alignments", "claim_alignment", "alignment_ledger", "claim_verification", "claim_reference_alignment", "source_mappings", "fact_sources", "evidence_map"),
+    "verification_report": ("verification_report", "metadata_audit", "metadata_verification", "audit_report", "audit", "quality_report", "reference_verification"),
+    "issues": ("issues", "anomalies", "metadata_issues", "detected_issues", "errors_and_warnings", "conflicts", "discrepancies", "problems", "findings"),
+    "uncertainty": ("uncertainties", "limitations", "manual_confirmation", "manual_review", "manual_confirmation_items", "needs_review"),
+    "change_records": ("changes", "change_log", "modifications", "edits", "diff", "revision_log"),
+    "sources": ("input_sources", "source_files", "provenance", "evidence_sources"),
+    "artifacts": ("deliverables", "output_files", "outputs", "files", "generated_files"),
+    "summary": ("overview", "conclusion", "result_summary", "executive_summary", "report_summary"),
+    "target_style": ("citation_style", "style", "bibliography_style"),
+    "notation_mode": ("citation_notation", "in_text_style"),
+    "status": ("run_status", "completion_status"),
+    "audit_passed": ("audit_ok", "passed_audit", "audit_success"),
+    "verification_passed": ("verified", "is_verified", "verification_ok", "passed_verification"),
+}
+_CONTRACT_VALUE_KEYS = {alias: key for key, aliases in _CONTRACT_ALIASES.items() for alias in aliases}
+_CONTRACT_VALUE_KEYS.update({key: key for key in _CONTRACT_ALIASES})
+_RESULT_STATE_KEYS.update(alias for alias, key in _CONTRACT_VALUE_KEYS.items() if key in _RESULT_STATE_KEYS)
+_JSON_TYPES = {
+    "string": (str,), "array": (list,), "object": (dict,), "boolean": (bool,),
+    "integer": (int,), "number": (int, float), "null": (type(None),),
+}
+_DESCRIPTOR_KEYS = {
+    "type", "description", "items", "properties", "enum", "required", "format", "default",
+    "title", "examples", "example", "placeholder", "nullable", "minLength", "maxLength",
+    "minItems", "maxItems", "pattern", "additionalProperties", "$ref", "oneOf", "anyOf", "allOf",
+}
+_CITATION_PLACEHOLDER_RE = re.compile(r"<<(?:CITE|UNRESOLVED):[^<>]*>>", re.I)
+_CONTRACT_SENTINEL_RE = re.compile(
+    r"(?:TBD|TODO|placeholder|lorem ipsum|to be (?:determined|filled in)|待填写|待补充|占位符"
+    r"|\[\s*[\x22']string[\x22']\s*\]|\.{3}|…)", re.I,
+)
+_CONTRACT_TEMPLATE_RE = re.compile(
+    r"^(?:(?:please\s+)?(?:provide|insert|describe|enter|fill in|replace|write|list|return|summarize|include|specify|output)\s+"
+    r"|(?:(?:a|an|the)\s+|(?=(?:brief|concise|full|final)\s))"
+    r"(?:(?:short|brief|concise|detailed|complete|full|final|updated|revised|formatted|structured|human-readable)\s+)*"
+    r"(?:description|summary|overview|list|array|object|report|path|text|manuscript|bibliography|ledger)\b"
+    r"|(?:请)?(?:在此填写|在此填入|填写|填入|提供|列出|在此插入|在此补充|此处填写|此处填入)"
+    r"|(?:修订|修改|改写|更新|同步)后的?(?:稿件|正文|文章|参考文献))", re.I,
+)
+
+
+def _is_schema_descriptor(value: Any) -> bool:
+    return (
+        isinstance(value, dict) and bool(value) and value.keys() <= _DESCRIPTOR_KEYS
+        and not (isinstance(value.get("type"), str) and value["type"] not in _JSON_TYPES)
+    )
+
+
+def _contract_fields(contract: Any) -> Dict[str, Tuple[Any, bool]]:
+    """Read field declarations while retaining the original contract separately."""
+    fields: Dict[str, Tuple[Any, bool]] = {}
+
+    def add(name: Any, spec: Any = None, required: bool = True) -> None:
+        if not isinstance(name, str) or not name or name in _CONTRACT_META_KEYS or name == "output_contract":
+            return
+        previous, was_required = fields.get(name, (None, False))
+        fields[name] = (spec if spec is not None else previous, required or was_required)
+
+    def collect(node: Any) -> None:
+        if isinstance(node, list):
+            for item in node:
+                if isinstance(item, str):
+                    add(item)
+                elif isinstance(item, dict):
+                    field_key = next((k for k in ("name", "field", "key", "field_name") if isinstance(item.get(k), str)), None)
+                    if field_key:
+                        spec = {k: v for k, v in item.items() if k != field_key and (k != "required" or isinstance(v, list))}
+                        add(item[field_key], spec or None, item.get("required") is not False)
+                    else:
+                        collect(item)
+        elif isinstance(node, dict):
+            schema_root = "$schema" in node or (node.get("type") == "object" and "properties" in node)
+            root_metadata = _CONTRACT_META_KEYS | (_DESCRIPTOR_KEYS if schema_root else set())
+            for name, spec in node.items():
+                if name not in root_metadata:
+                    add(name, spec)
+            required = node.get("required")
+            props = node.get("properties")
+            if isinstance(props, dict):
+                for name, spec in props.items():
+                    add(name, spec, not isinstance(required, list) or name in required)
+            for key in ("fields", "schema", "required_fields"):
+                collect(node.get(key))
+            if isinstance(required, list):
+                collect(required)
+
+    collect(contract)
+    return fields
+
+
+def _placeholder_reason(value: str) -> Optional[str]:
+    text = value.strip().strip("\x60").strip()
+    if _CITATION_PLACEHOLDER_RE.search(text):
+        return "unresolved_citation_token"
+    if (
+        _CONTRACT_SENTINEL_RE.fullmatch(text)
+        or re.fullmatch(r"(?:TBD|TODO)\s*[:：](?:\s.*)?", text, re.I | re.S)
+        or re.fullmatch(r"<(?!/?(?:br|hr|sup|sub|p|em|strong)\b)[^<>\n:/]+>", text, re.I)
+        or re.fullmatch(r"[\w-]+(?:\s*\|\s*[\w-]+)+", text)
+    ):
+        return "placeholder"
+    return None
+
+
+def _unchanged_template(value: Any, template: Any) -> bool:
+    if _is_schema_descriptor(template):
+        if "placeholder" in template and template["placeholder"] == value:
+            return True
+        template = template.get("description")
+    elif not (isinstance(template, str) and _CONTRACT_TEMPLATE_RE.match(template.strip())):
         return False
-    schema_keys = {"type", "description", "items", "properties", "enum", "required", "format", "default"}
-    return bool(val) and "type" in val and set(val.keys()).issubset(schema_keys | {"title", "examples", "nullable"})
+    return isinstance(value, str) and isinstance(template, str) and value.strip() == template.strip()
 
 
-def _coerce_for_schema(val: Any, expected_type: Optional[str]) -> Any:
-    if not expected_type:
-        return val
-    t = expected_type.lower()
-    if t == "string":
-        if val is None:
-            return ""
-        if isinstance(val, str):
-            return val
-        if isinstance(val, list):
-            return "\n".join(str(x) if isinstance(x, (str, int, float)) else json.dumps(x, ensure_ascii=False) for x in val)
-        return json.dumps(val, ensure_ascii=False)
-    if t == "array":
-        if val is None:
-            return []
-        if isinstance(val, list):
-            return val
-        if isinstance(val, dict):
-            for k in ("records", "entries", "items", "merged_clusters", "errors", "issues"):
-                if isinstance(val.get(k), list):
-                    return val[k]
-            return [val]
-        return [val] if str(val).strip() else []
-    if t == "object":
-        if isinstance(val, dict):
-            return val
-        if val is None:
-            return {}
-        return {"value": val}
-    if t in ("integer", "number"):
-        if isinstance(val, (int, float)) and not isinstance(val, bool):
-            return int(val) if t == "integer" else val
-        if isinstance(val, list):
-            return len(val)
-        return 0
-    if t == "boolean":
-        return bool(val)
-    return val
-
-
-def _resolve_semantic_contract_value(
-    fname: str,
-    schema_type: Optional[str],
-    payload: Dict[str, Any],
-    semantic_data: Dict[str, Any],
-    contract_values: Dict[str, Any],
-) -> Tuple[bool, Any]:
-    """Resolve a contract field name to real computed data (never returning None)."""
-    if fname in contract_values and contract_values[fname] is not None:
-        return True, _coerce_for_schema(contract_values[fname], schema_type)
-    if fname in payload and payload[fname] is not None:
-        return True, _coerce_for_schema(payload[fname], schema_type)
-
-    low = fname.lower().strip()
-    norm = re.sub(r"[^a-z0-9]+", "_", low).strip("_")
-
-    # Direct lookup in semantic_data
-    if norm in semantic_data and semantic_data[norm] is not None:
-        return True, _coerce_for_schema(semantic_data[norm], schema_type)
-
-    # Alias table (ordered from specific to general)
-    alias_rules: List[Tuple[Tuple[str, ...], str]] = [
-        (("revised_manuscript_text", "synced_manuscript_text", "manuscript_text", "manuscript_content", "edited_text"), "manuscript_text"),
-        (("revised_manuscript", "synced_manuscript", "edited_manuscript", "output_manuscript", "primary_manuscript_output", "manuscript_path", "manuscript_file", "manuscript"), "revised_manuscript"),
-        (("formatted_bibliography", "bibliography_text", "formatted_references_text", "reference_list_text"), "formatted_bibliography_text"),
-        (("bibliography_output", "bibliography_file", "references_file", "bibliography_path"), "bibliography_output"),
-        (("references", "bibliography", "canonical_references", "reference_list", "clean_references", "formatted_references", "bib_entries", "cited_references"), "references"),
-        (("citations", "in_text_citations", "citation_points", "citation_list", "citation_map", "inserted_citations"), "citations"),
-        (("dedup_decisions", "deduplication_decisions", "dedup", "deduplication", "dedup_report", "deduplication_report", "merged_clusters", "duplicate_clusters", "duplicates"), "dedup_decisions"),
-        (("renumbering_map", "renumbering", "number_mapping", "citation_renumbering", "sync_map"), "renumbering_map"),
-        (("claim_alignments", "claim_alignment", "alignment_ledger", "claim_verification", "claim_reference_alignment", "source_mappings", "fact_sources", "evidence_map"), "claim_alignments"),
-        (("verification_report", "verification", "metadata_audit", "metadata_verification", "audit_report", "audit", "quality_report", "reference_verification"), "verification_report"),
-        (("issues", "anomalies", "metadata_issues", "detected_issues", "errors_and_warnings", "conflicts", "discrepancies", "problems", "findings"), "issues"),
-        (("uncertainties", "uncertainty", "limitations", "manual_confirmation", "manual_review", "manual_confirmation_items", "needs_review"), "uncertainty"),
-        (("change_records", "changes", "change_log", "modifications", "edits", "diff", "revision_log"), "change_records"),
-        (("sources", "input_sources", "source_files", "provenance", "evidence_sources"), "sources"),
-        (("artifacts", "deliverables", "output_files", "outputs", "files", "generated_files"), "artifacts"),
-        (("summary", "overview", "conclusion", "result_summary", "executive_summary", "report_summary"), "summary"),
-        (("target_style", "citation_style", "style", "bibliography_style"), "target_style"),
-        (("notation_mode", "citation_notation", "in_text_style"), "notation_mode"),
-        (("status", "run_status", "completion_status"), "status"),
-    ]
-
-    for aliases, sem_key in alias_rules:
-        if norm in aliases and sem_key in semantic_data and semantic_data[sem_key] is not None:
-            val = semantic_data[sem_key]
-            # If schema asks for string on "revised_manuscript" and we have path, path is already a string;
-            # if schema asks for string on "references", use formatted_bibliography_text!
-            if sem_key == "references" and schema_type == "string" and semantic_data.get("formatted_bibliography_text"):
-                val = semantic_data["formatted_bibliography_text"]
-            return True, _coerce_for_schema(val, schema_type)
-
-    # Substring fallback heuristics for unseen custom field names
-    substr_rules: List[Tuple[str, str]] = [
-        ("manuscript", "revised_manuscript"),
-        ("biblio", "references"),
-        ("reference", "references"),
-        ("dedup", "dedup_decisions"),
-        ("duplicat", "dedup_decisions"),
-        ("renumber", "renumbering_map"),
-        ("align", "claim_alignments"),
-        ("claim", "claim_alignments"),
-        ("verif", "verification_report"),
-        ("audit", "verification_report"),
-        ("anomal", "issues"),
-        ("issue", "issues"),
-        ("conflict", "issues"),
-        ("uncert", "uncertainty"),
-        ("limit", "uncertainty"),
-        ("manual", "uncertainty"),
-        ("change", "change_records"),
-        ("source", "sources"),
-        ("artifact", "artifacts"),
-        ("deliverable", "artifacts"),
-        ("summary", "summary"),
-        ("citation", "citations"),
-        ("style", "target_style"),
-    ]
-    for tok, sem_key in substr_rules:
-        if tok in norm and sem_key in semantic_data and semantic_data[sem_key] is not None:
-            val = semantic_data[sem_key]
-            if sem_key == "references" and schema_type == "string" and semantic_data.get("formatted_bibliography_text"):
-                val = semantic_data["formatted_bibliography_text"]
-            return True, _coerce_for_schema(val, schema_type)
-
-    return False, _coerce_for_schema(None, schema_type) if schema_type else ""
+def _matches_schema_type(value: Any, spec: Any) -> bool:
+    if not _is_schema_descriptor(spec):
+        return True
+    expected = spec.get("type")
+    types = expected if isinstance(expected, list) else [expected]
+    recognized = [t for t in types if isinstance(t, str) and t in _JSON_TYPES]
+    return not recognized or any(type(value) in _JSON_TYPES[t] for t in recognized)
 
 
 def preserve_output_contract(
@@ -1198,103 +1239,232 @@ def preserve_output_contract(
     semantic_data: Optional[Dict[str, Any]] = None,
     contract_values: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
-    """Build final result.json preserving ALL original output_contract fields and case_id,
-    intelligently populating semantic fields so no computable contract key is left null."""
-    result: Dict[str, Any] = {}
-    sem = dict(semantic_data or {})
-    # Populate baseline semantic keys from payload if absent
-    for base_k in ("summary", "status", "sources", "uncertainty", "change_records", "artifacts", "target_style", "notation_mode", "primary_manuscript_output", "bibliography_output"):
-        if base_k in payload and base_k not in sem:
-            sem[base_k] = payload[base_k]
-    if "revised_manuscript" not in sem and payload.get("primary_manuscript_output"):
-        sem["revised_manuscript"] = payload["primary_manuscript_output"]
+    """Keep the input contract verbatim and populate only explicitly declared outputs."""
+    result = {k: v for k, v in payload.items() if k not in _CONTRACT_META_KEYS and k != "output_contract"}
+    sem = {**(semantic_data or {}), **result}
+    if "revised_manuscript" not in sem:
+        sem["revised_manuscript"] = result.get("primary_manuscript_output")
+    cvals = {k: v for k, v in (contract_values or {}).items() if k not in _CONTRACT_META_KEYS | _RESULT_STATE_KEYS}
 
-    cvals = dict(contract_values or {})
-    contract = case_data.get("output_contract")
+    for name, (spec, required) in _contract_fields(case_data.get("output_contract")).items():
+        if name in cvals or name in result:
+            continue
+        key = _CONTRACT_VALUE_KEYS.get(name)
+        if (
+            not _is_schema_descriptor(spec) and spec not in (None, "", [], {})
+            and key not in _RESULT_STATE_KEYS
+            and not _unchanged_template(spec, spec)
+            and not (isinstance(spec, str) and _placeholder_reason(spec))
+            and spec != ["string"]
+        ):
+            result[name] = spec
+            continue
+        value = sem.get(key) if key else None
+        if key == "references" and (isinstance(spec, str) or (_is_schema_descriptor(spec) and spec.get("type") == "string")):
+            value = sem.get("formatted_bibliography_text")
+        if value is not None and _matches_schema_type(value, spec):
+            result[name] = value
+        elif required:
+            result[name] = None
 
-    if isinstance(contract, dict):
-        for k, v in contract.items():
-            if k in ("required_fields", "fields") and isinstance(v, list):
-                result[k] = v
-                for fname in v:
-                    if isinstance(fname, str):
-                        ok, resolved = _resolve_semantic_contract_value(fname, None, payload, sem, cvals)
-                        if fname not in result or result[fname] in (None, ""):
-                            result[fname] = resolved if ok else payload.get(fname, "")
-            elif k in ("properties", "fields") and isinstance(v, dict):
-                result[k] = v
-                for fname, fspec in v.items():
-                    stype = fspec.get("type") if _is_schema_descriptor(fspec) else None
-                    ok, resolved = _resolve_semantic_contract_value(fname, stype, payload, sem, cvals)
-                    if ok:
-                        result[fname] = resolved
-                    elif not _is_schema_descriptor(fspec) and fspec not in (None, ""):
-                        result[fname] = fspec
-                    else:
-                        result[fname] = _coerce_for_schema(None, stype)
-            elif k == "schema" and isinstance(v, dict):
-                result[k] = v
-                props = v.get("properties")
-                if isinstance(props, dict):
-                    for fname, fspec in props.items():
-                        stype = fspec.get("type") if _is_schema_descriptor(fspec) else None
-                        ok, resolved = _resolve_semantic_contract_value(fname, stype, payload, sem, cvals)
-                        result[fname] = resolved if ok else _coerce_for_schema(None, stype)
-                req = v.get("required")
-                if isinstance(req, list):
-                    for fname in req:
-                        if isinstance(fname, str) and (fname not in result or result[fname] in (None, "")):
-                            ok, resolved = _resolve_semantic_contract_value(fname, None, payload, sem, cvals)
-                            result[fname] = resolved if ok else ""
-            elif _is_schema_descriptor(v):
-                stype = v.get("type")
-                ok, resolved = _resolve_semantic_contract_value(k, stype, payload, sem, cvals)
-                result[k] = resolved if ok else _coerce_for_schema(None, stype)
-            elif v is None or v == "" or v == [] or v == {}:
-                stype = "array" if v == [] else ("object" if v == {} else None)
-                ok, resolved = _resolve_semantic_contract_value(k, stype, payload, sem, cvals)
-                result[k] = resolved if ok else (v if v is not None else "")
-            else:
-                # Static contract metadata tag (e.g., contract_version, custom_evaluator_tag) — preserve unless explicitly overridden
-                if k in cvals and cvals[k] is not None:
-                    result[k] = cvals[k]
-                else:
-                    result[k] = v
-    elif isinstance(contract, list):
-        for fname in contract:
-            if isinstance(fname, str):
-                ok, resolved = _resolve_semantic_contract_value(fname, None, payload, sem, cvals)
-                result[fname] = resolved if ok else ""
-
-    # Always preserve original output_contract object itself if present in case_data
+    result.update(cvals)
     if "output_contract" in case_data:
         result["output_contract"] = case_data["output_contract"]
-
-    # Always preserve case_id
-    if "case_id" in case_data:
-        result["case_id"] = case_data["case_id"]
-
-    # Merge payload values (overriding default placeholders with real computed values,
-    # while respecting explicit contract_values overrides)
-    for k, v in payload.items():
-        if k == "output_contract":
-            continue
-        if k in cvals and cvals[k] is not None:
-            result[k] = cvals[k]
-        else:
-            result[k] = v
-
-    # Apply any remaining explicit contract_values overrides
-    for k, v in cvals.items():
-        if k != "output_contract" and v is not None:
-            result[k] = v
-
-    # Ensure core Harbor audit keys exist
-    result.setdefault("case_id", case_data.get("case_id", "unknown_case"))
+    result["case_id"] = case_data.get("case_id", result.get("case_id", "unknown_case"))
     result.setdefault("status", "partial")
-    result.setdefault("sources", [])
-    result.setdefault("uncertainty", [])
-    result.setdefault("change_records", [])
-    result.setdefault("artifacts", [])
     result.setdefault("generated_at", utc_now_iso())
+    for key in ("sources", "uncertainty", "change_records", "artifacts"):
+        result.setdefault(key, [])
     return result
+
+
+def find_contract_placeholder_leaks(
+    case_data: Dict[str, Any],
+    result: Dict[str, Any],
+    supplied_values: Optional[Dict[str, Any]] = None,
+) -> List[Dict[str, str]]:
+    """Check required values, then inspect delivered values for tokens and copied template prose."""
+    leaks: List[Dict[str, str]] = []
+
+    def inspect(value: Any, spec: Any, path: str, required: bool = False) -> None:
+        reason = None
+        if required and (value is None or isinstance(value, str) and not value.strip()):
+            reason = "missing_required_field"
+        elif value is not None and not _matches_schema_type(value, spec):
+            reason = "schema_type_mismatch"
+        elif _unchanged_template(value, spec):
+            reason = "unchanged_template"
+        elif isinstance(value, str):
+            reason = _placeholder_reason(value)
+        elif value == ["string"]:
+            reason = "placeholder"
+        if reason:
+            leaks.append({"path": path, "reason": reason})
+            return
+
+        is_schema = _is_schema_descriptor(spec)
+        if isinstance(value, dict):
+            child_specs = spec.get("properties") if is_schema else spec
+            children = child_specs if isinstance(child_specs, dict) else {}
+            required_keys = spec.get("required") if is_schema else None
+            must_fill = [k for k in required_keys if isinstance(k, str)] if isinstance(required_keys, list) else []
+            for key in dict.fromkeys([*value, *must_fill]):
+                inspect(value.get(key), children.get(key), f"{path}.{key}", key in must_fill)
+        elif isinstance(value, list):
+            for index, child in enumerate(value):
+                child_spec = spec.get("items") if is_schema else (spec[index] if isinstance(spec, list) and index < len(spec) else None)
+                inspect(child, child_spec, f"{path}[{index}]")
+
+    fields = _contract_fields(case_data.get("output_contract"))
+    for name in ("summary", *(supplied_values or {})):
+        if name not in _RESULT_STATE_KEYS | _CONTRACT_META_KEYS:
+            fields.setdefault(name, (None, False))
+    for name, (spec, required) in fields.items():
+        if required or name in result:
+            inspect(result.get(name), spec, name, required)
+    return leaks
+
+
+CITATION_AUDIT_AXES = (
+    "bidirectional_sync", "placement_and_notation", "deduplication_integrity",
+    "style_conformance", "metadata_and_anti_fabrication", "claim_alignment_ledger",
+    "manuscript_body_integrity",
+)
+
+
+def build_verification(
+    audit: Optional[Dict[str, Any]] = None,
+    contract_leaks: Sequence[Dict[str, str]] = (),
+    missing_outputs: Sequence[str] = (),
+) -> Dict[str, Any]:
+    audit = audit or {}
+    checks: Dict[str, Dict[str, Any]] = {}
+    for axis in CITATION_AUDIT_AXES:
+        detail = audit.get("checks", {}).get(axis)
+        if detail is None:
+            checks[axis] = {"status": "pending", "passed": False}
+        else:
+            status = "fail" if not detail.get("passed") else ("not_applicable" if detail.get("applicable") is False else "pass")
+            checks[axis] = {**detail, "status": status}
+    failures = bool(contract_leaks or missing_outputs or audit.get("overall_status") == "FAIL")
+    gate_status = "fail" if failures else ("pass" if audit else "pending")
+    checks["output_contract_integrity"] = {
+        "status": gate_status,
+        "passed": gate_status == "pass",
+        "contract_leak_count": len(contract_leaks),
+        "missing_requested_outputs": list(missing_outputs),
+    }
+    states = {check["status"] for check in checks.values()}
+    status = "fail" if "fail" in states else ("pending" if "pending" in states else "pass")
+    return {"status": status, "checks": checks}
+
+
+def result_sources(manifest: Dict[str, Any]) -> List[Dict[str, Any]]:
+    return [
+        {"role": role, "path": item.get("relative_path") or item.get("name"),
+         "format": item.get("format_hint"), "sha256": item.get("sha256")}
+        for role, key in (("manuscript", "manuscripts"), ("library", "libraries"), ("source_pdf", "source_pdfs"))
+        for item in manifest.get(key, [])
+    ]
+
+
+def manuscript_has_text(blocks: Sequence[Dict[str, Any]]) -> bool:
+    return any(b["section_zone"] in ("body", "appendix") and b["text"].strip() for b in blocks)
+
+
+def assess_input_parse(
+    manifest: Dict[str, Any],
+    analysis: Optional[Dict[str, Any]] = None,
+    raw_snapshot: Optional[Dict[str, Any]] = None,
+) -> Tuple[str, List[Dict[str, str]]]:
+    """Assess usable inputs independently of audit and delivery outcomes."""
+    gaps: List[Dict[str, str]] = []
+    case_error = manifest.get("case_data", {}).get("parse_error")
+    if case_error:
+        gaps.append({"code": "invalid_case_json", "message": str(case_error)})
+
+    has_manuscript = bool(manifest.get("primary_manuscript"))
+    if analysis is not None:
+        has_manuscript = manuscript_has_text(analysis.get("blocks", []))
+        for issue in analysis.get("parse_issues", []):
+            gaps.append({"code": "manuscript_parse_issue", "message": issue})
+        if manifest.get("primary_manuscript") and not has_manuscript and not analysis.get("parse_issues"):
+            gaps.append({"code": "manuscript_empty", "message": "The manuscript has no readable text blocks."})
+
+    has_library = bool(manifest.get("libraries"))
+    if raw_snapshot is not None:
+        has_library = bool(raw_snapshot.get("raw_count") or raw_snapshot.get("records"))
+        for error in raw_snapshot.get("parse_errors", []):
+            gaps.append({"code": "library_parse_issue", "message": f"{error['file']}: {error['error']}"})
+
+    if not has_manuscript and not has_library:
+        gaps.append({"code": "no_usable_input", "message": "No readable manuscript or reference records were found."})
+        return "failed", gaps
+    return ("partial" if gaps else "ok"), gaps
+
+
+def _section_tree(blocks: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    roots: List[Dict[str, Any]] = []
+    parents: List[Dict[str, Any]] = []
+    for block in blocks:
+        if block["type"] not in ("heading", "references_heading"):
+            continue
+        title = block["text"].strip()
+        level = block.get("heading_level", 1)
+        md = re.match(r"^(#{1,6})\s*(.*?)\s*#*$", title)
+        tex = re.match(r"^\\((?:sub){0,2}section|chapter)\*?\{(.+)\}$", title)
+        if md:
+            level, title = len(md.group(1)), md.group(2)
+        elif tex:
+            level, title = 1 + tex.group(1).count("sub"), tex.group(2)
+        node = {"title": title, "level": level, "block_id": block["block_id"], "children": []}
+        for key in ("line_start", "page", "docx_para_index"):
+            if key in block:
+                node[key] = block[key]
+        while parents and parents[-1]["level"] >= level:
+            parents.pop()
+        (parents[-1]["children"] if parents else roots).append(node)
+        parents.append(node)
+    return roots
+
+
+def build_document_structure(
+    manifest: Dict[str, Any],
+    analysis: Optional[Dict[str, Any]] = None,
+    dedup_summary: Optional[Dict[str, Any]] = None,
+    renumbering: Optional[Dict[str, Any]] = None,
+    alignments: Sequence[Dict[str, Any]] = (),
+    audit: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    analysis = analysis or {}
+    dedup = dedup_summary or {}
+    renum = renumbering or {}
+    manuscript = manifest.get("primary_manuscript") or {}
+    stats = analysis.get("summary", {})
+    sync_check = (audit or {}).get("checks", {}).get("bidirectional_sync", {})
+    canonical_count = dedup.get("canonical_records")
+    cited_count = renum.get("total_cited_references", stats.get("resolved_unique_canonical_cited"))
+    unresolved_count = len(renum.get("unresolved_leftovers", [])) if renum else stats.get("dangling_citations_count")
+    has_manuscript = bool(manuscript or analysis.get("manuscript_file"))
+    return {
+        "manuscript_file": manuscript.get("relative_path") or analysis.get("manuscript_file"),
+        "manuscript_format": (analysis.get("extension") or manuscript.get("extension") or "").lstrip(".") or None,
+        "sections": _section_tree(analysis.get("blocks", [])),
+        "block_count": stats.get("blocks_count"),
+        "pdf_page_count": analysis.get("pdf_page_count", manuscript.get("pdf_page_count")),
+        "citation_count": sync_check.get("in_text_markers_checked", stats.get("in_text_citation_markers", 0 if not has_manuscript else None)),
+        "citation_reference_links": renum.get("total_in_text_citations"),
+        "target_style": renum.get("target_style", manifest.get("target_style")),
+        "notation_mode": renum.get("notation_mode", manifest.get("notation_mode")),
+        "raw_reference_count": dedup.get("raw_records"),
+        "canonical_reference_count": canonical_count,
+        "unresolved_citation_count": unresolved_count,
+        "uncited_reference_count": max(0, canonical_count - cited_count) if has_manuscript and canonical_count is not None and cited_count is not None else None,
+        "uncited_original_reference_count": stats.get("uncited_existing_refs_count"),
+        "claim_alignment_counts": {
+            "total": len(alignments),
+            **{state: sum(al.get("alignment_status") == state for al in alignments) for state in (
+                "supported", "partial_support", "mismatch", "insufficient_library_evidence",
+            )},
+        },
+    }

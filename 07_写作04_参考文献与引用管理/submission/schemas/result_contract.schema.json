@@ -2,19 +2,104 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Harbor Output Contract Result Schema",
   "type": "object",
-  "required": ["case_id", "status", "summary", "sources", "uncertainty", "change_records", "artifacts", "generated_at"],
+  "required": [
+    "case_id", "status", "parse_status", "case_status", "summary", "sources", "uncertainty",
+    "change_records", "artifacts", "generated_at", "missing_information", "document_structure",
+    "verification", "output_contract_integrity", "contract_leaks", "audit_passed", "verification_passed"
+  ],
   "additionalProperties": true,
   "properties": {
     "case_id": { "type": "string" },
     "status": { "type": "string", "enum": ["completed", "partial", "failed"] },
+    "parse_status": { "type": "string", "enum": ["ok", "partial", "failed"] },
+    "case_status": { "type": "string", "enum": ["completed", "partial", "blocked", "failed"] },
     "stage": { "type": "string" },
     "target_style": { "type": "string" },
     "notation_mode": { "type": "string" },
     "summary": { "type": "string" },
-    "primary_manuscript_output": { "type": "string" },
-    "bibliography_output": { "type": "string" },
+    "primary_manuscript_output": { "type": ["string", "null"] },
+    "bibliography_output": { "type": ["string", "null"] },
     "audit_overall_status": { "type": "string" },
+    "audit_passed": { "type": "boolean" },
+    "citation_audit_passed": { "type": "boolean" },
+    "verification_passed": { "type": "boolean" },
     "output_contract": { "type": ["object", "array", "null"] },
+    "contract_leaks": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["path", "reason"],
+        "properties": { "path": { "type": "string" }, "reason": { "type": "string" } }
+      }
+    },
+    "missing_information": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["code", "message"],
+        "properties": {
+          "code": { "type": "string" },
+          "message": { "type": "string" },
+          "path": { "type": "string" }
+        }
+      }
+    },
+    "document_structure": {
+      "type": "object",
+      "required": [
+        "manuscript_file", "manuscript_format", "sections", "block_count", "pdf_page_count", "citation_count",
+        "target_style", "notation_mode", "raw_reference_count", "canonical_reference_count",
+        "unresolved_citation_count", "uncited_reference_count", "claim_alignment_counts"
+      ],
+      "properties": {
+        "manuscript_file": { "type": ["string", "null"] },
+        "manuscript_format": { "type": ["string", "null"] },
+        "sections": { "type": "array", "items": { "$ref": "#/$defs/section" } },
+        "block_count": { "$ref": "#/$defs/optionalCount" },
+        "pdf_page_count": { "$ref": "#/$defs/optionalCount" },
+        "citation_count": { "$ref": "#/$defs/optionalCount" },
+        "citation_reference_links": { "$ref": "#/$defs/optionalCount" },
+        "target_style": { "type": ["string", "null"] },
+        "notation_mode": { "type": ["string", "null"] },
+        "raw_reference_count": { "$ref": "#/$defs/optionalCount" },
+        "canonical_reference_count": { "$ref": "#/$defs/optionalCount" },
+        "unresolved_citation_count": { "$ref": "#/$defs/optionalCount" },
+        "uncited_reference_count": { "$ref": "#/$defs/optionalCount" },
+        "uncited_original_reference_count": { "$ref": "#/$defs/optionalCount" },
+        "claim_alignment_counts": {
+          "type": "object",
+          "required": ["total", "supported", "partial_support", "mismatch", "insufficient_library_evidence"],
+          "additionalProperties": { "type": "integer", "minimum": 0 }
+        }
+      }
+    },
+    "verification": {
+      "type": "object",
+      "required": ["status", "checks"],
+      "properties": {
+        "status": { "enum": ["pass", "fail", "pending"] },
+        "checks": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "bidirectional_sync", "placement_and_notation", "deduplication_integrity",
+            "style_conformance", "metadata_and_anti_fabrication", "claim_alignment_ledger",
+            "manuscript_body_integrity", "output_contract_integrity"
+          ],
+          "properties": {
+            "bidirectional_sync": { "$ref": "#/$defs/check" },
+            "placement_and_notation": { "$ref": "#/$defs/check" },
+            "deduplication_integrity": { "$ref": "#/$defs/check" },
+            "style_conformance": { "$ref": "#/$defs/check" },
+            "metadata_and_anti_fabrication": { "$ref": "#/$defs/check" },
+            "claim_alignment_ledger": { "$ref": "#/$defs/check" },
+            "manuscript_body_integrity": { "$ref": "#/$defs/check" },
+            "output_contract_integrity": { "$ref": "#/$defs/check" }
+          }
+        }
+      }
+    },
+    "output_contract_integrity": { "$ref": "#/$defs/check" },
     "sources": { "type": "array", "items": { "type": "object" } },
     "uncertainty": { "type": "array", "items": { "type": "object" } },
     "change_records": { "type": "array", "items": { "type": "object" } },
@@ -32,5 +117,29 @@
       }
     },
     "generated_at": { "type": "string" }
+  },
+  "$defs": {
+    "optionalCount": { "type": ["integer", "null"], "minimum": 0 },
+    "check": {
+      "type": "object",
+      "required": ["status", "passed"],
+      "properties": {
+        "status": { "enum": ["pass", "fail", "pending", "not_applicable"] },
+        "passed": { "type": "boolean" }
+      }
+    },
+    "section": {
+      "type": "object",
+      "required": ["title", "level", "block_id", "children"],
+      "properties": {
+        "title": { "type": "string" },
+        "level": { "type": "integer", "minimum": 1 },
+        "block_id": { "type": "string" },
+        "line_start": { "type": "integer", "minimum": 1 },
+        "page": { "type": "integer", "minimum": 1 },
+        "docx_para_index": { "type": "integer", "minimum": 0 },
+        "children": { "type": "array", "items": { "$ref": "#/$defs/section" } }
+      }
+    }
   }
 }

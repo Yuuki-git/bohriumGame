@@ -21,11 +21,11 @@ SUBMISSION_DIR = CHALLENGE_ROOT / "submission"
 WORKFLOW_SCRIPT = SUBMISSION_DIR / "scripts" / "citation_workflow.py"
 
 
-def run_cli(args: List[str], expect_ok: bool = True) -> Tuple[int, str, str]:
+def run_cli(args: List[str], expect_ok: bool = True, *, script: Path = WORKFLOW_SCRIPT) -> Tuple[int, str, str]:
     env = os.environ.copy()
     env["PYTHONDONTWRITEBYTECODE"] = "1"
     env["PYTHONUTF8"] = "1"
-    cmd = [sys.executable, "-B", str(WORKFLOW_SCRIPT)] + args
+    cmd = [sys.executable, "-B", str(script)] + args
     proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", env=env)
     if expect_ok and proc.returncode != 0:
         raise AssertionError(
@@ -899,7 +899,7 @@ def test_plan_edit_cli_helper() -> None:
 
 
 def test_harbor_submission_compliance() -> None:
-    print("[TEST 6] Strict Harbor submission compliance & extension-allowlist audit on submission/ ...")
+    print("[TEST 18] Strict Harbor submission compliance & extension-allowlist audit on submission/ ...")
     assert SUBMISSION_DIR.exists(), "submission/ directory missing"
 
     skill_md = SUBMISSION_DIR / "SKILL.md"
@@ -910,6 +910,13 @@ def test_harbor_submission_compliance() -> None:
     fm = m_fm.group(1)
     assert re.search(r"^name:\s*reference-citation-management\s*$", fm, re.M), "Invalid name in SKILL.md frontmatter"
     assert re.search(r"^description:\s*.{40,}", fm, re.M), "Missing or too-short description in SKILL.md frontmatter"
+    assert "Do NOT trigger for" in fm
+    assert 10_000 <= skill_md.stat().st_size <= 11_264
+    assert skill_text.count("PYTHONDONTWRITEBYTECODE=1 python3 -B") == 12
+    assert "python -B" not in skill_text
+    assert not (SUBMISSION_DIR / "GITHUB_URL.txt").exists()
+    assert not list(CHALLENGE_ROOT.rglob("__pycache__")), "Bytecode cache created in challenge directory"
+    assert not list(CHALLENGE_ROOT.rglob("*.pyc")), "Bytecode created in challenge directory"
 
     allowed_exts = {".md", ".py", ".json", ".txt", ".yaml", ".yml", ".bib", ".tex", ".csv"}
     forbidden_substrings = ("d:\\GAME", "d:/GAME", "D:\\GAME", "D:/GAME", "C:\\Users", "/app/submission")
@@ -929,6 +936,7 @@ def test_harbor_submission_compliance() -> None:
         assert sz <= 500 * 1024, f"File exceeds 500KB limit ({sz} bytes): {p}"
         raw = p.read_bytes()
         assert b"\x00" not in raw, f"Binary null byte detected in {p}"
+        assert not raw.startswith(b"\xef\xbb\xbf"), f"UTF-8 BOM found in {p}"
         try:
             txt = raw.decode("utf-8")
         except UnicodeDecodeError as exc:
@@ -1367,17 +1375,404 @@ def test_regression_contrastive_clause_polarity_scoping() -> None:
     print(f"  [OK] Clause-scoped contrastive polarity verification ({len(unit_cases)} unit + {len(ambiguous_claims)} ambiguous + {len(e2e_scenarios)} E2E strict-audit cases) PASSED!")
 
 
+def test_style_and_inline_discovery() -> None:
+    print("[TEST 11] Citation style boundaries, inline instructions, and real PDF input priority...")
+    from case_bootstrap import detect_target_style, sniff_text_content_role
+    from common import read_json, write_json_atomic
+    try:
+        import pymupdf as pdf_module
+    except ImportError:
+        import fitz as pdf_module
+
+    prose = "A capable team studies capacity and apparent changes in Japan and signs the signature."
+    for phrase, style in (("IEEE", "ieee"), ("Nature citation", "nature"), ("Vancouver", "vancouver"), ("APA 7th", "apa7")):
+        assert detect_target_style({"description": prose}, f"Use {phrase}.", "", ".md")["target_style"] == style
+    assert detect_target_style({}, prose, "", ".md")["target_style"] == "ieee"
+    assert detect_target_style({"citation_style": "APA 7th"}, "Our source used IEEE.", "", ".md")["target_style"] == "apa7"
+    assert sniff_text_content_role("Darwin, C. (1859). *On the Origin of Species*. John Murray.")[0] == "library"
+
+    with tempfile.TemporaryDirectory(prefix="cite_v3_pdf_") as tmp:
+        root = Path(tmp)
+        input_dir, work, out = root / "input", root / "work", root / "out"
+        input_dir.mkdir()
+        sibling = root / "input-shadow"
+        sibling.mkdir()
+        (sibling / "outside.md").write_text("# Outside input\n", encoding="utf-8")
+        with pdf_module.open() as pdf:
+            pdf.new_page().insert_text((72, 72), "1. Introduction\nThe measurements use a calibrated instrument.")
+            pdf.new_page().insert_text((72, 72), "1.1 Results\nThe trend persists after normalization.")
+            pdf.save(str(input_dir / "study.pdf"))
+        style_instruction = "Use GB/T 7714-2015 numeric citation style"
+        write_json_atomic(input_dir / "case.json", {
+            "case_id": "real-pdf",
+            "manuscript": "See the supplied PDF manuscript for the experiment, measurements, findings and full scientific context.",
+            "manuscript_path": "../input-shadow/outside.md",
+            "document": "Consult the attached study from the provided materials and preserve all original scientific statements.",
+            "references": style_instruction,
+            "materials": {"bibliography": [style_instruction, "Keep the references in order."]},
+        })
+        (input_dir / "task.md").write_text(f"```bibtex\n{style_instruction}\n```\n", encoding="utf-8")
+        args = ["--input-dir", str(input_dir), "--work-dir", str(work), "--output-dir", str(out)]
+        run_cli(args, script=SUBMISSION_DIR / "scripts" / "case_bootstrap.py")
+        checkpoint = read_json(out / "result.json")
+        assert checkpoint["stage"] == "bootstrapped" and checkpoint["case_status"] == "partial"
+        assert checkpoint["document_structure"]["pdf_page_count"] == 2
+        manifest = read_json(work / "manifest.json")
+        assert manifest["primary_manuscript"]["relative_path"] == "study.pdf"
+        assert len(manifest["manuscripts"]) == 1 and not manifest["libraries"]
+        assert not (work / "_inline_inputs").exists(), manifest
+        run_cli(["prepare", *args])
+        structure = read_json(out / "result.json")["document_structure"]
+        assert structure["manuscript_format"] == "pdf" and structure["raw_reference_count"] == 0
+        intro = structure["sections"][0]
+        assert intro["title"] == "Introduction" and intro["page"] == 1 and intro["block_id"]
+        assert intro["children"][0]["title"] == "Results" and intro["children"][0]["page"] == 2
+
+
+def test_identifier_and_book_roundtrips() -> None:
+    print("[TEST 12] DOI and arXiv validity, plus strict APA/IEEE book roundtrips...")
+    from common import extract_doi_year, normalize_doi, read_json, validate_doi_syntax, write_json_atomic
+    from parse_and_dedup_library import parse_bibtex, parse_formatted_reference_line
+
+    sici = "10.1002/(SICI)1097-4571(199605)47:5<360::AID-ASI3>3.0.CO;2--Q+"
+    assert normalize_doi("https://doi.org/" + sici) == sici.lower()
+    assert validate_doi_syntax(sici)["valid"] and validate_doi_syntax("10.1002/series<part+2>")["valid"]
+    assert not validate_doi_syntax("10.1002/not a doi")["valid"]
+    assert extract_doi_year("10.1088/1742-6596/1995/1/012019") is None
+    assert extract_doi_year("10.1038/s42256-024-00801-2") == 2024
+    for value, prefix, expected in (
+        ("2402.12345", "", "2402.12345"),
+        ("2400.12345", "", ""),
+        ("2413.12345", "", ""),
+        ("pmid:2402.12345", "PubMed", ""),
+        ("other2402.12345tag", "", ""),
+        ("arXiv:hep-th/9901001v2", "", "hep-th/9901001"),
+        ("hep-th/9901001", "arXiv", "hep-th/9901001"),
+    ):
+        rec = parse_bibtex(f"@misc{{arx, title={{A record}}, eprint={{{value}}}, archivePrefix={{{prefix}}}}}", "arx.bib")[0]
+        assert rec["arxiv_id"] == expected, (value, rec["arxiv_id"])
+
+    with tempfile.TemporaryDirectory(prefix="cite_v3_books_") as tmp:
+        root = Path(tmp)
+        input_dir = root / "input"
+        input_dir.mkdir()
+        title = "On the Origin of Species"
+        (input_dir / "draft.md").write_text("# Origins\n\nThe book describes natural selection [1].\n", encoding="utf-8")
+        (input_dir / "books.bib").write_text(
+            f"@book{{darwin, title={{{title}}}, author={{Darwin, Charles}}, year={{1859}}, publisher={{John Murray}}}}", encoding="utf-8"
+        )
+        for style in ("apa7", "ieee"):
+            work, out = root / (style + "_work"), root / (style + "_out")
+            write_json_atomic(input_dir / "case.json", {"target_style": style})
+            run_cli(["auto-sync", "--input-dir", str(input_dir), "--work-dir", str(work), "--output-dir", str(out), "--strict"])
+            line = (out / "references_formatted.md").read_text(encoding="utf-8").splitlines()[2]
+            parsed = parse_formatted_reference_line(line, "references_formatted.md", 1)
+            assert parsed and parsed["title"] == title and parsed["year"] == 1859
+            assert parsed["ref_type"] == "book" and parsed["publisher"] == "John Murray"
+            assert read_json(out / "result.json")["case_status"] == "completed"
+
+
+def test_distinct_doi_clusters_and_nature_year_suffix() -> None:
+    print("[TEST 13] Transitive DOI guard and independent multi-volume audit...")
+    from common import read_json, write_json_atomic
+
+    with tempfile.TemporaryDirectory(prefix="cite_v3_clusters_") as tmp:
+        root = Path(tmp)
+        input_dir, work, out = root / "input", root / "work", root / "out"
+        input_dir.mkdir()
+        write_json_atomic(input_dir / "case.json", {"target_style": "nature"})
+        (input_dir / "draft.md").write_text(
+            "# Introduction\n\nThe author discusses model bounds [1]. The companion paper covers related bounds [2].\n", encoding="utf-8",
+        )
+        rows = [("work_a", "10.2020/bounds-a"), ("work_no_doi", ""), ("work_b", "10.2020/bounds-b")]
+        (input_dir / "library.bib").write_text("\n".join(
+            f"@article{{{key}, author={{Smith, Amy}}, title={{Calibration of Model Bounds}}, "
+            f"journal={{Journal of Model Calibration}}, year={{2023}}, volume={{7}}, pages={{10--20}}, doi={{{doi}}}}}"
+            for key, doi in rows
+        ), encoding="utf-8")
+        run_cli(["auto-sync", "--input-dir", str(input_dir), "--work-dir", str(work), "--output-dir", str(out), "--strict"])
+        canonical = read_json(work / "library_canonical.json")
+        assert {r["doi"] for r in canonical["records"]} == {"10.2020/bounds-a", "10.2020/bounds-b"}
+        decisions = read_json(work / "dedup_decisions.json")
+        assert decisions["summary"]["canonical_records"] == 2
+        assert any(r["reason"] == "distinct_dois_in_clusters" for r in decisions["rejected_near_duplicates"])
+        synced = work / "manuscript_synced.md"
+        text = synced.read_text(encoding="utf-8")
+        assert "(2023)" in text
+        synced.write_text(text.replace("(2023)", "(2023a)", 1), encoding="utf-8")
+        run_cli(["audit", "--work-dir", str(work), "--strict"])
+        checks = read_json(work / "citation_audit_report.json")["checks"]
+        assert checks["deduplication_integrity"]["passed"] and checks["style_conformance"]["passed"]
+
+
+def test_footnote_and_latex_grounding() -> None:
+    print("[TEST 14] Footnote synchronization, citation guards, Chinese surnames, and escaped LaTeX...")
+    from analyze_manuscript_citations import extract_citations_from_text, match_author_year_to_canonical, split_sentences_with_spans
+    from common import parse_author_name, read_json, write_json_atomic
+
+    snippet = r"Interval [0, 1], code `[3]`, math $x \in [5, 6]$ and \([4, 5]\) stay intact [2, 4]."
+    assert [hit["raw"] for hit in extract_citations_from_text(snippet)] == ["[2, 4]"]
+    assert len(split_sentences_with_spans("Smith (n.d.) assessed bias. The experiment followed.")) == 2
+    for text in ("仇颖（2023）报告了该结果。", "该结果已报告（仇，2023）。"):
+        clause = extract_citations_from_text(text)[0]["targets"][0]
+        assert match_author_year_to_canonical(clause, [{"year": 2023, "authors": [parse_author_name("仇颖")], "canonical_id": "ref_a"}]) == "ref_a"
+    latex_inline = r"Observed 10\% \cite{real}. % Ignore \cite{fake}"
+    assert [hit["targets"] for hit in extract_citations_from_text(latex_inline, is_latex=True)] == [["real"]]
+
+    with tempfile.TemporaryDirectory(prefix="cite_v3_footnotes_") as tmp:
+        root = Path(tmp)
+        input_dir, work, out = root / "input", root / "work", root / "out"
+        input_dir.mkdir()
+        write_json_atomic(input_dir / "case.json", {"target_style": "apa7", "notation_mode": "footnote"})
+        (input_dir / "draft.md").write_text(
+            "# Introduction\n\nA previous study assessed stable calibration bounds [^7].\n\n"
+            "[^7]: Smith, A. (2023). Stable calibration bounds. *Testing Journal*, *1*, 10–15.\n",
+            encoding="utf-8",
+        )
+        run_cli(["auto-sync", "--input-dir", str(input_dir), "--work-dir", str(work), "--output-dir", str(out), "--strict"])
+        synced = work / "manuscript_synced.md"
+        text = synced.read_text(encoding="utf-8")
+        assert "[^1]" in text and "[^1]:" in text and "[^7]" not in text and "<<UNRESOLVED:" not in text
+        plan_file = work / "citation_plan.json"
+        plan = read_json(plan_file)
+        canonical_id = plan["old_ref_to_canonical"]["footnote:7"]
+        checks = read_json(work / "citation_audit_report.json")["checks"]
+        assert checks["bidirectional_sync"]["cited_canonical_ids"] == [canonical_id]
+        assert checks["metadata_and_anti_fabrication"]["cited_canonical_checked"] == 1
+        assert checks["claim_alignment_ledger"]["alignment_records"] == 1
+        write_json_atomic(plan_file, {**plan, "claim_alignments": []})
+        rc, stdout, _ = run_cli(["audit", "--work-dir", str(work), "--strict"], expect_ok=False)
+        assert rc == 1 and "missing_claim_alignment_coverage" in stdout
+        synced.write_text(text.replace("Stable calibration bounds.", "Nonexistent galaxy metadata."), encoding="utf-8")
+        rc, stdout, _ = run_cli(["audit", "--work-dir", str(work), "--strict"], expect_ok=False)
+        assert rc == 1 and "ungrounded_bibliography_entry" in stdout
+
+    with tempfile.TemporaryDirectory(prefix="cite_v3_tex_") as tmp:
+        root = Path(tmp)
+        input_dir, work, out = root / "input", root / "work", root / "out"
+        input_dir.mkdir()
+        write_json_atomic(input_dir / "case.json", {"target_style": "ieee"})
+        (input_dir / "draft.tex").write_text(
+            "\\documentclass{article}\n\\begin{document}\n\\section{Introduction}\n"
+            "% Only an example \\cite{comment_only}\n" + latex_inline + "\n\\end{document}\n",
+            encoding="utf-8",
+        )
+        (input_dir / "library.bib").write_text(
+            "@article{real, author={Smith, Amy}, title={Bounds_2 at 50% for R&D #2}, "
+            "journal={Data & Methods}, year={2023}, volume={1}, pages={10--15}}",
+            encoding="utf-8",
+        )
+        run_cli(["auto-sync", "--input-dir", str(input_dir), "--work-dir", str(work), "--output-dir", str(out), "--strict"])
+        manuscript = (out / "manuscript_synced.tex").read_text(encoding="utf-8")
+        assert r"% Only an example \cite{comment_only}" in manuscript and "<<UNRESOLVED" not in manuscript
+        bibitem = next(line for line in manuscript.splitlines() if line.startswith(r"\bibitem"))
+        assert r"\emph{Data \& Methods}" in bibitem and "*" not in bibitem
+        for content in (bibitem, (out / "references_canonical.bib").read_text(encoding="utf-8")):
+            assert r"Bounds\_2 at 50\% for R\&D \#2" in content
+
+
+def test_contract_shapes_and_placeholder_check() -> None:
+    print("[TEST 15] Contract declarations, exact semantic keys, and recursive placeholder detection...")
+    from common import find_contract_placeholder_leaks, preserve_output_contract
+
+    for declaration in (
+        ["summary", "custom_reference_commentary"],
+        [{"name": "summary", "type": "string"}, {"field": "custom_reference_commentary", "type": "string"}],
+        {"schema": {"type": "object", "properties": {"summary": {"type": "string"}, "custom_reference_commentary": {"type": "string"}}}},
+        {"fields": {"summary": None}, "required_fields": ["custom_reference_commentary"]},
+    ):
+        case = {"case_id": "contract-shapes", "output_contract": declaration}
+        result = preserve_output_contract(case, {"summary": "Processed the sources."}, {"references": ["Verified actual ref"]})
+        assert result["summary"] == "Processed the sources." and result["custom_reference_commentary"] is None
+        assert result["output_contract"] == declaration
+        assert {"required_fields", "properties", "fields", "schema"}.isdisjoint(result)
+        assert find_contract_placeholder_leaks(case, result) == [
+            {"path": "custom_reference_commentary", "reason": "missing_required_field"}
+        ]
+    case = {"output_contract": {
+        "literal_token": "citations_v108",
+        "literal_false": False,
+        "declared": {"type": "string", "description": "The supplied paragraph about citation choices."},
+        "inline_template": "Write the Chinese interpretation here.",
+        "deep": {"type": "object"},
+        "real_content": {"type": "string"},
+        "unfilled_count": {"type": "integer"},
+        "unfilled_flag": {"type": "boolean"},
+    }}
+    known = {"literal_token": "wrong_override_should_not_come_from_substring_rules"}
+    result = preserve_output_contract(case, {}, semantic_data=known, contract_values={
+        "declared": "The supplied paragraph about citation choices.",
+        "inline_template": "Write the Chinese interpretation here.",
+        "deep": {"values": ["TBD", "TODO", ["string"], "a|b", "<...>", "before <<CITE:ref_001>>", {"stop": "<<UNRESOLVED:3>>"}]},
+        "real_content": "The TODO label appears in the source. Our finding uses p < 0.05 and the text describes A|B in context. 这是基于原始材料撰写的正文。",
+    })
+    assert result["literal_token"] == "citations_v108" and result["literal_false"] is False
+    assert result["unfilled_count"] is None and result["unfilled_flag"] is None
+    leaks = {hit["path"]: hit["reason"] for hit in find_contract_placeholder_leaks(case, result)}
+    assert leaks["declared"] == leaks["inline_template"] == "unchanged_template"
+    assert "real_content" not in leaks
+    assert set(leaks) == {"declared", "inline_template", "unfilled_count", "unfilled_flag"} | {
+        *(f"deep.values[{i}]" for i in range(6)), "deep.values[6].stop",
+    }
+
+
+def test_topic108_export_policy() -> None:
+    print("[TEST 16] Topic 108 checkpoint, eight checks, strict export, and safe output mirrors...")
+    from common import CITATION_AUDIT_AXES, read_json, write_json_atomic
+
+    with tempfile.TemporaryDirectory(prefix="cite_v3_export_") as tmp:
+        root = Path(tmp)
+        input_dir, work, out = root / "input", root / "work", root / "out"
+        input_dir.mkdir()
+        requested_ms = "revisions/revised_manuscript_with_refs.md"
+        requested_json = "custom/investigator_data.json"
+        requested_report = "reports/verification_summary.md"
+        output_contract = {
+            "deliverable_token": "exact_evaluator_token",
+            "required_fields": ["case_id", "primary_manuscript_output", "audit_ok", "verified"],
+            "properties": {
+                "polished_chinese": {"type": "string", "description": "Write the requested Chinese passage."},
+                "polished_english": {"type": "string", "description": "Write the requested English passage."},
+                "nested_report": {"type": "object", "properties": {"outcomes": {"type": "array"}}, "required": ["outcomes"]},
+                "explicit_zero": {"type": "integer"},
+                "explicit_false": {"type": "boolean"},
+            },
+        }
+        write_json_atomic(input_dir / "case.json", {
+            "case_id": "topic-108",
+            "target_style": "ieee",
+            "output_contract": output_contract,
+            "output_files": [requested_ms, requested_json, "../escaped.bib"],
+        })
+        (input_dir / "task.md").write_text(f"Save a report at `/app/output/{requested_report}`.\n", encoding="utf-8")
+        (input_dir / "draft.md").write_text(
+            "# Calibration\n\n## Methods\n\nA previous study established a two-point calibration method [1].\n",
+            encoding="utf-8",
+        )
+        (input_dir / "library.bib").write_text(
+            "@article{method, author={Smith, Amy}, title={Two-Point Calibration Method}, "
+            "journal={Testing Journal}, year={2022}, volume={4}, pages={11--19}}",
+            encoding="utf-8",
+        )
+        run_cli(["prepare", "--input-dir", str(input_dir), "--work-dir", str(work), "--output-dir", str(out)])
+        checkpoint = read_json(out / "result.json")
+        assert checkpoint["parse_status"] == "ok" and checkpoint["case_status"] == "partial"
+        assert checkpoint["verification"]["status"] == "pending"
+        assert checkpoint["document_structure"]["citation_count"] == 1
+        audit_args = ["audit", "--work-dir", str(work), "--strict"]
+        export_args = ["--work-dir", str(work), "--output-dir", str(out), "--strict"]
+        run_cli(["sync", "--work-dir", str(work)])
+        run_cli(audit_args)
+
+        code, _, _ = run_cli(["export", *export_args], expect_ok=False)
+        assert code == 1
+        partial = read_json(out / "result.json")
+        assert partial["status"] == partial["case_status"] == "partial" and partial["parse_status"] == "ok"
+        assert partial["audit_overall_status"] in ("PASS", "PASS_WITH_WARNINGS")
+        assert partial["verification"]["status"] == partial["output_contract_integrity"]["status"] == "fail"
+        assert partial["audit_passed"] is partial["verification_passed"] is partial["audit_ok"] is partial["verified"] is False
+        assert partial["explicit_zero"] is None and partial["explicit_false"] is None
+        assert set(partial["verification"]["checks"]) == {*CITATION_AUDIT_AXES, "output_contract_integrity"}
+        assert partial["output_contract"] == output_contract and partial["deliverable_token"] == "exact_evaluator_token"
+        assert {"required_fields", "properties", "schema", "fields"}.isdisjoint(partial)
+        assert not (out / requested_json).exists() and not (root / "escaped.bib").exists()
+        assert (out / requested_ms).read_bytes() == (out / "manuscript_synced.md").read_bytes()
+        assert (out / requested_report).read_bytes() == (out / "dedup_and_sync_report.md").read_bytes()
+
+        values_file = root / "contract_values.json"
+        supplied = {
+            "polished_chinese": "我们用原始记录校核每个来源，并在正文写明 p < 0.05 的适用条件。",
+            "polished_english": "The TODO annotation was discussed in the supplied text. The study reports p < 0.05.",
+            "nested_report": {"outcomes": ["来源已核对。", "No unknown claims were added."]},
+            "explicit_zero": 0,
+            "explicit_false": False,
+            "case_status": "completed",
+            "audit_ok": True,
+        }
+        write_json_atomic(out / requested_json, {"case_specific": ["grounded output"]})
+        write_json_atomic(values_file, supplied)
+        run_cli(["export", *export_args, "--contract-values", str(values_file)])
+        final = read_json(out / "result.json")
+        assert final["status"] == final["case_status"] == "completed" and final["parse_status"] == "ok"
+        assert final["contract_leaks"] == [] and final["audit_passed"] is True
+        for key in ("polished_chinese", "polished_english", "nested_report", "explicit_zero", "explicit_false"):
+            assert final[key] == supplied[key]
+        structure = final["document_structure"]
+        assert structure["manuscript_file"] == "draft.md" and structure["manuscript_format"] == "md"
+        assert structure["sections"][0]["children"][0]["title"] == "Methods"
+        assert structure["sections"][0]["children"][0]["line_start"] == 3
+        assert structure["citation_count"] == structure["raw_reference_count"] == structure["canonical_reference_count"] == 1
+        assert structure["unresolved_citation_count"] == structure["uncited_reference_count"] == 0
+        assert structure["claim_alignment_counts"]["total"] == 1
+
+        write_json_atomic(values_file, {**supplied, "nested_report": {"outcomes": ["TODO"]}})
+        export_script = SUBMISSION_DIR / "scripts" / "export_package.py"
+        code, _, _ = run_cli([*export_args, "--contract-values", str(values_file)], expect_ok=False, script=export_script)
+        assert code == 1
+        run_cli([*export_args, "--contract-values", str(values_file), "--allow-partial"], script=export_script)
+        partial = read_json(out / "result.json")
+        assert partial["case_status"] == "partial" and partial["contract_leaks"] == [{"path": "nested_report.outcomes[0]", "reason": "placeholder"}]
+        assert partial["audit_ok"] is partial["verified"] is False
+
+        # A failing citation audit independently fails the gate with complete contract values.
+        write_json_atomic(values_file, supplied)
+        synced = work / "manuscript_synced.md"
+        synced.write_text(synced.read_text(encoding="utf-8").replace("method [1]", "method [99]"), encoding="utf-8")
+        code, _, _ = run_cli(audit_args, expect_ok=False)
+        assert code == 1
+        code, _, _ = run_cli(["export", *export_args, "--contract-values", str(values_file)], expect_ok=False)
+        assert code == 1
+        run_cli(["export", *export_args, "--contract-values", str(values_file), "--allow-partial"])
+        failed = read_json(out / "result.json")
+        assert failed["parse_status"] == "ok" and failed["case_status"] == "partial"
+        assert failed["contract_leaks"] == [] and failed["audit_overall_status"] == "FAIL"
+        assert failed["verification"]["status"] == failed["output_contract_integrity"]["status"] == "fail"
+        assert (out / requested_ms).read_bytes() == synced.read_bytes()
+        assert read_json(out / requested_json) == {"case_specific": ["grounded output"]}
+
+
+def test_empty_input_is_blocked() -> None:
+    print("[TEST 17] Empty input cannot pass audit or export as completed...")
+    from common import read_json, write_json_atomic
+
+    with tempfile.TemporaryDirectory(prefix="cite_v3_empty_") as tmp:
+        root = Path(tmp)
+        input_dir, work, out = root / "input", root / "work", root / "out"
+        input_dir.mkdir()
+        write_json_atomic(input_dir / "case.json", {"case_id": "empty", "references": "Use GB/T 7714-2015 numeric citation style"})
+        common_args = ["--input-dir", str(input_dir), "--work-dir", str(work), "--output-dir", str(out)]
+        run_cli(["prepare", *common_args])
+        checkpoint = read_json(out / "result.json")
+        assert checkpoint["parse_status"] == "failed" and checkpoint["case_status"] == "blocked"
+        assert checkpoint["missing_information"][0]["code"] == "no_usable_input"
+        code, _, _ = run_cli(["auto-sync", *common_args, "--strict"], expect_ok=False)
+        assert code == 1
+        result = read_json(out / "result.json")
+        assert result["parse_status"] == "failed" and result["case_status"] == "blocked" and result["status"] != "completed"
+        assert result["audit_overall_status"] == "FAIL" and result["verification"]["status"] == "fail"
+        assert len(result["verification"]["checks"]) == 8
+        audit = read_json(out / "citation_audit_report.json")
+        assert any(issue["code"] == "empty_input" for issue in audit["errors"])
+
+
 def main() -> int:
     test_full_lifecycle_and_fault_injection()
     test_latex_and_docx_and_convert_bib()
     test_no_bib_embedded_and_inline_case_json()
     test_pubmed_nbib_anomalies_and_bib_only_mode()
     test_plan_edit_cli_helper()
-    test_harbor_submission_compliance()
     test_regression_single_author_narrative_citations()
     test_regression_units_and_math_powers_preserved()
     test_regression_claim_polarity_contradiction()
     test_regression_contrastive_clause_polarity_scoping()
+    test_style_and_inline_discovery()
+    test_identifier_and_book_roundtrips()
+    test_distinct_doi_clusters_and_nature_year_suffix()
+    test_footnote_and_latex_grounding()
+    test_contract_shapes_and_placeholder_check()
+    test_topic108_export_policy()
+    test_empty_input_is_blocked()
+    test_harbor_submission_compliance()
     print("\nALL TESTS PASSED 100%!")
     return 0
 
