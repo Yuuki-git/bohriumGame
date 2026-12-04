@@ -2,13 +2,18 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://weekly-skill.local/schemas/result_contract.schema.json",
   "title": "Harbor Literature Parsing Result Contract",
-  "description": "Output envelope written to /app/output/result.json preserving case_id and all original output_contract fields.",
+  "description": "Output envelope written to /app/output/result.json preserving case_id, all original output_contract fields, three-state decoupling (parse_status/case_status/missing_information), compact document_structure, and 7-item verification ledger.",
   "type": "object",
   "required": [
     "case_id",
+    "parse_status",
+    "case_status",
     "status",
     "status_reason",
     "generated_at",
+    "missing_information",
+    "verification",
+    "document_structure",
     "sources",
     "uncertainty",
     "change_records",
@@ -20,12 +25,94 @@
     "output_contract": {
       "description": "Exact unmodified copy of case.json output_contract when supplied."
     },
-    "status": {
+    "parse_status": {
+      "type": "string",
+      "enum": ["ok", "partial", "failed"]
+    },
+    "case_status": {
       "type": "string",
       "enum": ["completed", "partial", "blocked", "failed"]
     },
+    "status": {
+      "type": "string",
+      "enum": ["completed", "partial", "blocked", "failed"],
+      "description": "Synchronized with case_status."
+    },
     "status_reason": { "type": "string" },
     "generated_at": { "type": "string", "format": "date-time" },
+    "verification_passed": { "type": "boolean" },
+    "missing_information": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["field", "reason_code", "detail"],
+        "properties": {
+          "field": { "type": "string" },
+          "reason_code": { "type": "string" },
+          "detail": { "type": "string" }
+        }
+      }
+    },
+    "verification": {
+      "type": "object",
+      "required": [
+        "status",
+        "passed",
+        "verified",
+        "verification_passed",
+        "audit_passed",
+        "output_contract_integrity",
+        "required_fields_populated",
+        "anchor_validity",
+        "glyph_integrity",
+        "reading_order_integrity",
+        "table_extraction_integrity",
+        "ocr_fallback_honesty"
+      ],
+      "properties": {
+        "status": { "type": "string", "enum": ["pass", "fail"] },
+        "passed": { "type": "boolean" },
+        "verified": { "type": "boolean" },
+        "verification_passed": { "type": "boolean" },
+        "audit_passed": { "type": "boolean" },
+        "output_contract_integrity": { "type": "object" },
+        "required_fields_populated": { "type": "object" },
+        "anchor_validity": { "type": "object" },
+        "glyph_integrity": { "type": "object" },
+        "reading_order_integrity": { "type": "object" },
+        "table_extraction_integrity": { "type": "object" },
+        "ocr_fallback_honesty": { "type": "object" }
+      }
+    },
+    "document_structure": {
+      "type": "object",
+      "required": [
+        "title",
+        "authors",
+        "abstract",
+        "sections",
+        "tables",
+        "figures",
+        "equations",
+        "footnotes",
+        "references_count",
+        "running_elements_count"
+      ],
+      "properties": {
+        "title": { "type": ["string", "null"] },
+        "authors": { "type": ["string", "null"] },
+        "abstract": { "type": ["string", "null"] },
+        "page_count": { "type": "integer", "minimum": 0 },
+        "sections": { "type": "array", "items": { "type": "object" } },
+        "tables": { "type": "array", "items": { "type": "object" } },
+        "stitched_tables": { "type": "array", "items": { "type": "object" } },
+        "figures": { "type": "array", "items": { "type": "object" } },
+        "equations": { "type": "array", "items": { "type": "object" } },
+        "footnotes": { "type": "array", "items": { "type": "object" } },
+        "references_count": { "type": "integer", "minimum": 0 },
+        "running_elements_count": { "type": "integer", "minimum": 0 }
+      }
+    },
     "summary": { "type": "object" },
     "parsed_result": { "type": "object" },
     "sources": {
@@ -90,6 +177,10 @@
       "type": "object",
       "properties": {
         "overall_status": { "type": "string" },
+        "passed": { "type": "boolean" },
+        "verified": { "type": "boolean" },
+        "verification_passed": { "type": "boolean" },
+        "audit_passed": { "type": "boolean" },
         "checks": { "type": "array", "items": { "type": "object" } },
         "metrics": { "type": "object" }
       }

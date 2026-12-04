@@ -21,14 +21,14 @@ from typing import Any, Dict, List, Optional
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from _common import utc_now_iso
+from _common import extract_non_pdf_document, utc_now_iso, write_json_atomic, write_text_atomic
 from case_bootstrap import resolve_input_file, run_bootstrap
 from layout_extractor import run_layout_extraction
 from ocr_fallback import run_ocr_fallback
 from pdf_triage import run_triage
-from structure_builder import run_structure_build
+from structure_builder import _build_markdown, run_structure_build
 from table_extractor import run_table_extraction
-from verify_and_pack import run_verify_and_pack
+from verify_and_pack import compute_exit_code, run_verify_and_pack
 
 
 def run_pipeline(
@@ -43,10 +43,13 @@ def run_pipeline(
     ocr_lang: str = "auto",
     force_backend: str = "auto",
     resources_yaml: Optional[Path] = None,
+    contract_values_path: Optional[Path] = None,
+    strict: bool = False,
+    allow_partial: bool = False,
 ) -> Dict[str, Any]:
     changes: List[Dict[str, Any]] = []
 
-    # Step 1: Bootstrap & early partial checkpoint
+    # Step 1: Bootstrap & early non-completed checkpoint
     manifest = run_bootstrap(
         case_path=case_path,
         task_path=task_path,
@@ -56,16 +59,17 @@ def run_pipeline(
         resources_yaml=resources_yaml,
     )
 
-    primary_pdf_str = manifest.get("primary_pdf")
-    if not primary_pdf_str:
+    if manifest.get("case_load_error"):
         return run_verify_and_pack(
             case_path=case_path,
             work_dir=work_dir,
             output_dir=output_dir,
             change_records=changes,
+            contract_values_path=contract_values_path,
+            strict=strict,
+            allow_partial=allow_partial,
         )
 
-    target_pdf = Path(primary_pdf_str)
     triage_out = work_dir / "triage" / "triage_report.json"
     layout_out = work_dir / "layout" / "layout_blocks.json"
     tables_out = work_dir / "tables" / "tables.json"
@@ -74,12 +78,45 @@ def run_pipeline(
     struct_md = work_dir / "structure" / "parsed_document.md"
     crops_dir = work_dir / "crops"
 
+    primary_pdf_str = manifest.get("primary_pdf")
+    if not primary_pdf_str:
+        primary_non_pdf_str = manifest.get("primary_non_pdf")
+        if primary_non_pdf_str:
+            np_path = Path(primary_non_pdf_str)
+            triage_doc, parsed_doc, tables_doc = extract_non_pdf_document(np_path)
+            write_json_atomic(triage_out, triage_doc)
+            write_json_atomic(tables_out, tables_doc)
+            if triage_doc.get("readable"):
+                write_json_atomic(struct_json, parsed_doc)
+                write_text_atomic(struct_md, _build_markdown(parsed_doc))
+            changes.append({
+                "timestamp": utc_now_iso(),
+                "stage": "non_pdf_extract",
+                "action": f"Extracted non-PDF input '{np_path.name}' with strict page=null anchors (blocks={len(parsed_doc['blocks'])}).",
+                "details": {
+                    "source_format": "non_pdf_text",
+                    "readable": triage_doc["readable"],
+                    "block_count": len(parsed_doc["blocks"]),
+                },
+            })
+        return run_verify_and_pack(
+            case_path=case_path,
+            work_dir=work_dir,
+            output_dir=output_dir,
+            change_records=changes,
+            contract_values_path=contract_values_path,
+            strict=strict,
+            allow_partial=allow_partial,
+        )
+
+    target_pdf = Path(primary_pdf_str)
+
     # Step 2: PDF Triage
     triage = run_triage(
         pdf_path=target_pdf,
         out_path=triage_out,
         page_spec=page_spec,
-        force_backend=force_backend if force_backend in ("auto", "pymupdf", "poppler", "pypdf") else "auto",
+        force_backend=force_backend if force_backend in ("auto", "pymupdf", "pdfplumber", "poppler", "pypdf") else "auto",
     )
     changes.append({
         "timestamp": utc_now_iso(),
@@ -99,6 +136,9 @@ def run_pipeline(
             work_dir=work_dir,
             output_dir=output_dir,
             change_records=changes,
+            contract_values_path=contract_values_path,
+            strict=strict,
+            allow_partial=allow_partial,
         )
 
     # Step 3: Layout-Aware Multi-Column Extraction
@@ -191,6 +231,9 @@ def run_pipeline(
         work_dir=work_dir,
         output_dir=output_dir,
         change_records=changes,
+        contract_values_path=contract_values_path,
+        strict=strict,
+        allow_partial=allow_partial,
     )
 
 
@@ -209,6 +252,9 @@ def main() -> int:
     parser.add_argument("--ocr-lang", default="auto", help="Tesseract language pack (default: auto)")
     parser.add_argument("--force-backend", default="auto", choices=["auto", "pymupdf", "pdfplumber", "poppler", "pypdf"])
     parser.add_argument("--resources-yaml", default=None, help="Optional path to environment/resources.yaml")
+    parser.add_argument("--contract-values", default=None, help="Optional JSON file supplying custom output_contract field values")
+    parser.add_argument("--strict", action="store_true", help="Exit 1 on verification failure or contract placeholder leaks (unless --allow-partial)")
+    parser.add_argument("--allow-partial", action="store_true", help="Allow honest partial/blocked exit 0 even with --strict")
     args = parser.parse_args()
 
     case_path = resolve_input_file(args.case, [Path("/input/case.json"), Path("case.json")])
@@ -229,12 +275,17 @@ def main() -> int:
         ocr_lang=args.ocr_lang,
         force_backend=args.force_backend,
         resources_yaml=Path(args.resources_yaml) if args.resources_yaml else None,
+        contract_values_path=Path(args.contract_values) if args.contract_values else None,
+        strict=args.strict,
+        allow_partial=args.allow_partial,
     )
     print(
-        f"[pipeline] DONE case_id={packed['case_id']} status={packed['status']} "
+        f"[pipeline] DONE case_id={packed['case_id']} parse_status={packed.get('parse_status')} "
+        f"case_status={packed.get('case_status', packed['status'])} "
+        f"verification={packed.get('verification', {}).get('status')} "
         f"uncertainties={len(packed.get('uncertainty', []))} artifacts={len(packed.get('artifacts', []))}"
     )
-    return 0
+    return compute_exit_code(packed, strict=args.strict, allow_partial=args.allow_partial)
 
 
 if __name__ == "__main__":

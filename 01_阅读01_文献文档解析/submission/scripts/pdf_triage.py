@@ -76,6 +76,8 @@ def _classify_page(
     image_coverage: float,
     image_count: int,
     garble_info: Dict[str, Any],
+    max_single_image_coverage: Optional[float] = None,
+    has_caption_or_prose: bool = False,
 ) -> str:
     if garble_info["is_garbled"]:
         return "garbled_font"
@@ -83,7 +85,14 @@ def _classify_page(
         return "scanned_image_only"
     if char_count < 15 and image_count == 0:
         return "empty_or_blocked"
-    if char_count < 250 and image_coverage >= 0.45:
+    # Only flag hybrid_needs_ocr when a single large scan-like image dominates a near-textless page;
+    # avoid falsely downgrading born-digital figure-heavy pages with multiple figures/captions.
+    single_cov = max_single_image_coverage if max_single_image_coverage is not None else (
+        image_coverage if image_count == 1 else 0.0
+    )
+    if char_count < 60 and image_coverage >= 0.60:
+        return "hybrid_needs_ocr"
+    if char_count < 120 and single_cov >= 0.65 and not has_caption_or_prose:
         return "hybrid_needs_ocr"
     return "born_digital"
 
@@ -166,15 +175,20 @@ def _triage_with_pymupdf(pdf_path: Path, page_spec: Optional[str]) -> Dict[str, 
             word_count = len(full_text.split())
             garble = analyze_garble(full_text)
 
-            # Image coverage
+            # Image coverage (track both total & max single image to separate scans from multi-figure pages)
             image_infos = page.get_image_info(xrefs=False) if hasattr(page, "get_image_info") else []
             image_area = 0.0
+            max_single_img_area = 0.0
             for img in image_infos:
                 ib = img.get("bbox")
                 if ib:
-                    image_area += bbox_area(ib)
+                    ia = bbox_area(ib)
+                    image_area += ia
+                    if ia > max_single_img_area:
+                        max_single_img_area = ia
             image_count = len(image_infos) if image_infos else len(page.get_images(full=False))
             image_cov = min(1.0, image_area / page_area)
+            max_single_img_cov = min(1.0, max_single_img_area / page_area)
             text_cov = min(1.0, text_area / page_area)
 
             drawings_count = 0
@@ -183,10 +197,23 @@ def _triage_with_pymupdf(pdf_path: Path, page_spec: Optional[str]) -> Dict[str, 
             except Exception:
                 drawings_count = 0
 
+            has_caption_or_prose = (
+                word_count >= 20
+                or bool(re.search(r"\b(?:Figure|Fig\.|Table|Tab\.|Scheme)\s*[A-Za-z]?\d+\b|图\s*\d+|表\s*\d+", full_text, re.IGNORECASE))
+            )
+
             # Exclude extreme top/bottom 10% for column hypothesis
             body_boxes = [b for b in line_boxes if b[1] > ph * 0.10 and b[3] < ph * 0.90]
             col_hyp = _estimate_columns_from_boxes(body_boxes, pw)
-            page_class = _classify_page(char_count, text_cov, image_cov, image_count, garble)
+            page_class = _classify_page(
+                char_count,
+                text_cov,
+                image_cov,
+                image_count,
+                garble,
+                max_single_image_coverage=max_single_img_cov,
+                has_caption_or_prose=has_caption_or_prose,
+            )
 
             pages_out.append({
                 "page_pdf_index": pno,
@@ -321,12 +348,110 @@ def _triage_with_pypdf(pdf_path: Path, page_spec: Optional[str]) -> Dict[str, An
     }
 
 
+def _triage_with_pdfplumber(pdf_path: Path, page_spec: Optional[str]) -> Dict[str, Any]:
+    pdfplumber = import_optional("pdfplumber")
+    if pdfplumber is None:
+        return {
+            "readable": False,
+            "encrypted": False,
+            "needs_password": False,
+            "error": "pdfplumber is not installed.",
+            "backend_used": "none",
+            "page_count": 0,
+            "pages": [],
+        }
+    try:
+        with pdfplumber.open(str(pdf_path)) as pdf:
+            total_pages = len(pdf.pages)
+            selected = parse_page_spec(page_spec, total_pages)
+            pages_out: List[Dict[str, Any]] = []
+            for pno in selected:
+                pg = pdf.pages[pno - 1]
+                pw, ph = float(pg.width), float(pg.height)
+                page_area = max(1.0, pw * ph)
+                txt = pg.extract_text() or ""
+                char_count = len(re.sub(r"\s+", "", txt))
+                word_count = len(txt.split())
+                garble = analyze_garble(txt)
+                imgs = getattr(pg, "images", []) or []
+                img_count = len(imgs)
+                img_area = 0.0
+                max_single = 0.0
+                for im in imgs:
+                    w_i = max(0.0, float(im.get("x1", 0.0)) - float(im.get("x0", 0.0)))
+                    h_i = max(0.0, float(im.get("bottom", 0.0)) - float(im.get("top", 0.0)))
+                    ia = w_i * h_i
+                    img_area += ia
+                    if ia > max_single:
+                        max_single = ia
+                img_cov = min(1.0, img_area / page_area)
+                max_single_cov = min(1.0, max_single / page_area)
+                has_cap = word_count >= 20 or bool(re.search(r"\b(?:Figure|Fig\.|Table|Tab\.)\s*[A-Za-z]?\d+\b", txt, re.IGNORECASE))
+                pclass = _classify_page(
+                    char_count,
+                    0.2 if char_count >= 30 else 0.0,
+                    img_cov,
+                    img_count,
+                    garble,
+                    max_single_image_coverage=max_single_cov,
+                    has_caption_or_prose=has_cap,
+                )
+                pages_out.append({
+                    "page_pdf_index": pno,
+                    "printed_page_label": None,
+                    "width": round(pw, 2),
+                    "height": round(ph, 2),
+                    "rotation": int(getattr(pg, "rotation", 0) or 0),
+                    "char_count": char_count,
+                    "word_count": word_count,
+                    "text_coverage": None,
+                    "image_count": img_count,
+                    "image_coverage": round(img_cov, 4),
+                    "vector_drawing_count": len(getattr(pg, "lines", []) or []),
+                    "font_count": None,
+                    "garble": garble,
+                    "column_hypothesis": "unknown_pdfplumber_triage",
+                    "classification": pclass,
+                })
+            return {
+                "readable": True,
+                "encrypted": False,
+                "needs_password": False,
+                "error": None,
+                "backend_used": "pdfplumber",
+                "page_count": total_pages,
+                "selected_pages": selected,
+                "pdf_metadata": {k: v for k, v in (pdf.metadata or {}).items() if v},
+                "pages": pages_out,
+            }
+    except Exception as exc:
+        err_s = str(exc)
+        is_enc = "password" in err_s.lower() or "encrypt" in err_s.lower()
+        return {
+            "readable": False,
+            "encrypted": is_enc,
+            "needs_password": is_enc,
+            "error": f"pdfplumber failed to open PDF: {exc}",
+            "backend_used": "pdfplumber",
+            "page_count": 0,
+            "pages": [],
+        }
+
+
 def _triage_with_poppler(pdf_path: Path, page_spec: Optional[str], backends: Dict[str, Any]) -> Dict[str, Any]:
     pdfinfo_bin = backends["cli_tools"].get("pdfinfo")
     pdftotext_bin = backends["cli_tools"].get("pdftotext")
     if not pdfinfo_bin:
         return _triage_with_pypdf(pdf_path, page_spec)
-    proc = subprocess.run([pdfinfo_bin, str(pdf_path)], capture_output=True, text=True, timeout=30, check=False)
+    proc = subprocess.run(
+        [pdfinfo_bin, str(pdf_path)],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=30,
+        check=False,
+    )
     if proc.returncode != 0:
         err = (proc.stderr or proc.stdout).strip()
         is_enc = "password" in err.lower() or "encrypt" in err.lower()
@@ -353,6 +478,8 @@ def _triage_with_poppler(pdf_path: Path, page_spec: Optional[str], backends: Dic
                 [pdftotext_bin, "-f", str(pno), "-l", str(pno), str(pdf_path), "-"],
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
+                errors="replace",
                 timeout=30,
                 check=False,
             )
@@ -417,12 +544,34 @@ def run_triage(
         write_json_atomic(out_path, report)
         return report
 
-    if force_backend == "pymupdf" or (force_backend == "auto" and backends["python_libs"]["pymupdf"]):
-        raw = _triage_with_pymupdf(pdf_path, page_spec)
-    elif force_backend == "poppler" or (force_backend == "auto" and backends["cli_tools"]["pdfinfo"]):
-        raw = _triage_with_poppler(pdf_path, page_spec, backends)
+    def _unavail(name: str) -> Dict[str, Any]:
+        return {
+            "readable": False,
+            "encrypted": False,
+            "needs_password": False,
+            "error": f"Requested triage backend '{name}' is not available in current runtime.",
+            "backend_used": "none",
+            "page_count": 0,
+            "pages": [],
+        }
+
+    if force_backend == "pymupdf":
+        raw = _triage_with_pymupdf(pdf_path, page_spec) if backends["python_libs"]["pymupdf"] else _unavail("pymupdf")
+    elif force_backend == "pdfplumber":
+        raw = _triage_with_pdfplumber(pdf_path, page_spec) if backends["python_libs"]["pdfplumber"] else _unavail("pdfplumber")
+    elif force_backend == "poppler":
+        raw = _triage_with_poppler(pdf_path, page_spec, backends) if backends["cli_tools"]["pdfinfo"] else _unavail("poppler")
+    elif force_backend == "pypdf":
+        raw = _triage_with_pypdf(pdf_path, page_spec) if backends["python_libs"]["pypdf"] else _unavail("pypdf")
     else:
-        raw = _triage_with_pypdf(pdf_path, page_spec)
+        if backends["python_libs"]["pymupdf"]:
+            raw = _triage_with_pymupdf(pdf_path, page_spec)
+        elif backends["python_libs"]["pdfplumber"]:
+            raw = _triage_with_pdfplumber(pdf_path, page_spec)
+        elif backends["cli_tools"]["pdfinfo"]:
+            raw = _triage_with_poppler(pdf_path, page_spec, backends)
+        else:
+            raw = _triage_with_pypdf(pdf_path, page_spec)
 
     pages = raw.get("pages", [])
     counts: Dict[str, int] = {}
@@ -481,7 +630,7 @@ def main() -> int:
     parser.add_argument("--pdf", required=True, help="Path to PDF file")
     parser.add_argument("--out", required=True, help="Output triage JSON path")
     parser.add_argument("--pages", default=None, help="Optional 1-based page range, e.g. 1-5,8")
-    parser.add_argument("--force-backend", default="auto", choices=["auto", "pymupdf", "poppler", "pypdf"])
+    parser.add_argument("--force-backend", default="auto", choices=["auto", "pymupdf", "pdfplumber", "poppler", "pypdf"])
     args = parser.parse_args()
 
     rep = run_triage(Path(args.pdf), Path(args.out), page_spec=args.pages, force_backend=args.force_backend)

@@ -50,7 +50,17 @@ from _common import (
 
 EQ_NUM_RE = re.compile(r"^\s*(\(\s*[A-Za-z]?\d+(?:\.\d+)?[a-z]?\s*\)|\[\s*\d+(?:\.\d+)?\s*\])\s*$")
 PAGE_NUM_RE = re.compile(
-    r"^\s*(?:[-–—]\s*\d{1,4}\s*[-–—]|\d{1,4}|page\s+\d{1,4}(?:\s*(?:/|of)\s*\d{1,4})?|[ivxlcdm]{1,6})\s*$",
+    r"^\s*(?:[-–—]\s*\d{1,4}\s*[-–—]|\d{1,4}|page\s+\d{1,4}(?:\s*(?:/|of)\s*\d{1,4})?|"
+    r"(?:x{1,3}(?:ix|iv|v?i{0,3})|ix|iv|v?i{1,3}|v))\s*$",
+    re.IGNORECASE,
+)
+COPYRIGHT_CUE_RE = re.compile(r"(?:©|\(c\)|\bcopyright\b)", re.IGNORECASE)
+REF_HEADING_RE = re.compile(
+    r"^\s*(?:\d+(?:\.\d+)?\.?\s+)?(?:references|bibliography|参考文献)\s*:?\s*$",
+    re.IGNORECASE,
+)
+POST_REF_HEADING_RE = re.compile(
+    r"^\s*(?:appendix|supplementary\s+(?:information|material)|附录)\b",
     re.IGNORECASE,
 )
 CAPTION_START_RE = re.compile(
@@ -75,17 +85,38 @@ def _norm_running_sig(text: str) -> str:
     return s
 
 
+def _is_bare_year(num_str: str) -> bool:
+    if len(num_str) == 4 and num_str.isdigit():
+        y = int(num_str)
+        return 1900 <= y <= 2099
+    return False
+
+
+def _is_page_number_line(text: str) -> bool:
+    t = text.strip()
+    if not t or not PAGE_NUM_RE.match(t):
+        return False
+    # Reject bare 4-digit calendar years (e.g. 2024) as standalone page numbers
+    m_bare = re.match(r"^(?:[-–—]\s*)?(\d{4})(?:\s*[-–—])?$", t)
+    if m_bare and _is_bare_year(m_bare.group(1)):
+        return False
+    return True
+
+
 def _extract_page_label_from_text(text: str) -> Optional[str]:
     t = text.strip()
+    m_explicit = re.search(r"\bpage\s+(\d{1,4})(?:\s*(?:/|of)\s*\d+)?\b", t, re.IGNORECASE)
+    if m_explicit:
+        return m_explicit.group(1)
+    # Never extract copyright year (e.g. "© 2024") as a printed page number
+    if COPYRIGHT_CUE_RE.search(t):
+        return None
     m = re.match(r"^(?:[-–—]\s*)?(\d{1,4})(?:\s*[-–—])?$", t)
     if m:
-        return m.group(1)
-    m2 = re.match(r"^page\s+(\d{1,4})(?:\s*(?:/|of)\s*\d+)?$", t, re.IGNORECASE)
-    if m2:
-        return m2.group(1)
+        return None if _is_bare_year(m.group(1)) else m.group(1)
     m3 = re.search(r"\b(\d{1,4})\s*$", t)
     if m3 and len(t) <= 60:
-        return m3.group(1)
+        return None if _is_bare_year(m3.group(1)) else m3.group(1)
     return None
 
 
@@ -579,6 +610,8 @@ def _extract_raw_pages_poppler(
                 [pdftohtml, "-xml", "-i", "-nodrm", str(pdf_path), str(out_base)],
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
+                errors="replace",
                 timeout=120,
                 check=False,
             )
@@ -644,6 +677,8 @@ def _extract_raw_pages_poppler(
             [pdftotext, "-bbox-layout", str(pdf_path), "-"],
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=120,
             check=False,
         )
@@ -756,51 +791,85 @@ def _compute_document_body_font_size(pages_data: List[Dict[str, Any]]) -> float:
     return float(counts.most_common(1)[0][0])
 
 
+def _detect_table_rule_bands(h_rules: List[List[float]]) -> List[List[float]]:
+    """Identify candidate table vertical bands bounded by pairs of wide horizontal rules."""
+    wide = sorted([r for r in h_rules if (r[2] - r[0]) >= 80.0], key=lambda r: (r[1], r[0]))
+    bands: List[List[float]] = []
+    for i, r0 in enumerate(wide):
+        for j in range(i + 1, len(wide)):
+            rj = wide[j]
+            v_dist = rj[1] - r0[1]
+            if v_dist > 680.0:
+                break
+            if v_dist >= 10.0 and abs(rj[0] - r0[0]) <= 25.0 and abs(rj[2] - r0[2]) <= 25.0:
+                bands.append([min(r0[0], rj[0]) - 6.0, r0[1] - 3.0, max(r0[2], rj[2]) + 6.0, rj[3] + 3.0])
+    return bands
+
+
+def _in_table_band(bbox: List[float], bands: List[List[float]]) -> bool:
+    xc = (bbox[0] + bbox[2]) / 2.0
+    yc = (bbox[1] + bbox[3]) / 2.0
+    return any(b[0] <= xc <= b[2] and b[1] <= yc <= b[3] for b in bands)
+
+
 def _separate_running_elements(pages_data: List[Dict[str, Any]]) -> None:
     """Detect repeating running headers/footers & margin page numbers across pages."""
     num_pages = len(pages_data)
     top_sigs: Dict[Tuple[str, int], set] = defaultdict(set)
     bot_sigs: Dict[Tuple[str, int], set] = defaultdict(set)
+    page_table_bands: Dict[int, List[List[float]]] = {}
 
-    # Pass 1: collect candidate margin signatures
+    # Pass 1: collect candidate margin signatures with preserved y_bin (excluding table bands)
     for pg in pages_data:
         pno = pg["page_pdf_index"]
         ph = max(1.0, pg["height"])
+        tbands = _detect_table_rule_bands(pg.get("horizontal_rules", []))
+        page_table_bands[pno] = tbands
         for ln in pg["lines"]:
+            if tbands and _in_table_band(ln["bbox"], tbands):
+                continue
             y0, y1 = ln["bbox"][1], ln["bbox"][3]
             sig = _norm_running_sig(ln["text"])
             if not sig:
                 continue
             y_bin = int(round((y0 / ph) * 25))
-            if y1 <= ph * 0.125:
+            if y1 <= ph * 0.105:
                 top_sigs[(sig, y_bin)].add(pno)
-            elif y0 >= ph * 0.875:
+            elif y0 >= ph * 0.895:
                 bot_sigs[(sig, y_bin)].add(pno)
 
-    repeating_top = {sig for (sig, _), pset in top_sigs.items() if len(pset) >= 2}
-    repeating_bot = {sig for (sig, _), pset in bot_sigs.items() if len(pset) >= 2}
+    repeating_top_bins = {(sig, yb) for (sig, yb), pset in top_sigs.items() if len(pset) >= 2}
+    repeating_bot_bins = {(sig, yb) for (sig, yb), pset in bot_sigs.items() if len(pset) >= 2}
 
     # Pass 2: separate running elements from content lines on each page
     for pg in pages_data:
+        pno = pg["page_pdf_index"]
         ph = max(1.0, pg["height"])
+        tbands = page_table_bands.get(pno, [])
         running: List[Dict[str, Any]] = []
         remaining: List[Dict[str, Any]] = []
 
         for ln in pg["lines"]:
+            if tbands and _in_table_band(ln["bbox"], tbands):
+                remaining.append(ln)
+                continue
             y0, y1 = ln["bbox"][1], ln["bbox"][3]
             txt = ln["text"].strip()
             sig = _norm_running_sig(txt)
+            y_bin = int(round((y0 / ph) * 25))
             role: Optional[str] = None
 
-            if y1 <= ph * 0.125:
-                if sig in repeating_top and not CAPTION_START_RE.match(txt):
-                    role = "page_number" if PAGE_NUM_RE.match(txt) else "running_header"
-                elif y1 <= ph * 0.085 and PAGE_NUM_RE.match(txt):
+            if y1 <= ph * 0.105:
+                in_rep_top = any((sig, yb) in repeating_top_bins for yb in (y_bin - 1, y_bin, y_bin + 1))
+                if in_rep_top and not CAPTION_START_RE.match(txt):
+                    role = "page_number" if _is_page_number_line(txt) else "running_header"
+                elif y1 <= ph * 0.080 and _is_page_number_line(txt):
                     role = "page_number"
-            elif y0 >= ph * 0.875:
-                if sig in repeating_bot and not CAPTION_START_RE.match(txt):
-                    role = "page_number" if PAGE_NUM_RE.match(txt) else "running_footer"
-                elif y0 >= ph * 0.90 and PAGE_NUM_RE.match(txt):
+            elif y0 >= ph * 0.895:
+                in_rep_bot = any((sig, yb) in repeating_bot_bins for yb in (y_bin - 1, y_bin, y_bin + 1))
+                if in_rep_bot and not CAPTION_START_RE.match(txt):
+                    role = "page_number" if _is_page_number_line(txt) else "running_footer"
+                elif y0 >= ph * 0.905 and _is_page_number_line(txt):
                     role = "page_number"
                 elif num_pages >= 2 and y0 >= ph * 0.91 and len(txt) <= 80 and re.search(r"\bpage\s+\d+\b", txt, re.IGNORECASE):
                     role = "running_footer"
@@ -820,17 +889,109 @@ def _separate_running_elements(pages_data: List[Dict[str, Any]]) -> None:
         pg["content_lines"] = remaining
 
 
-def _separate_footnotes(pg: Dict[str, Any], body_size: float) -> None:
-    """Detect bottom-of-page footnotes using footnote separator rules and/or font/marker cues."""
+def _separate_footnotes(
+    pg: Dict[str, Any],
+    body_size: float,
+    in_references: bool = False,
+    gutters: Optional[List[float]] = None,
+) -> bool:
+    """Detect bottom-of-page footnotes while protecting References sections and table rules.
+
+    Returns updated `in_references` state for subsequent pages.
+    """
     ph = max(1.0, pg["height"])
     pw = max(1.0, pg["width"])
     lines = pg["content_lines"]
+    gutters = gutters or []
+    num_cols = len(gutters) + 1
+    col_width = pw / num_cols
 
-    # Find candidate footnote separator rules in lower 38% of page
-    fn_rules = [
-        r for r in pg.get("horizontal_rules", [])
-        if ph * 0.62 <= r[1] <= ph * 0.93 and 35.0 <= (r[2] - r[0]) <= pw * 0.65
-    ]
+    def _col_of_x(x_center: float) -> int:
+        col = 0
+        for g in gutters:
+            if x_center >= g:
+                col += 1
+        return col
+
+    # Determine per-column left margin for strict left-aligned footnote rule check
+    col_x0s: Dict[int, List[float]] = defaultdict(list)
+    for ln in lines:
+        xc = (ln["bbox"][0] + ln["bbox"][2]) / 2.0
+        col_x0s[_col_of_x(xc)].append(ln["bbox"][0])
+    col_left_edge: Dict[int, float] = {}
+    for c_idx in range(num_cols):
+        xs = sorted(col_x0s.get(c_idx, []))
+        if xs:
+            col_left_edge[c_idx] = xs[max(0, int(len(xs) * 0.15))]
+        else:
+            col_left_edge[c_idx] = gutters[c_idx - 1] if c_idx > 0 else 0.0
+
+    # Detect References & post-References (Appendix) boundaries on this page
+    ref_starts: List[Tuple[int, float]] = []
+    post_ref_starts: List[Tuple[int, float]] = []
+    for ln in sorted(lines, key=lambda x: (x["bbox"][1], x["bbox"][0])):
+        txt = ln["text"].strip()
+        c_idx = _col_of_x((ln["bbox"][0] + ln["bbox"][2]) / 2.0)
+        if REF_HEADING_RE.match(txt):
+            ref_starts.append((c_idx, ln["bbox"][1]))
+        elif POST_REF_HEADING_RE.match(txt) and len(txt) <= 80:
+            post_ref_starts.append((c_idx, ln["bbox"][1]))
+
+    def _is_in_ref_zone(c_idx: int, y0: float) -> bool:
+        if in_references:
+            # Stay in references unless an Appendix/Supplementary heading appeared earlier on this page
+            for pc, py in post_ref_starts:
+                if (c_idx > pc) or (c_idx == pc and y0 >= py - 2.0):
+                    return False
+            return True
+        for rc, ry in ref_starts:
+            in_after_ref = (c_idx > rc) or (c_idx == rc and y0 >= ry - 2.0) or (num_cols == 1 and y0 >= ry - 2.0)
+            if in_after_ref:
+                for pc, py in post_ref_starts:
+                    if (pc > rc or (pc == rc and py > ry)) and ((c_idx > pc) or (c_idx == pc and y0 >= py - 2.0)):
+                        return False
+                return True
+        return False
+
+    next_in_references = in_references
+    if ref_starts:
+        next_in_references = True
+    if post_ref_starts:
+        last_post = max(post_ref_starts)
+        last_ref = max(ref_starts) if ref_starts else (-1, -1.0)
+        if last_post > last_ref:
+            next_in_references = False
+
+    # Also detect dense reference-list pages even if heading was missing or styled differently
+    upper_ref_entries = sum(
+        1 for ln in lines
+        if ln["bbox"][1] < ph * 0.80 and REF_ENTRY_START_RE.match(ln["text"].strip())
+    )
+    page_looks_like_refs = upper_ref_entries >= 3
+
+    # Exclude rules that belong to tables (paired horizontal rules of matching width)
+    all_h_rules = pg.get("horizontal_rules", [])
+    table_rule_indices = set()
+    for i, r1 in enumerate(all_h_rules):
+        for j in range(i + 1, len(all_h_rules)):
+            r2 = all_h_rules[j]
+            if 10.0 <= abs(r2[1] - r1[1]) <= 680.0 and abs(r1[0] - r2[0]) <= 20.0 and abs(r1[2] - r2[2]) <= 20.0:
+                if (r1[2] - r1[0]) >= 80.0:
+                    table_rule_indices.add(i)
+                    table_rule_indices.add(j)
+
+    # Candidate footnote separator rules: lower 38%, left-aligned to column, width <= 0.45 * col_width
+    fn_rules: List[List[float]] = []
+    for idx_r, r in enumerate(all_h_rules):
+        if idx_r in table_rule_indices:
+            continue
+        rw = r[2] - r[0]
+        if not (ph * 0.62 <= r[1] <= ph * 0.93 and 25.0 <= rw <= 0.45 * col_width):
+            continue
+        r_col = _col_of_x((r[0] + r[2]) / 2.0)
+        expected_left = col_left_edge.get(r_col, 0.0)
+        if abs(r[0] - expected_left) <= 25.0:
+            fn_rules.append(r)
 
     footnotes: List[Dict[str, Any]] = []
     remaining: List[Dict[str, Any]] = []
@@ -841,25 +1002,37 @@ def _separate_footnotes(pg: Dict[str, Any], body_size: float) -> None:
         txt = ln["text"].strip()
         sz = float(ln["font_size"])
         is_small = sz <= body_size * 0.88
-        col_bucket = 0 if (x0 + x1) / 2.0 < pw / 2.0 else 1
+        col_bucket = _col_of_x((x0 + x1) / 2.0)
 
-        # Check if directly below a footnote separator rule in its horizontal range
+        # Strictly protect References regions from being stolen as footnotes
+        if _is_in_ref_zone(col_bucket, y0):
+            remaining.append(ln)
+            continue
+        if page_looks_like_refs and REF_ENTRY_START_RE.match(txt):
+            remaining.append(ln)
+            continue
+
+        # Check if directly below a valid left-aligned footnote separator rule in its column
         below_rule = False
         for r in fn_rules:
-            if y0 >= r[1] - 2.0 and y0 <= ph * 0.95:
-                # Line starts within rule horizontal band or same column half
+            r_col = _col_of_x((r[0] + r[2]) / 2.0)
+            if r_col == col_bucket and y0 >= r[1] - 2.0 and y0 <= ph * 0.95:
                 if x0 >= r[0] - 15.0 and x0 <= r[2] + 60.0:
                     below_rule = True
                     break
 
-        starts_fn = bool(FOOTNOTE_START_RE.match(txt)) and not CAPTION_START_RE.match(txt) and not HEADING_START_RE.match(txt)
+        starts_fn = (
+            bool(FOOTNOTE_START_RE.match(txt))
+            and not CAPTION_START_RE.match(txt)
+            and not HEADING_START_RE.match(txt)
+        )
 
         if below_rule and (is_small or starts_fn or in_footnote_by_col.get(col_bucket, False)):
             item = dict(ln)
             item["role"] = "footnote"
             footnotes.append(item)
             in_footnote_by_col[col_bucket] = True
-        elif y0 >= ph * 0.80 and is_small and starts_fn:
+        elif y0 >= ph * 0.80 and is_small and starts_fn and not page_looks_like_refs:
             item = dict(ln)
             item["role"] = "footnote"
             footnotes.append(item)
@@ -873,6 +1046,7 @@ def _separate_footnotes(pg: Dict[str, Any], body_size: float) -> None:
 
     pg["footnote_lines"] = footnotes
     pg["content_lines"] = remaining
+    return next_in_references
 
 
 def _detect_column_gutters(lines: List[Dict[str, Any]], page_width: float) -> List[float]:
@@ -1017,6 +1191,43 @@ def _assign_bands_and_order_lines(
             item["column_index"] = col
         tagged.append(item)
 
+    # Propagate is_spanning=True to short trailing lines directly beneath a spanning block
+    # (prevents truncating the last short line of a full-width Title or Abstract).
+    tagged_y = sorted(tagged, key=lambda x: (x["bbox"][1], x["bbox"][0]))
+    for idx_t, ln in enumerate(tagged_y):
+        if ln["is_spanning"]:
+            continue
+        ly0, ly1 = ln["bbox"][1], ln["bbox"][3]
+        lyc = (ly0 + ly1) / 2.0
+        # Find nearest preceding spanning line above ln
+        prev_span = None
+        for j in range(idx_t - 1, -1, -1):
+            cand = tagged_y[j]
+            if cand["is_spanning"] and cand["bbox"][3] <= ly0 + 2.5:
+                prev_span = cand
+                break
+        if prev_span is None:
+            continue
+        prev_h = max(6.0, prev_span["bbox"][3] - prev_span["bbox"][1])
+        gap = ly0 - prev_span["bbox"][3]
+        if gap > 1.4 * prev_h:
+            continue
+        if abs(float(ln["font_size"]) - float(prev_span["font_size"])) > 1.5:
+            continue
+        if HEADING_START_RE.match(ln["text"].strip()):
+            continue
+        # Ensure no opposite-column line sits at the same Y-level (which would indicate multi-column body)
+        has_parallel_col = any(
+            (other is not ln)
+            and (not other["is_spanning"])
+            and (other["column_index"] != ln["column_index"])
+            and abs(((other["bbox"][1] + other["bbox"][3]) / 2.0) - lyc) <= 1.2 * prev_h
+            for other in tagged_y
+        )
+        if not has_parallel_col:
+            ln["is_spanning"] = True
+            ln["column_index"] = -1
+
     # Sort spanning lines vertically to define Y split boundaries
     spanning_lines = sorted([x for x in tagged if x["is_spanning"]], key=lambda x: (x["bbox"][1], x["bbox"][0]))
     col_lines = [x for x in tagged if not x["is_spanning"]]
@@ -1041,47 +1252,45 @@ def _assign_bands_and_order_lines(
                 span_groups.append({"y0": sl["bbox"][1], "y1": sl["bbox"][3], "lines": [sl]})
 
     # Build alternating vertical bands: [col_band_0, span_0, col_band_1, span_1, ..., col_band_k]
-    result: List[Dict[str, Any]] = []
-    band_idx = 0
+    bands: List[Tuple[float, List[Dict[str, Any]]]] = []
     prev_y = -1e9
+    assigned_ids = set()
 
     for sg in span_groups:
-        # Column lines strictly above this spanning group
         above = [
             cl for cl in col_lines
-            if prev_y <= (cl["bbox"][1] + cl["bbox"][3]) / 2.0 < sg["y0"]
+            if id(cl) not in assigned_ids and prev_y <= (cl["bbox"][1] + cl["bbox"][3]) / 2.0 < sg["y0"]
         ]
         if above:
             above.sort(key=lambda x: (x["column_index"], round(x["bbox"][1], 1), x["bbox"][0]))
-            for ln in above:
-                ln["band_index"] = band_idx
-            result.extend(above)
-            band_idx += 1
+            bands.append((min(x["bbox"][1] for x in above), above))
+            assigned_ids.update(id(x) for x in above)
 
-        # Spanning group itself
         sg_lines = sorted(sg["lines"], key=lambda x: (round(x["bbox"][1], 1), x["bbox"][0]))
-        for ln in sg_lines:
-            ln["band_index"] = band_idx
-        result.extend(sg_lines)
-        band_idx += 1
+        bands.append((sg["y0"], sg_lines))
+        assigned_ids.update(id(x) for x in sg_lines)
         prev_y = sg["y1"]
 
-    # Remaining column lines below the last spanning group
-    below = [cl for cl in col_lines if (cl["bbox"][1] + cl["bbox"][3]) / 2.0 >= prev_y]
+    below = [cl for cl in col_lines if id(cl) not in assigned_ids and (cl["bbox"][1] + cl["bbox"][3]) / 2.0 >= prev_y]
     if below:
         below.sort(key=lambda x: (x["column_index"], round(x["bbox"][1], 1), x["bbox"][0]))
-        for ln in below:
-            ln["band_index"] = band_idx
-        result.extend(below)
+        bands.append((min(x["bbox"][1] for x in below), below))
+        assigned_ids.update(id(x) for x in below)
 
-    # Edge case: any column line whose midpoint fell inside a spanning group's y0..y1
-    seen_ids = {id(x) for x in result}
-    leftovers = [cl for cl in col_lines if id(cl) not in seen_ids]
+    # Edge case: any column line whose midpoint fell inside a spanning group's y0..y1 —
+    # insert at its true Y coordinate instead of dumping at page end!
+    leftovers = [cl for cl in col_lines if id(cl) not in assigned_ids]
     if leftovers:
-        leftovers.sort(key=lambda x: (x["column_index"], round(x["bbox"][1], 1), x["bbox"][0]))
+        leftovers.sort(key=lambda x: (round(x["bbox"][1], 1), x["column_index"], x["bbox"][0]))
         for ln in leftovers:
-            ln["band_index"] = band_idx + 1
-        result.extend(leftovers)
+            bands.append((ln["bbox"][1], [ln]))
+        bands.sort(key=lambda item: item[0])
+
+    result: List[Dict[str, Any]] = []
+    for b_idx, (_by0, blines) in enumerate(bands):
+        for ln in blines:
+            ln["band_index"] = b_idx
+        result.extend(blines)
 
     return result
 
@@ -1403,10 +1612,12 @@ def run_layout_extraction(
     all_footnotes: List[Dict[str, Any]] = []
     pages_summary: List[Dict[str, Any]] = []
 
+    in_references = False
     for pg in pages_data:
         pno = pg["page_pdf_index"]
         pw = pg["width"]
-        _separate_footnotes(pg, body_size)
+        prelim_gutters = _detect_column_gutters(pg["content_lines"], pw) if pg["geometry_available"] else []
+        in_references = _separate_footnotes(pg, body_size, in_references=in_references, gutters=prelim_gutters)
 
         gutters = _detect_column_gutters(pg["content_lines"], pw) if pg["geometry_available"] else []
         ordered_lines = _assign_bands_and_order_lines(pg["content_lines"], gutters, pw)

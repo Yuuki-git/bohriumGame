@@ -25,10 +25,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _common import (
     GREEK_RE,
     MATH_SYMBOL_RE,
+    analyze_garble,
     bbox_overlap_ratio,
     import_pymupdf,
     join_lines_cleanly,
-    read_json,
+    safe_read_json,
     utc_now_iso,
     write_json_atomic,
     write_text_atomic,
@@ -133,8 +134,12 @@ def _is_display_equation(blk: Dict[str, Any]) -> Tuple[bool, Optional[str], str]
     if not txt or len(txt) > 350 or blk["line_count"] > 4:
         return False, None, txt
     if blk["features"].get("equation_number_hint"):
-        hint = blk["features"]["equation_number_hint"]
-        expr = txt.replace(hint, "").strip()
+        hint = str(blk["features"]["equation_number_hint"]).strip()
+        if txt.endswith(hint):
+            expr = txt.removesuffix(hint).strip()
+        else:
+            idx_r = txt.rfind(hint)
+            expr = (txt[:idx_r] + txt[idx_r + len(hint):]).strip() if idx_r >= 0 else txt
         return True, hint, expr
     m = EQ_TRAIL_RE.match(txt)
     if m:
@@ -324,6 +329,10 @@ def _extract_references(ref_blocks: List[Dict[str, Any]]) -> List[Dict[str, Any]
     return refs
 
 
+def _fmt_page_tag(page_idx: Optional[int]) -> str:
+    return f"p{page_idx}" if isinstance(page_idx, int) else "np"
+
+
 def _build_markdown(doc: Dict[str, Any]) -> str:
     """Render clean, structured, provenance-anchored Markdown for both humans and Agents."""
     lines: List[str] = []
@@ -348,7 +357,7 @@ def _build_markdown(doc: Dict[str, Any]) -> str:
         anc = ""
         if meta.get("abstract_anchors"):
             a0 = meta["abstract_anchors"][0]
-            anc = f" `[p{a0['page_pdf_index']}|{a0['block_id']}]`"
+            anc = f" `[{_fmt_page_tag(a0['page_pdf_index'])}|{a0['block_id']}]`"
         lines.append(f"## Abstract{anc}")
         lines.append("")
         lines.append(meta["abstract"])
@@ -368,12 +377,12 @@ def _build_markdown(doc: Dict[str, Any]) -> str:
     for sec in doc.get("sections", []):
         hashes = "#" * min(6, max(2, sec["level"] + 1))
         num_prefix = f"{sec['number']} " if sec.get("number") else ""
-        anc = f"`[p{sec['start_anchor']['page_pdf_index']}|{sec['start_anchor']['block_id']}]`"
+        anc = f"`[{_fmt_page_tag(sec['start_anchor']['page_pdf_index'])}|{sec['start_anchor']['block_id']}]`"
         lines.append(f"{hashes} {num_prefix}{sec['heading']} {anc}")
         lines.append("")
         if sec.get("is_references"):
             for ref in doc.get("references", []):
-                lines.append(f"- {ref['raw_text']} `[p{ref['page_pdf_index']}|{ref['block_ids'][0]}]`")
+                lines.append(f"- {ref['raw_text']} `[{_fmt_page_tag(ref['page_pdf_index'])}|{ref['block_ids'][0]}]`")
             lines.append("")
             continue
 
@@ -392,7 +401,7 @@ def _build_markdown(doc: Dict[str, Any]) -> str:
                     t = tables_by_id.get(tid)
                     if t:
                         cap = t.get("caption") or f"Table ({tid})"
-                        lines.append(f"> **[Table Anchor `{tid}` | p{t['page_pdf_index']}]** {cap}")
+                        lines.append(f"> **[Table Anchor `{tid}` | {_fmt_page_tag(t['page_pdf_index'])}]** {cap}")
                         lines.append("")
                         if t.get("markdown"):
                             lines.append(t["markdown"])
@@ -405,11 +414,11 @@ def _build_markdown(doc: Dict[str, Any]) -> str:
             if bid in eqs_by_block:
                 eq = eqs_by_block[bid]
                 lbl = f" {eq['label']}" if eq.get("label") else ""
-                lines.append(f"$$ {eq['expression']} $$ {lbl} `[p{eq['page_pdf_index']}|{bid}]`")
+                lines.append(f"$$ {eq['expression']} $$ {lbl} `[{_fmt_page_tag(eq['page_pdf_index'])}|{bid}]`")
                 lines.append("")
                 continue
 
-            anchor = f"`[p{b['page_pdf_index']}|{bid}]`"
+            anchor = f"`[{_fmt_page_tag(b['page_pdf_index'])}|{bid}]`"
             cont_note = ""
             if b.get("continued_to"):
                 cont_note = f" *(continues -> `{b['continued_to']}`)*"
@@ -498,6 +507,107 @@ def _build_markdown(doc: Dict[str, Any]) -> str:
     return "\n".join(lines).strip() + "\n"
 
 
+def _promote_high_confidence_ocr_blocks(
+    blocks: List[Dict[str, Any]],
+    ocr_pages: List[Dict[str, Any]],
+    triage: Dict[str, Any],
+    body_size: float,
+) -> List[Dict[str, Any]]:
+    """Convert high-confidence OCR pages (status=='reported') into structured blocks when layout blocks are absent."""
+    if not ocr_pages:
+        return blocks
+
+    page_dims: Dict[int, Tuple[float, float]] = {
+        int(p["page_pdf_index"]): (float(p.get("width") or 595.0), float(p.get("height") or 842.0))
+        for p in triage.get("pages", [])
+        if isinstance(p.get("page_pdf_index"), int)
+    }
+    clean_blocks_by_page: Dict[int, int] = {}
+    for b in blocks:
+        pno = b.get("page_pdf_index")
+        if isinstance(pno, int) and not b.get("features", {}).get("garble", {}).get("is_garbled"):
+            clean_blocks_by_page[pno] = clean_blocks_by_page.get(pno, 0) + 1
+
+    promoted: List[Dict[str, Any]] = []
+    for op in ocr_pages:
+        if op.get("status") != "reported":
+            continue
+        pno = op.get("page_pdf_index")
+        txt = (op.get("text") or "").strip()
+        if not isinstance(pno, int) or not txt:
+            continue
+        if clean_blocks_by_page.get(pno, 0) > 0:
+            continue
+
+        pw, ph = page_dims.get(pno, (595.0, 842.0))
+        raw_paras = [p.strip() for p in re.split(r"\n\s*\n", txt) if p.strip()]
+        # Split top title/heading lines cleanly when Tesseract outputs single-newline separated lines
+        paras: List[str] = []
+        for idx_p, rp in enumerate(raw_paras):
+            sub_lines = [ln.strip() for ln in rp.splitlines() if ln.strip()]
+            if pno == 1 and idx_p == 0 and len(sub_lines) >= 2 and len(sub_lines[0]) <= 160 and not sub_lines[0].endswith("."):
+                paras.append(sub_lines[0])
+                paras.append(" ".join(sub_lines[1:]))
+            else:
+                paras.append(" ".join(sub_lines))
+
+        n_paras = max(1, len(paras))
+        band_h = max(14.0, (ph - 100.0) / n_paras)
+        for idx_b, ptxt in enumerate(paras, start=1):
+            y0 = round(50.0 + (idx_b - 1) * band_h, 2)
+            y1 = round(min(ph - 30.0, y0 + max(12.0, band_h * 0.85)), 2)
+            is_title_cand = (pno == 1 and idx_b == 1 and len(ptxt) <= 180 and not ptxt.endswith("."))
+            is_heading_cand = bool(
+                DECIMAL_HEADING_RE.match(ptxt)
+                or ROMAN_HEADING_RE.match(ptxt)
+                or re.sub(r"[:\.\s]+$", "", ptxt).strip().lower() in KNOWN_UNNUMBERED_HEADINGS
+            )
+            syn_size = round(body_size + 4.0, 2) if is_title_cand else (round(body_size + 1.0, 2) if is_heading_cand else body_size)
+            syn_bold = 1.0 if (is_title_cand or is_heading_cand) else 0.0
+            promoted.append({
+                "block_id": f"p{pno}_ocr_b{idx_b}",
+                "page_pdf_index": pno,
+                "printed_page_label": None,
+                "band_index": 0,
+                "column_index": 0,
+                "is_spanning": True,
+                "role": "body",
+                "bbox": [36.0, y0, round(pw - 36.0, 2), y1],
+                "line_count": max(1, len(ptxt.splitlines())),
+                "text": ptxt,
+                "raw_text": ptxt,
+                "font_stats": {
+                    "avg_size": syn_size,
+                    "max_size": syn_size,
+                    "min_size": syn_size,
+                    "bold_ratio": syn_bold,
+                    "italic_ratio": 0.0,
+                    "dominant_font": "ocr_synthesized",
+                },
+                "features": {
+                    "has_script": False,
+                    "has_math_symbols": bool(MATH_SYMBOL_RE.search(ptxt)),
+                    "has_greek": bool(GREEK_RE.search(ptxt)),
+                    "equation_number_hint": None,
+                    "garble": analyze_garble(ptxt),
+                },
+                "continued_from": None,
+                "continued_to": None,
+                "provenance": {
+                    "backend": op.get("engine") or "ocr",
+                    "geometry_available": False,
+                    "status": "reported",
+                    "ocr_confidence": op.get("mean_confidence"),
+                },
+            })
+
+    if not promoted:
+        return blocks
+    merged = blocks + promoted
+    merged.sort(key=lambda b: (b["page_pdf_index"] if isinstance(b.get("page_pdf_index"), int) else 0, b.get("band_index", 0), b.get("column_index", 0)))
+    return merged
+
+
 def run_structure_build(
     triage_path: Path,
     layout_path: Path,
@@ -509,13 +619,19 @@ def run_structure_build(
     render_equation_crops: bool = True,
 ) -> Dict[str, Any]:
     ts = utc_now_iso()
-    triage = read_json(triage_path)
-    layout = read_json(layout_path)
-    tables_doc = read_json(tables_path) if tables_path and tables_path.is_file() else {"tables": [], "stitched_tables": []}
-    ocr_doc = read_json(ocr_path) if ocr_path and ocr_path.is_file() else {"pages": []}
+    t_loaded, _ = safe_read_json(triage_path)
+    l_loaded, _ = safe_read_json(layout_path)
+    tb_loaded, _ = safe_read_json(tables_path)
+    o_loaded, _ = safe_read_json(ocr_path)
+
+    triage = t_loaded if isinstance(t_loaded, dict) else {"readable": False, "pages": [], "summary": {}}
+    layout = l_loaded if isinstance(l_loaded, dict) else {"blocks": [], "pages": []}
+    tables_doc = tb_loaded if isinstance(tb_loaded, dict) else {"tables": [], "stitched_tables": []}
+    ocr_doc = o_loaded if isinstance(o_loaded, dict) else {"pages": []}
 
     body_size = float(layout.get("body_font_size") or 10.0)
     blocks: List[Dict[str, Any]] = [dict(b) for b in layout.get("blocks", [])]
+    blocks = _promote_high_confidence_ocr_blocks(blocks, ocr_doc.get("pages", []), triage, body_size)
     tables: List[Dict[str, Any]] = tables_doc.get("tables", [])
     stitched_tables: List[Dict[str, Any]] = tables_doc.get("stitched_tables", [])
 
@@ -566,32 +682,33 @@ def run_structure_build(
             pno = b["page_pdf_index"]
             txt = b["text"].strip()
 
-            # Captions registry
-            m_fig = FIG_CAPTION_RE.match(txt)
-            if m_fig:
-                b["role"] = "figure_caption"
-                figure_captions.append({
-                    "caption_id": f"fig_cap_{len(figure_captions) + 1}",
-                    "figure_number": m_fig.group(1),
-                    "page_pdf_index": pno,
-                    "printed_page_label": b.get("printed_page_label"),
-                    "block_id": bid,
-                    "bbox": b["bbox"],
-                    "text": txt,
-                })
-            else:
-                m_tab = TAB_CAPTION_RE.match(txt)
-                if m_tab:
-                    b["role"] = "table_caption"
-                    table_captions.append({
-                        "caption_id": f"tab_cap_{len(table_captions) + 1}",
-                        "table_number": m_tab.group(1),
+            # Captions registry (never reclassify table_cell blocks as figure/table captions)
+            if b.get("role") != "table_cell":
+                m_fig = FIG_CAPTION_RE.match(txt)
+                if m_fig:
+                    b["role"] = "figure_caption"
+                    figure_captions.append({
+                        "caption_id": f"fig_cap_{len(figure_captions) + 1}",
+                        "figure_number": m_fig.group(1),
                         "page_pdf_index": pno,
                         "printed_page_label": b.get("printed_page_label"),
                         "block_id": bid,
                         "bbox": b["bbox"],
                         "text": txt,
                     })
+                else:
+                    m_tab = TAB_CAPTION_RE.match(txt)
+                    if m_tab:
+                        b["role"] = "table_caption"
+                        table_captions.append({
+                            "caption_id": f"tab_cap_{len(table_captions) + 1}",
+                            "table_number": m_tab.group(1),
+                            "page_pdf_index": pno,
+                            "printed_page_label": b.get("printed_page_label"),
+                            "block_id": bid,
+                            "bbox": b["bbox"],
+                            "text": txt,
+                        })
 
             if bid in consumed_meta_ids:
                 continue

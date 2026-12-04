@@ -28,7 +28,7 @@ from _common import (
     import_optional,
     import_pymupdf,
     normalize_text,
-    read_json,
+    safe_read_json,
     utc_now_iso,
     write_json_atomic,
 )
@@ -59,6 +59,8 @@ def _render_page_png(pdf_path: Path, page_no: int, out_png: Path, dpi: int, back
             [pdftoppm, "-png", "-r", str(dpi), "-f", str(page_no), "-l", str(page_no), "-singlefile", str(pdf_path), str(prefix)],
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=60,
             check=False,
         )
@@ -157,11 +159,11 @@ def _run_tesseract_tsv(image_path: Path, lang: str, tesseract_bin: Optional[str]
     """Run Tesseract in TSV mode and return text + word-level confidence metrics."""
     if tesseract_bin:
         cmd = [tesseract_bin, str(image_path), "stdout", "-l", lang, "--oem", "3", "--psm", "6", "tsv"]
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=120, check=False)
+        proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120, check=False)
         if proc.returncode != 0 and "+" in lang:
             # Retry with eng only if secondary language pack missing
             cmd = [tesseract_bin, str(image_path), "stdout", "-l", "eng", "--oem", "3", "--psm", "6", "tsv"]
-            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=120, check=False)
+            proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120, check=False)
         if proc.returncode != 0:
             return {"ok": False, "error": (proc.stderr or proc.stdout).strip()[:300]}
         tsv_text = proc.stdout
@@ -240,7 +242,8 @@ def run_ocr_fallback(
 ) -> Dict[str, Any]:
     ts = utc_now_iso()
     backends = detect_backends()
-    triage = read_json(triage_path)
+    loaded_triage, triage_err = safe_read_json(triage_path)
+    triage = loaded_triage if isinstance(loaded_triage, dict) else {"readable": False, "error": triage_err or "Missing triage report."}
     crops_dir.mkdir(parents=True, exist_ok=True)
 
     if not triage.get("readable"):

@@ -33,18 +33,162 @@ from _common import (
     import_pymupdf,
     normalize_text,
     parse_page_spec,
-    read_json,
     round_bbox,
+    safe_read_json,
     utc_now_iso,
     write_json_atomic,
 )
+from layout_extractor import _build_line_from_spans
 
 TABLE_CAPTION_RE = re.compile(
     r"^\s*(?:Table|Tab\.|表)\s*([A-Za-z]?\d+[A-Za-z]?)\b(.*)",
     re.IGNORECASE,
 )
+FIG_CAPTION_RE = re.compile(
+    r"^\s*(?:Figure|Fig\.|Scheme|Algorithm|Chart|图)\s*([A-Za-z]?\d+[A-Za-z]?)\b",
+    re.IGNORECASE,
+)
+SECTION_BREAK_RE = re.compile(
+    r"^\s*(?:(?:\d+(?:\.\d+){0,2}\.?|[IVXLCDM]+\.)\s+[A-Z]|"
+    r"(?:Abstract|Introduction|Background|Methods?|Materials?\s+and\s+Methods?|"
+    r"Results?(?:\s+and\s+Discussion)?|Discussion|Conclusions?|References|Bibliography|Appendix|"
+    r"摘要|引言|方法|实验|结果|讨论|结论|参考文献)\s*:?\s*$)",
+    re.IGNORECASE,
+)
 CONTINUED_RE = re.compile(r"\b(?:continued|cont\.?|cont'd)\b|续表|（续）|\(续\)", re.IGNORECASE)
 TABLE_NOTE_RE = re.compile(r"^\s*(?:Notes?:|Note\.|\*{1,3}|†|‡|§|[a-d]\s+[A-Z]|注[:：])", re.IGNORECASE)
+
+
+def _extract_rich_spans(page: Any, clip_rect: Any, cell_box: Optional[List[float]] = None) -> List[Dict[str, Any]]:
+    """Extract spans with font/baseline/superscript metadata for script-faithful cell formatting."""
+    raw_dict = page.get_text("dict", clip=clip_rect)
+    spans: List[Dict[str, Any]] = []
+    for blk in raw_dict.get("blocks", []):
+        if blk.get("type") != 0:
+            continue
+        for ln in blk.get("lines", []):
+            for sp in ln.get("spans", []):
+                txt = sp.get("text", "")
+                if not txt or not txt.strip():
+                    continue
+                sb = [float(v) for v in sp["bbox"]]
+                if cell_box is not None:
+                    x0, y0, x1, y1 = cell_box
+                    sxc = (sb[0] + sb[2]) / 2.0
+                    syc = (sb[1] + sb[3]) / 2.0
+                    if not ((x0 - 1.5 <= sxc <= x1 + 1.5) and (y0 - 2.0 <= syc <= y1 + 2.0)):
+                        continue
+                flags = int(sp.get("flags", 0))
+                font = str(sp.get("font", ""))
+                fl_low = font.lower()
+                origin = sp.get("origin")
+                baseline = float(origin[1]) if origin and len(origin) >= 2 else sb[3]
+                spans.append({
+                    "text": txt,
+                    "bbox": sb,
+                    "size": float(sp.get("size", 10.0)),
+                    "font": font,
+                    "flags": flags,
+                    "is_bold": bool(flags & 16) or any(k in fl_low for k in ("bold", "medi", "demi", "cmbx")),
+                    "is_italic": bool(flags & 2) or any(k in fl_low for k in ("italic", "oblique", "cmti")),
+                    "is_superscript": bool(flags & 1),
+                    "baseline": baseline,
+                })
+    return spans
+
+
+def _cluster_spans_to_rows_script_aware(spans: List[Dict[str, Any]]) -> List[List[Dict[str, Any]]]:
+    """Cluster spans into visual rows while keeping small super/subscripts attached to their parent row."""
+    if not spans:
+        return []
+    sizes = sorted(float(s["size"]) for s in spans)
+    med_size = sizes[len(sizes) // 2] if sizes else 10.0
+    normal_spans = [
+        s for s in spans
+        if not ((float(s["size"]) <= med_size * 0.84 or s.get("is_superscript")) and len(s["text"].strip()) <= 12)
+    ]
+    script_spans = [s for s in spans if s not in normal_spans]
+    if not normal_spans:
+        normal_spans = list(spans)
+        script_spans = []
+
+    normal_spans.sort(key=lambda s: ((s["bbox"][1] + s["bbox"][3]) / 2.0, s["bbox"][0]))
+    rows: List[List[Dict[str, Any]]] = []
+    for sp in normal_spans:
+        yc = (sp["bbox"][1] + sp["bbox"][3]) / 2.0
+        sh = max(5.0, sp["bbox"][3] - sp["bbox"][1])
+        placed = False
+        for rlist in rows:
+            ryc = sum((x["bbox"][1] + x["bbox"][3]) / 2.0 for x in rlist) / len(rlist)
+            rh = max(5.0, max((x["bbox"][3] - x["bbox"][1]) for x in rlist))
+            if abs(yc - ryc) <= max(sh, rh) * 0.55:
+                rlist.append(sp)
+                placed = True
+                break
+        if not placed:
+            rows.append([sp])
+
+    for sp in script_spans:
+        yc = (sp["bbox"][1] + sp["bbox"][3]) / 2.0
+        best_r = None
+        best_d = 1e9
+        for rlist in rows:
+            ryc = sum((x["bbox"][1] + x["bbox"][3]) / 2.0 for x in rlist) / len(rlist)
+            rh = max(6.0, max((x["bbox"][3] - x["bbox"][1]) for x in rlist))
+            d = abs(yc - ryc)
+            if d <= rh * 0.80 and d < best_d:
+                best_d = d
+                best_r = rlist
+        if best_r is not None:
+            best_r.append(sp)
+        else:
+            rows.append([sp])
+
+    rows.sort(key=lambda rl: sum((x["bbox"][1] + x["bbox"][3]) / 2.0 for x in rl) / len(rl))
+    return rows
+
+
+def _gap_has_prose_or_heading(page: Any, x0: float, y_top: float, x1: float, y_bot: float, has_mid_or_bot: bool) -> bool:
+    """Check if the vertical strip between two horizontal rules contains a caption, heading, or narrative prose."""
+    if y_bot - y_top < 8.0:
+        return False
+    pymupdf = import_pymupdf()
+    clip = pymupdf.Rect(max(0.0, x0 - 10.0), y_top + 1.0, x1 + 10.0, y_bot - 1.0)
+    spans = _extract_rich_spans(page, clip)
+    if not spans:
+        return False
+    rows = _cluster_spans_to_rows_script_aware(spans)
+    rule_w = max(80.0, x1 - x0)
+    prose_line_count = 0
+    for rlist in rows:
+        rlist.sort(key=lambda s: s["bbox"][0])
+        line_txt = _build_line_from_spans(rlist)["text"].strip()
+        if not line_txt:
+            continue
+        # Any table or figure caption inside the gap marks a definite table boundary
+        if TABLE_CAPTION_RE.match(line_txt) or FIG_CAPTION_RE.match(line_txt):
+            return True
+        if has_mid_or_bot and SECTION_BREAK_RE.match(line_txt) and len(line_txt) <= 100:
+            # Verify heading isn't a multi-column table row (check max horizontal gap between spans)
+            max_gap = max(
+                (rlist[k + 1]["bbox"][0] - rlist[k]["bbox"][2] for k in range(len(rlist) - 1)),
+                default=0.0,
+            )
+            if max_gap <= 14.0:
+                return True
+        # Detect narrative prose lines (wide single continuous text flow with no column gaps)
+        if has_mid_or_bot:
+            line_w = max(s["bbox"][2] for s in rlist) - min(s["bbox"][0] for s in rlist)
+            max_gap = max(
+                (rlist[k + 1]["bbox"][0] - rlist[k]["bbox"][2] for k in range(len(rlist) - 1)),
+                default=0.0,
+            )
+            if line_w >= rule_w * 0.60 and max_gap <= 14.0 and len(line_txt) >= 55 and len(line_txt.split()) >= 8:
+                if not TABLE_NOTE_RE.match(line_txt):
+                    prose_line_count += 1
+                    if prose_line_count >= 2:
+                        return True
+    return False
 
 
 def _clean_cell_text(val: Any) -> str:
@@ -292,12 +436,13 @@ def _detect_booktabs_tables_pymupdf(
             dedup_rules.append(list(r))
 
     # Group horizontal rules with compatible X-ranges into candidate table envelopes
+    # Relax max table height (up to 80% of page / 680pt) while splitting on captions, headings, or prose.
+    max_booktabs_vdist = min(ph * 0.80, 680.0)
     groups: List[List[List[float]]] = []
     used = [False] * len(dedup_rules)
     for i, r0 in enumerate(dedup_rules):
         if used[i]:
             continue
-        w0 = r0[2] - r0[0]
         grp = [r0]
         used[i] = True
         for j in range(i + 1, len(dedup_rules)):
@@ -308,7 +453,9 @@ def _detect_booktabs_tables_pymupdf(
             same_span = abs(rj[0] - r0[0]) <= 25.0 and abs(rj[2] - r0[2]) <= 25.0
             is_cmidrule = rj[0] >= r0[0] - 8.0 and rj[2] <= r0[2] + 8.0 and (rj[2] - rj[0]) >= 30.0
             v_dist = rj[1] - grp[-1][1]
-            if (same_span or is_cmidrule) and 8.0 <= v_dist <= 260.0:
+            if (same_span or is_cmidrule) and 8.0 <= v_dist <= max_booktabs_vdist:
+                if _gap_has_prose_or_heading(page, r0[0], grp[-1][3], r0[2], rj[1], has_mid_or_bot=(len(grp) >= 2)):
+                    break
                 grp.append(rj)
                 used[j] = True
         # Require at least 2 full-span rules (top and bottom)
@@ -334,56 +481,40 @@ def _detect_booktabs_tables_pymupdf(
         if any(bbox_overlap_ratio(cand_box, eb) >= 0.45 or bbox_overlap_ratio(eb, cand_box) >= 0.45 for eb in existing_boxes):
             continue
 
-        # Extract spans inside the rule envelope
+        # Extract rich spans inside the rule envelope (preserving superscripts/subscripts)
         clip_rect = import_pymupdf().Rect(*cand_box)
-        raw_dict = page.get_text("dict", clip=clip_rect)
-        spans: List[Dict[str, Any]] = []
-        for blk in raw_dict.get("blocks", []):
-            if blk.get("type") != 0:
-                continue
-            for ln in blk.get("lines", []):
-                for sp in ln.get("spans", []):
-                    t = normalize_text(sp.get("text", ""), sp.get("font", "")).strip()
-                    if t:
-                        spans.append({"text": t, "bbox": [float(v) for v in sp["bbox"]]})
+        spans = _extract_rich_spans(page, clip_rect)
 
         if len(spans) < 4:
             continue
 
-        # Cluster spans into visual rows by Y-center
-        spans.sort(key=lambda s: ((s["bbox"][1] + s["bbox"][3]) / 2.0, s["bbox"][0]))
-        rows_spans: List[List[Dict[str, Any]]] = []
-        for sp in spans:
-            yc = (sp["bbox"][1] + sp["bbox"][3]) / 2.0
-            sh = max(5.0, sp["bbox"][3] - sp["bbox"][1])
-            placed = False
-            for rlist in rows_spans:
-                ryc = sum((x["bbox"][1] + x["bbox"][3]) / 2.0 for x in rlist) / len(rlist)
-                if abs(yc - ryc) <= sh * 0.55:
-                    rlist.append(sp)
-                    placed = True
-                    break
-            if not placed:
-                rows_spans.append([sp])
+        # Cluster spans into visual rows (script-aware so 10^{5} / H_{2}O stay on one row)
+        rows_spans = _cluster_spans_to_rows_script_aware(spans)
 
         if len(rows_spans) < 2:
             continue
 
-        # Group horizontally adjacent spans on the same row into cell tokens (gap <= 7pt)
+        # Group horizontally adjacent spans on the same row into cell tokens (gap <= 7.5pt)
+        # and format each cell token via _build_line_from_spans for super/subscript fidelity.
         row_tokens: List[List[Dict[str, Any]]] = []
         for rlist in rows_spans:
             rlist.sort(key=lambda s: s["bbox"][0])
-            toks: List[Dict[str, Any]] = []
+            tok_groups: List[List[Dict[str, Any]]] = []
             for sp in rlist:
-                if toks:
-                    gap = sp["bbox"][0] - toks[-1]["bbox"][2]
+                if tok_groups:
+                    prev_x1 = max(x["bbox"][2] for x in tok_groups[-1])
+                    gap = sp["bbox"][0] - prev_x1
                     if gap <= 7.5:
-                        sep = " " if (gap > 1.8 and not toks[-1]["text"].endswith(" ") and not sp["text"].startswith(" ")) else ""
-                        toks[-1]["text"] += sep + sp["text"]
-                        toks[-1]["bbox"] = bbox_union([toks[-1]["bbox"], sp["bbox"]])
+                        tok_groups[-1].append(sp)
                         continue
-                toks.append({"text": sp["text"], "bbox": list(sp["bbox"])})
-            row_tokens.append(toks)
+                tok_groups.append([sp])
+            toks: List[Dict[str, Any]] = []
+            for tg in tok_groups:
+                built = _build_line_from_spans(tg)
+                if built["text"]:
+                    toks.append({"text": built["text"], "bbox": built["bbox"]})
+            if toks:
+                row_tokens.append(toks)
 
         # Determine header_rows from midrule Y position (rule between top and bottom rules)
         midrules = [g for g in full_rules[1:-1] if (g[1] - ty0) <= (ty1 - ty0) * 0.55]
@@ -489,10 +620,10 @@ def _detect_booktabs_tables_pymupdf(
 
 
 def _extract_cell_text_from_spans(page: Any, cell_box: List[float]) -> str:
-    """Extract cell text directly from PDF spans inside cell_box.
+    """Extract cell text directly from PDF spans inside cell_box with superscript/subscript fidelity.
 
-    Avoids PyMuPDF Table.extract()'s char-level y-sorting bug that scrambles
-    decimal points and hyphens (e.g. turning '0.96' into '096 .' or 'F1 Score' into 'F1Score').
+    Avoids PyMuPDF Table.extract()'s char-level y-sorting bug and preserves notations like
+    10^{5} and H_{2}O by reusing layout_extractor._build_line_from_spans.
     """
     pymupdf = import_pymupdf()
     x0, y0, x1, y1 = cell_box
@@ -500,54 +631,14 @@ def _extract_cell_text_from_spans(page: Any, cell_box: List[float]) -> str:
         return ""
     # Slight vertical padding to include descenders/ascenders while keeping span centers inside cell
     clip = pymupdf.Rect(x0 - 0.5, y0 - 1.5, x1 + 0.5, y1 + 1.5)
-    raw_dict = page.get_text("dict", clip=clip)
-    spans: List[Dict[str, Any]] = []
-    for blk in raw_dict.get("blocks", []):
-        if blk.get("type") != 0:
-            continue
-        for ln in blk.get("lines", []):
-            for sp in ln.get("spans", []):
-                txt = normalize_text(sp.get("text", ""), sp.get("font", ""))
-                if not txt.strip():
-                    continue
-                sb = [float(v) for v in sp["bbox"]]
-                sxc = (sb[0] + sb[2]) / 2.0
-                syc = (sb[1] + sb[3]) / 2.0
-                if (x0 - 1.5 <= sxc <= x1 + 1.5) and (y0 - 2.0 <= syc <= y1 + 2.0):
-                    spans.append({"text": txt, "bbox": sb})
+    spans = _extract_rich_spans(page, clip, cell_box=cell_box)
     if not spans:
         return ""
 
-    # Group spans into visual lines within the cell
-    spans.sort(key=lambda s: ((s["bbox"][1] + s["bbox"][3]) / 2.0, s["bbox"][0]))
-    line_groups: List[List[Dict[str, Any]]] = []
-    for sp in spans:
-        yc = (sp["bbox"][1] + sp["bbox"][3]) / 2.0
-        sh = max(5.0, sp["bbox"][3] - sp["bbox"][1])
-        placed = False
-        for lg in line_groups:
-            lyc = sum((x["bbox"][1] + x["bbox"][3]) / 2.0 for x in lg) / len(lg)
-            if abs(yc - lyc) <= sh * 0.55:
-                lg.append(sp)
-                placed = True
-                break
-        if not placed:
-            line_groups.append([sp])
-
+    line_groups = _cluster_spans_to_rows_script_aware(spans)
     line_strs: List[str] = []
     for lg in line_groups:
-        lg.sort(key=lambda s: s["bbox"][0])
-        parts: List[str] = []
-        prev_x1: Optional[float] = None
-        for sp in lg:
-            t = sp["text"]
-            if prev_x1 is not None:
-                gap = sp["bbox"][0] - prev_x1
-                if gap > 1.8 and parts and not parts[-1].endswith(" ") and not t.startswith(" "):
-                    parts.append(" ")
-            parts.append(t)
-            prev_x1 = sp["bbox"][2]
-        s_line = re.sub(r"[ \t]+", " ", "".join(parts)).strip()
+        s_line = _build_line_from_spans(lg)["text"].strip()
         if s_line:
             line_strs.append(s_line)
     return " ".join(line_strs).strip()
@@ -837,6 +928,16 @@ def _stitch_continued_tables(
                 [c.strip().lower() for c in combined_matrix[r]]
                 for r in range(min(header_rows, len(combined_matrix)))
             ]
+            # Preserve maximum column count across all segments without silently truncating wider rows
+            target_cols = max(
+                [len(r) for r in combined_matrix]
+                + [len(r) for seg in chain[1:] for r in seg.get("matrix", [])],
+                default=0,
+            )
+            combined_matrix = [
+                list(r) + [""] * max(0, target_cols - len(r))
+                for r in combined_matrix
+            ]
             for seg in chain[1:]:
                 seg_mat = seg["matrix"]
                 skip = 0
@@ -847,10 +948,8 @@ def _stitch_continued_tables(
                     ]
                     if seg_hdr_sig == base_hdr_sig:
                         skip = len(base_hdr_sig)
-                # Normalize column count if slightly different
-                target_cols = len(combined_matrix[0]) if combined_matrix else seg["col_count"]
                 for row in seg_mat[skip:]:
-                    padded = list(row[:target_cols]) + [""] * max(0, target_cols - len(row))
+                    padded = list(row) + [""] * max(0, target_cols - len(row))
                     combined_matrix.append(padded)
 
             clean_mat, cells = _build_cells_from_matrix(
@@ -892,7 +991,8 @@ def run_table_extraction(
     ts = utc_now_iso()
     backends = detect_backends()
 
-    layout_data: Dict[str, Any] = read_json(layout_path) if layout_path and layout_path.is_file() else {}
+    loaded_layout, _ = safe_read_json(layout_path)
+    layout_data: Dict[str, Any] = loaded_layout if isinstance(loaded_layout, dict) else {}
     blocks_by_page: Dict[int, List[Dict[str, Any]]] = {}
     for b in layout_data.get("blocks", []):
         blocks_by_page.setdefault(b["page_pdf_index"], []).append(b)
@@ -907,6 +1007,8 @@ def run_table_extraction(
     page_heights: Dict[int, float] = {}
     backend_used = "none"
     error_msg: Optional[str] = None
+    pymupdf_ok = False
+    password_blocked = False
 
     if pymupdf is not None:
         backend_used = "pymupdf"
@@ -914,6 +1016,7 @@ def run_table_extraction(
             doc = pymupdf.open(str(pdf_path))
             if doc.needs_pass and not doc.authenticate(""):
                 doc.close()
+                password_blocked = True
                 raise RuntimeError("PDF is password-protected.")
             try:
                 selected = parse_page_spec(page_spec, len(doc))
@@ -933,12 +1036,17 @@ def run_table_extraction(
                         render_crops=render_crops,
                     )
                     all_tables.extend(page_tables)
+                pymupdf_ok = True
             finally:
                 doc.close()
         except Exception as exc:
             error_msg = str(exc)
-    elif pdfplumber is not None:
+
+    # Fall back to pdfplumber when pymupdf is absent or failed (and PDF is not password-locked)
+    if not pymupdf_ok and not password_blocked and pdfplumber is not None:
         backend_used = "pdfplumber"
+        all_tables = []
+        page_heights = {}
         try:
             with pdfplumber.open(str(pdf_path)) as pdf:
                 selected = parse_page_spec(page_spec, len(pdf.pages))
@@ -958,9 +1066,10 @@ def run_table_extraction(
                         render_crops=False,
                     )
                     all_tables.extend(page_tables)
+            error_msg = None
         except Exception as exc:
-            error_msg = str(exc)
-    else:
+            error_msg = f"pymupdf({error_msg}); pdfplumber({exc})" if error_msg else str(exc)
+    elif pymupdf is None and pdfplumber is None:
         error_msg = "No table-capable PDF backend (pymupdf or pdfplumber) available."
 
     stitched = _stitch_continued_tables(all_tables, page_heights)
