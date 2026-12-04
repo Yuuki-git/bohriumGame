@@ -290,9 +290,17 @@ def bootstrap_case(
     if not input_inventory:
         uncertainties.append("Input directory contained no files at bootstrap time.")
 
+    early_parse_status = (
+        "failed"
+        if not input_inventory
+        else ("partial" if (case_data.get("parse_error") or not project_files) else "ok")
+    )
+    early_case_status = "partial" if toolchain["compiler_available"] else "blocked"
     early_payload: Dict[str, Any] = {
         "case_id": case_id,
-        "status": "partial" if toolchain["compiler_available"] else "blocked",
+        "status": early_case_status,
+        "parse_status": early_parse_status,
+        "case_status": early_case_status,
         "stage": "bootstrapped",
         "task_mode": task_mode,
         "summary": (
@@ -303,6 +311,8 @@ def bootstrap_case(
         "sources": [item["path"] for item in input_inventory],
         "change_records": [],
         "uncertainties": uncertainties,
+        "uncertainty": list(uncertainties),
+        "missing_information": list(uncertainties),
         "manual_review_items": [
             "Initial checkpoint created before compilation and repair loop; final verification pending."
         ],

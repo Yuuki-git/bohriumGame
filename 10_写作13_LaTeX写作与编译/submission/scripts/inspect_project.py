@@ -133,8 +133,28 @@ def extract_graphicspath_dirs(uncommented: str) -> List[str]:
     return dirs
 
 
-def parse_colspec_count(colspec: str) -> Optional[int]:
-    """Expand *{N}{spec} and count effective tabular columns (supports l,c,r,p,m,b,X,Y,S,w,W,D)."""
+def extract_custom_columntypes(uncommented_texts: List[str]) -> Dict[str, int]:
+    """Extract custom tabular column types declared via \\newcolumntype{<ch>}[<nargs>]{<def>}."""
+    custom: Dict[str, int] = {}
+    pat = re.compile(r"\\newcolumntype\s*\{\s*([^}\s])\s*\}")
+    for txt in uncommented_texts:
+        n = len(txt)
+        for m in pat.finditer(txt):
+            ch = m.group(1)
+            idx = m.end()
+            while idx < n and txt[idx].isspace():
+                idx += 1
+            nargs = 0
+            if idx < n and txt[idx] == "[":
+                opt_val, idx = extract_bracket_group(txt, idx)
+                if opt_val and opt_val.strip().isdigit():
+                    nargs = int(opt_val.strip())
+            custom[ch] = nargs
+    return custom
+
+
+def parse_colspec_count(colspec: str, custom_coltypes: Optional[Dict[str, int]] = None) -> Optional[int]:
+    """Expand *{N}{spec} and count effective tabular columns (supports standard & \\newcolumntype specs)."""
     s = colspec
     for _ in range(8):
         m = re.search(r"\*\s*\{\s*(\d+)\s*\}\s*\{", s)
@@ -166,6 +186,16 @@ def parse_colspec_count(colspec: str) -> Optional[int]:
                 _, i = extract_brace_group(s, j)
                 continue
             i += 1
+            continue
+        if custom_coltypes and ch in custom_coltypes:
+            cols += 1
+            j = i + 1
+            for _ in range(custom_coltypes[ch]):
+                while j < n and s[j].isspace():
+                    j += 1
+                if j < n and s[j] == "{":
+                    _, j = extract_brace_group(s, j)
+            i = j
             continue
         if ch in "pmb":
             cols += 1
@@ -309,9 +339,15 @@ RULE_PREFIX_RE = re.compile(
 )
 
 
-def check_tabular_environments(rel_file: str, uncommented: str) -> List[Dict[str, Any]]:
+def check_tabular_environments(
+    rel_file: str,
+    uncommented: str,
+    custom_coltypes: Optional[Dict[str, int]] = None,
+) -> List[Dict[str, Any]]:
     """Check column count parity for every row of tabular/tabular*/tabularx/longtable."""
     hazards: List[Dict[str, Any]] = []
+    merged_coltypes: Dict[str, int] = dict(custom_coltypes or {})
+    merged_coltypes.update(extract_custom_columntypes([uncommented]))
     begin_pat = re.compile(r"\\begin\s*\{\s*(tabular\*?|tabularx|longtable)\s*\}")
 
     pos = 0
@@ -343,7 +379,7 @@ def check_tabular_environments(rel_file: str, uncommented: str) -> List[Dict[str
             colspec, idx = extract_brace_group(uncommented, idx)
 
         if colspec is not None:
-            declared_cols = parse_colspec_count(colspec)
+            declared_cols = parse_colspec_count(colspec, custom_coltypes=merged_coltypes)
             if declared_cols:
                 body = uncommented[idx : m_end.start()]
                 base_line = line_number_at(uncommented, idx)
@@ -387,7 +423,7 @@ def check_tabular_environments(rel_file: str, uncommented: str) -> List[Dict[str
                         mc_extra += max(0, int(mc.group(1)) - 1)
 
                     eff_cols = 1 + amps + mc_extra
-                    if eff_cols != declared_cols:
+                    if eff_cols > declared_cols:
                         hazards.append(
                             {
                                 "code": "E07_TABULAR_ALIGNMENT_OR_COLSPEC",
@@ -397,11 +433,29 @@ def check_tabular_environments(rel_file: str, uncommented: str) -> List[Dict[str
                                 "snippet": cleaned_strip.splitlines()[0][:120],
                                 "message": (
                                     f"Row in '{env_name}' has {eff_cols} effective column(s), "
-                                    f"but column specification '{{{colspec}}}' declares {declared_cols}."
+                                    f"exceeding column specification '{{{colspec}}}' ({declared_cols})."
                                 ),
                                 "suggested_fix": (
                                     "Match '&' cell separators (and \\multicolumn spans) to the declared column count, "
                                     "and check the previous line for an unescaped '%' eating '\\\\' or '&'."
+                                ),
+                            }
+                        )
+                    elif eff_cols < declared_cols:
+                        hazards.append(
+                            {
+                                "code": "E07_TABULAR_ALIGNMENT_OR_COLSPEC",
+                                "severity": "warning",
+                                "file": rel_file,
+                                "line": r_line,
+                                "snippet": cleaned_strip.splitlines()[0][:120],
+                                "message": (
+                                    f"Row in '{env_name}' has {eff_cols} effective column(s), "
+                                    f"fewer than column specification '{{{colspec}}}' ({declared_cols}) (valid for group/summary rows)."
+                                ),
+                                "suggested_fix": (
+                                    "If unintentional, verify '&' separators or check whether an unescaped '%' truncated the row; "
+                                    "otherwise this shorter row is valid LaTeX."
                                 ),
                             }
                         )
@@ -484,7 +538,13 @@ def parse_bib_file(bib_path: Path, rel_bib: str) -> Tuple[Set[str], List[Dict[st
     return keys, hazards
 
 
-def scan_tex_hazards(rel_file: str, raw_text: str, uncommented: str, is_sty_or_cls: bool = False) -> List[Dict[str, Any]]:
+def scan_tex_hazards(
+    rel_file: str,
+    raw_text: str,
+    uncommented: str,
+    is_sty_or_cls: bool = False,
+    custom_coltypes: Optional[Dict[str, int]] = None,
+) -> List[Dict[str, Any]]:
     """Run static AST/token hazard checks on a single .tex file."""
     hazards: List[Dict[str, Any]] = []
     if is_sty_or_cls:
@@ -696,7 +756,7 @@ def scan_tex_hazards(rel_file: str, raw_text: str, uncommented: str, is_sty_or_c
         )
 
     # 5. Tabular column parity
-    hazards.extend(check_tabular_environments(rel_file, clean_no_verb))
+    hazards.extend(check_tabular_environments(rel_file, clean_no_verb, custom_coltypes=custom_coltypes))
 
     # 6. Abusive \resizebox shrinking check
     for rb in extract_macro_calls(clean_no_verb, ["resizebox"], num_args=2):
@@ -1267,6 +1327,16 @@ def inspect_project(
             if cand_dir.exists() and cand_dir.is_dir() and cand_dir not in graphic_bases:
                 graphic_bases.append(cand_dir)
 
+    # Collect custom \newcolumntype declarations across active .tex + local .cls/.sty files
+    coltype_sources: List[str] = [tex_cache[rel_f][2] for rel_f in active_tex_rels]
+    for extra_cf in all_cls + all_sty:
+        try:
+            eraw, _ = read_text_safe(extra_cf)
+            coltype_sources.append(strip_latex_comments(eraw, keep_lines=True))
+        except Exception:
+            pass
+    project_custom_coltypes = extract_custom_columntypes(coltype_sources)
+
     for rel_f in active_tex_rels:
         fpath, raw, uncom = tex_cache[rel_f]
         for bs in extract_macro_calls(uncom, ["bibliographystyle"], num_args=1):
@@ -1336,7 +1406,9 @@ def inspect_project(
         ):
             frontmatter_flags["has_keywords"] = True
 
-        hazards.extend(scan_tex_hazards(rel_f, raw, uncom, is_sty_or_cls=False))
+        hazards.extend(
+            scan_tex_hazards(rel_f, raw, uncom, is_sty_or_cls=False, custom_coltypes=project_custom_coltypes)
+        )
 
     # Package load-order & option clash checks across full ordered load sequence
     pkg_first_seen: Dict[str, Dict[str, Any]] = {}

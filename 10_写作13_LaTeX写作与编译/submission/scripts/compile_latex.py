@@ -18,19 +18,26 @@ from common import (
     DEFAULT_INPUT_DIR,
     DEFAULT_WORK_DIR,
     compute_unified_diffs,
+    extract_macro_calls,
     get_or_probe_toolchain,
+    import_pymupdf_safe,
     is_aux_artifact,
     prepare_tex_runtime_env,
     read_json,
     read_text_safe,
     rel_posix,
+    resolve_diff_baseline_dir,
     sha256_file,
+    strip_latex_comments,
     utc_now_iso,
     write_json,
     write_utf8,
 )
 from diagnose_latex import BIBER_RERUN_RE, RERUN_PATTERNS, diagnose_project, parse_blg_log
-from inspect_project import inspect_project
+from inspect_project import inspect_project, resolve_tex_include
+
+DEFAULT_LATEX_FLAGS = "-interaction=nonstopmode -file-line-error -no-shell-escape -recorder"
+_INDEX_MACRO_RE = re.compile(r"\\(?:makeindex|printindex)(?![A-Za-z@])")
 
 UNRESOLVED_PDF_PATTERNS = [
     re.compile(r"\[\?\]"),
@@ -174,9 +181,8 @@ def inspect_and_render_pdf(
 
     full_pages_text: List[str] = []
 
-    if toolchain["python_libs"].get("pymupdf", {}).get("available"):
-        import pymupdf
-
+    pymupdf = import_pymupdf_safe() if toolchain["python_libs"].get("pymupdf", {}).get("available") else None
+    if pymupdf is not None:
         doc = pymupdf.open(str(pdf_path))
         try:
             n_pages = len(doc)
@@ -249,8 +255,8 @@ def inspect_and_render_pdf(
                         min_y = min(min_y, y0)
                         max_y = max(max_y, y1)
                         line_entries.append({"x0": x0, "y0": y0, "x1": x1, "y1": y1, "text": ltxt})
-                        # Collect typical body-zone line right edges
-                        if (0.10 * ph <= y0 <= 0.90 * ph) and (0.45 * pw <= x1 <= 0.92 * pw) and len(ltxt) >= 20:
+                        # Collect right-margin samples only from the right half (avoids left-column collapse in twocolumn layouts)
+                        if (0.10 * ph <= y0 <= 0.90 * ph) and (0.62 * pw <= x1 <= 0.96 * pw) and len(ltxt) >= 20:
                             body_right_samples.append(x1)
 
                 drawings = page.get_drawings() or []
@@ -288,11 +294,11 @@ def inspect_and_render_pdf(
                     }
                 )
 
-            # Dominant body right margin (75th percentile of body lines, fallback 0.85 * pw)
+            # Dominant body right margin (95th percentile of right-side body lines so twocolumn tracks outer right margin)
             dominant_right: Optional[float] = None
             if len(body_right_samples) >= 3:
                 s_sorted = sorted(body_right_samples)
-                dominant_right = s_sorted[int(0.75 * (len(s_sorted) - 1))]
+                dominant_right = s_sorted[int(0.95 * (len(s_sorted) - 1))]
 
             # Second pass: evaluate physical clipping, margin spillover, blank & sparse pages
             for rec in page_records:
@@ -339,6 +345,7 @@ def inspect_and_render_pdf(
                 # Text clipping & severe right-margin spillover
                 page_clip_reported = False
                 page_spill_reported = False
+                page_severe_spill_reported = False
                 for ln in rec["lines"]:
                     x0, y0, x1, y1 = ln["x0"], ln["y0"], ln["x1"], ln["y1"]
                     # Physical clipping beyond paper edge or extreme <12pt paper border intrusion in body zone
@@ -361,18 +368,20 @@ def inspect_and_render_pdf(
                                 }
                             )
                     elif (0.08 * ph <= y0 <= 0.92 * ph) and (
-                        x1 > pw - 22.0
-                        or (dominant_right is not None and x1 > dominant_right + 25.0 and x1 > 0.86 * pw)
+                        x1 > pw - 24.0
+                        or (dominant_right is not None and x1 > dominant_right + 28.0 and x1 > 0.90 * pw)
                     ):
+                        is_severe = bool(
+                            x1 > pw - 16.0
+                            or (dominant_right is not None and x1 > dominant_right + 45.0 and x1 > 0.92 * pw)
+                        )
                         margin_overflow_count += 1
                         flagged_pages.add(rec["page_idx"])
-                        if not page_spill_reported:
+                        if not page_spill_reported or (is_severe and not page_severe_spill_reported):
                             page_spill_reported = True
-                            sev = (
-                                "error"
-                                if (x1 > pw - 22.0 or (dominant_right is not None and x1 > dominant_right + 45.0 and x1 > 0.88 * pw))
-                                else "warning"
-                            )
+                            if is_severe:
+                                page_severe_spill_reported = True
+                            sev = "error" if is_severe else "warning"
                             issues.append(
                                 {
                                     "kind": "margin_overflow",
@@ -380,7 +389,7 @@ def inspect_and_render_pdf(
                                     "page": p_num,
                                     "snippet": ln["text"][:80],
                                     "message": (
-                                        f"Content on page {p_num} protrudes severely into the right margin "
+                                        f"Content on page {p_num} protrudes {'severely ' if is_severe else ''}into the right margin "
                                         f"(x1={x1:.1f}pt vs page_width={pw:.1f}pt)."
                                     ),
                                     "suggested_fix": "Use tabularx/\\small/reduced \\tabcolsep or break long expressions so content stays within textwidth.",
@@ -504,6 +513,273 @@ def inspect_and_render_pdf(
     return info
 
 
+def _collect_active_tex_files(work_dir: Path, build_manifest: Dict[str, Any]) -> List[Path]:
+    """Return ONLY active .tex files reachable from main_tex via \\input/\\include/\\subfile DAG."""
+    project_dir = work_dir / "project"
+    if not project_dir.exists():
+        return []
+    proj_root = project_dir.resolve()
+    main_tex = build_manifest.get("main_tex")
+
+    insp_path = work_dir / "project_inspection.json"
+    if insp_path.exists():
+        try:
+            insp = read_json(insp_path)
+            insp_main = insp.get("main_tex")
+            insp_active = insp.get("active_tex_files")
+            if isinstance(insp_active, list) and insp_active and (not main_tex or insp_main == main_tex):
+                resolved_list: List[Path] = []
+                for rel in insp_active:
+                    cand = project_dir / str(rel)
+                    try:
+                        cand_res = cand.resolve()
+                        cand_res.relative_to(proj_root)
+                    except (OSError, ValueError):
+                        continue
+                    if cand.is_file():
+                        resolved_list.append(cand)
+                if resolved_list:
+                    return resolved_list
+        except Exception:
+            pass
+
+    if not main_tex:
+        return []
+    main_path = project_dir / str(main_tex)
+    if not main_path.is_file():
+        return []
+
+    tex_base_dir = main_path.parent
+    visited: Set[Path] = set()
+    ordered: List[Path] = []
+
+    def _walk(cur_path: Path) -> None:
+        try:
+            res_p = cur_path.resolve()
+            res_p.relative_to(proj_root)
+        except (OSError, ValueError):
+            return
+        if res_p in visited or not res_p.is_file():
+            return
+        visited.add(res_p)
+        ordered.append(res_p)
+        raw, _ = read_text_safe(res_p)
+        uncom = strip_latex_comments(raw, keep_lines=True, blank_verbatim=True)
+        for inc in extract_macro_calls(uncom, ["input", "include", "subfile"], num_args=1):
+            target = inc["args"][0].strip()
+            child = resolve_tex_include(tex_base_dir, project_dir, target)
+            if child is not None:
+                _walk(child)
+
+    _walk(main_path)
+    return ordered
+
+
+def _detect_uses_index(work_dir: Path, build_manifest: Dict[str, Any]) -> bool:
+    """Return True if makeindex ran / .idx was generated, or active main_tex DAG invokes \\makeindex/\\printindex."""
+    if build_manifest.get("index_tool") == "makeindex" or bool(build_manifest.get("ran_makeindex")):
+        return True
+    passes = build_manifest.get("passes", [])
+    for p in passes:
+        if str(p.get("step_type", "")).startswith("makeindex"):
+            return True
+
+    main_tex = build_manifest.get("main_tex")
+    jobname = build_manifest.get("jobname") or (Path(main_tex).stem if main_tex else None)
+    tex_workdir_rel = build_manifest.get("tex_workdir", ".")
+    if jobname:
+        stage_dir = work_dir / "build_stage"
+        stage_workdir = stage_dir if tex_workdir_rel in ("", ".") else (stage_dir / tex_workdir_rel)
+        idx_candidate = stage_workdir / f"{jobname}.idx"
+        if idx_candidate.is_file() and idx_candidate.stat().st_size > 0:
+            return True
+
+    # If compilation already ran Pass 1 cleanly without generating a .idx or running makeindex, do not force makeindex
+    tex_passes = [p for p in passes if str(p.get("step_type", "")).startswith("latex_pass_")]
+    if build_manifest.get("compiler_available") and tex_passes and tex_passes[0].get("exit_code") == 0:
+        return False
+
+    # Static fallback (compiler unavailable or failed before .idx): scan ONLY active compiled .tex DAG from main_tex
+    for tex_file in _collect_active_tex_files(work_dir, build_manifest):
+        raw, _ = read_text_safe(tex_file)
+        uncom = strip_latex_comments(raw, keep_lines=True, blank_verbatim=True)
+        if _INDEX_MACRO_RE.search(uncom):
+            return True
+    return False
+
+
+def render_repro_makefile(
+    engine: str,
+    bib_tool: str,
+    main_name: str,
+    jobname: str,
+    target_subdir: str = ".",
+    tex_workdir: str = ".",
+    uses_index: bool = False,
+    flags: str = DEFAULT_LATEX_FLAGS,
+) -> str:
+    """Render portable reproducible Makefile supporting both structured (latex_src/) and flat clean dirs."""
+    sub_cd = target_subdir if target_subdir else "."
+    clean_tex_workdir = tex_workdir if tex_workdir not in ("", ".") else "."
+    uses_latex_src_container = sub_cd == "latex_src" or sub_cd.startswith("latex_src/")
+
+    if uses_latex_src_container:
+        env_mk = (
+            'TEXINPUTS=".:$$ROOT/latex_src//:$$ROOT//:" '
+            'BIBINPUTS=".:$$ROOT/latex_src//:$$ROOT//:" '
+            'BSTINPUTS=".:$$ROOT/latex_src//:$$ROOT//:" '
+        )
+        if clean_tex_workdir != ".":
+            cd_mk = (
+                f'if [ -d "$(SUB_CD)" ]; then cd "$(SUB_CD)"; '
+                f'elif [ -d "{clean_tex_workdir}" ]; then cd "{clean_tex_workdir}"; fi && '
+            )
+        else:
+            cd_mk = 'if [ -d "$(SUB_CD)" ]; then cd "$(SUB_CD)"; fi && '
+    else:
+        env_mk = 'TEXINPUTS=".:$$ROOT//:" BIBINPUTS=".:$$ROOT//:" BSTINPUTS=".:$$ROOT//:" '
+        if sub_cd != ".":
+            cd_mk = 'if [ -d "$(SUB_CD)" ]; then cd "$(SUB_CD)"; fi && '
+        else:
+            cd_mk = ""
+
+    run_prefix = f'\tROOT="$$PWD"; {cd_mk}{env_mk}'
+    run_tex = f'{run_prefix}$(ENGINE) $(LATEXFLAGS) "$(MAIN)"\n'
+
+    bib_line = ""
+    if bib_tool == "bibtex":
+        bib_line = (
+            f'{run_prefix}sh -c \'$(BIBTOOL) "$(JOB)"; rc=$$?; [ "$$rc" -eq 0 ] || [ "$$rc" -eq 1 ]\'\n'
+        )
+    elif bib_tool == "biber":
+        bib_line = f'{run_prefix}$(BIBTOOL) "$(JOB)"\n'
+
+    idx_var = "INDEXTOOL ?= makeindex\n" if uses_index else ""
+    idx_line = f'\tROOT="$$PWD"; {cd_mk}$(INDEXTOOL) "$(JOB).idx"\n' if uses_index else ""
+    idx_rerun_line = idx_line if uses_index else ""
+
+    header_comment = (
+        "# Reproducible Build Makefile for exported latex_src/ (also supports flat clean dir)\n"
+        if uses_latex_src_container
+        else "# Reproducible LaTeX Build Makefile (Generated by latex-writing-compilation V2)\n"
+    )
+    return (
+        f"{header_comment}"
+        f"ENGINE ?= {engine}\n"
+        f"BIBTOOL ?= {bib_tool}\n"
+        f"{idx_var}"
+        f"LATEXFLAGS ?= {flags}\n"
+        f"MAIN ?= {main_name}\n"
+        f"JOB ?= {jobname}\n"
+        f"SUB_CD ?= {sub_cd}\n\n"
+        f".PHONY: all clean\n\n"
+        f"all:\n"
+        f"{run_tex}"
+        f"{bib_line}"
+        f"{idx_line}"
+        f"{run_tex}"
+        f"{idx_rerun_line}"
+        f"{run_tex}\n"
+        f"clean:\n"
+        f"\t{cd_mk}rm -f *.aux *.bbl *.bcf *.blg *.fls *.fdb_latexmk *.log *.out *.run.xml *.toc *.lof *.lot *.idx *.ind *.ilg *.synctex.gz\n"
+    )
+
+
+def render_repro_build_sh(
+    engine: str,
+    bib_tool: str,
+    main_name: str,
+    jobname: str,
+    target_subdir: str = ".",
+    tex_workdir: str = ".",
+    uses_index: bool = False,
+    flags: str = DEFAULT_LATEX_FLAGS,
+) -> str:
+    """Render cross-platform bash build script supporting Linux/macOS, Windows Git Bash, and flat/structured dirs."""
+    sub_cd = target_subdir if target_subdir else "."
+    clean_tex_workdir = tex_workdir if tex_workdir not in ("", ".") else "."
+    uses_latex_src_container = sub_cd == "latex_src" or sub_cd.startswith("latex_src/")
+
+    if uses_latex_src_container:
+        if clean_tex_workdir != ".":
+            dir_block = (
+                'if [ -d "latex_src" ]; then\n'
+                '  SRC_ROOT="${ROOT_DIR}/latex_src"\n'
+                f'  BUILD_DIR="{sub_cd}"\n'
+                "else\n"
+                '  SRC_ROOT="${ROOT_DIR}"\n'
+                f'  if [ -d "{clean_tex_workdir}" ]; then\n'
+                f'    BUILD_DIR="{clean_tex_workdir}"\n'
+                "  else\n"
+                '    BUILD_DIR="."\n'
+                "  fi\n"
+                "fi\n"
+            )
+        else:
+            dir_block = (
+                'if [ -d "latex_src" ]; then\n'
+                '  SRC_ROOT="${ROOT_DIR}/latex_src"\n'
+                '  BUILD_DIR="latex_src"\n'
+                "else\n"
+                '  SRC_ROOT="${ROOT_DIR}"\n'
+                '  BUILD_DIR="."\n'
+                "fi\n"
+            )
+    else:
+        if sub_cd != ".":
+            dir_block = (
+                'SRC_ROOT="${ROOT_DIR}"\n'
+                f'if [ -d "{sub_cd}" ]; then\n'
+                f'  BUILD_DIR="{sub_cd}"\n'
+                "else\n"
+                '  BUILD_DIR="."\n'
+                "fi\n"
+            )
+        else:
+            dir_block = (
+                'SRC_ROOT="${ROOT_DIR}"\n'
+                'BUILD_DIR="."\n'
+            )
+
+    if bib_tool == "bibtex":
+        bib_sh = f'bibtex "{jobname}" || {{ rc=$?; [ "$rc" -eq 1 ] || exit "$rc"; }}\n'
+    elif bib_tool == "biber":
+        bib_sh = f'biber "{jobname}"\n'
+    else:
+        bib_sh = ""
+
+    idx_sh = f'makeindex "{jobname}.idx"\n' if uses_index else ""
+    idx_rerun_sh = idx_sh if uses_index else ""
+
+    return (
+        "#!/usr/bin/env bash\n"
+        "set -euo pipefail\n"
+        'case "$(uname -s 2>/dev/null || echo Linux)" in\n'
+        "  MINGW*|MSYS*|CYGWIN*)\n"
+        '    ROOT_DIR="$(pwd -W 2>/dev/null || cygpath -m "$(pwd)" 2>/dev/null || pwd)"\n'
+        '    PATH_SEP=";"\n'
+        "    ;;\n"
+        "  *)\n"
+        '    ROOT_DIR="$(pwd)"\n'
+        '    PATH_SEP=":"\n'
+        "    ;;\n"
+        "esac\n"
+        f"{dir_block}"
+        'export TEXINPUTS=".${PATH_SEP}${SRC_ROOT}//${PATH_SEP}${TEXINPUTS:+${TEXINPUTS}${PATH_SEP}}"\n'
+        'export BIBINPUTS=".${PATH_SEP}${SRC_ROOT}//${PATH_SEP}${BIBINPUTS:+${BIBINPUTS}${PATH_SEP}}"\n'
+        'export BSTINPUTS=".${PATH_SEP}${SRC_ROOT}//${PATH_SEP}${BSTINPUTS:+${BSTINPUTS}${PATH_SEP}}"\n'
+        'if [ "${BUILD_DIR}" != "." ]; then\n'
+        '  cd "${BUILD_DIR}"\n'
+        "fi\n"
+        f'{engine} {flags} "{main_name}"\n'
+        f"{bib_sh}"
+        f"{idx_sh}"
+        f'{engine} {flags} "{main_name}"\n'
+        f"{idx_rerun_sh}"
+        f'{engine} {flags} "{main_name}"\n'
+    )
+
+
 def write_reproducibility_suite(
     work_dir: Path,
     build_manifest: Dict[str, Any],
@@ -516,49 +792,30 @@ def write_reproducibility_suite(
     tex_workdir = build_manifest.get("tex_workdir", ".")
     main_name = Path(main_tex).name
     jobname = Path(main_tex).stem
-    flags = "-interaction=nonstopmode -file-line-error -no-shell-escape -recorder"
+    flags = DEFAULT_LATEX_FLAGS
+    uses_index = _detect_uses_index(work_dir, build_manifest)
 
-    # Set TEXINPUTS/BIBINPUTS/BSTINPUTS if project uses nested folders so reproduction works out of the box
-    env_prefix_mk = 'TEXINPUTS=".:$$PWD//:" BIBINPUTS=".:$$PWD//:" BSTINPUTS=".:$$PWD//:" '
-    env_exports_sh = (
-        'ROOT_DIR="$(pwd)"\n'
-        'export TEXINPUTS=".:${ROOT_DIR}//:${TEXINPUTS:-}:"\n'
-        'export BIBINPUTS=".:${ROOT_DIR}//:${BIBINPUTS:-}:"\n'
-        'export BSTINPUTS=".:${ROOT_DIR}//:${BSTINPUTS:-}:"\n'
-    )
-
-    cd_prefix = f"cd {tex_workdir} && " if tex_workdir and tex_workdir != "." else ""
-    bib_cmd_line = f"\t{env_prefix_mk}{cd_prefix}{bib_tool} {jobname}\n" if bib_tool in {"bibtex", "biber"} else ""
-
-    makefile_text = (
-        f"# Reproducible LaTeX Build Makefile (Generated by latex-writing-compilation V2)\n"
-        f"ENGINE ?= {engine}\n"
-        f"BIBTOOL ?= {bib_tool}\n"
-        f"LATEXFLAGS ?= {flags}\n"
-        f"MAIN ?= {main_name}\n"
-        f"JOB ?= {jobname}\n\n"
-        f".PHONY: all clean\n\n"
-        f"all:\n"
-        f"\t{env_prefix_mk}{cd_prefix}$(ENGINE) $(LATEXFLAGS) $(MAIN)\n"
-        f"{bib_cmd_line}"
-        f"\t{env_prefix_mk}{cd_prefix}$(ENGINE) $(LATEXFLAGS) $(MAIN)\n"
-        f"\t{env_prefix_mk}{cd_prefix}$(ENGINE) $(LATEXFLAGS) $(MAIN)\n\n"
-        f"clean:\n"
-        f"\t{cd_prefix}rm -f *.aux *.bbl *.bcf *.blg *.fls *.fdb_latexmk *.log *.out *.run.xml *.toc *.lof *.lot *.idx *.ind *.ilg *.synctex.gz\n"
+    makefile_text = render_repro_makefile(
+        engine=engine,
+        bib_tool=bib_tool,
+        main_name=main_name,
+        jobname=jobname,
+        target_subdir=tex_workdir,
+        tex_workdir=tex_workdir,
+        uses_index=uses_index,
+        flags=flags,
     )
     write_utf8(work_dir / "Makefile", makefile_text)
 
-    bib_sh = f'{bib_tool} "{jobname}"\n' if bib_tool in {"bibtex", "biber"} else ""
-    cd_sh = f'cd "{tex_workdir}"\n' if tex_workdir and tex_workdir != "." else ""
-    build_sh_text = (
-        "#!/usr/bin/env bash\n"
-        "set -euo pipefail\n"
-        f"{env_exports_sh}"
-        f"{cd_sh}"
-        f'{engine} {flags} "{main_name}"\n'
-        f"{bib_sh}"
-        f'{engine} {flags} "{main_name}"\n'
-        f'{engine} {flags} "{main_name}"\n'
+    build_sh_text = render_repro_build_sh(
+        engine=engine,
+        bib_tool=bib_tool,
+        main_name=main_name,
+        jobname=jobname,
+        target_subdir=tex_workdir,
+        tex_workdir=tex_workdir,
+        uses_index=uses_index,
+        flags=flags,
     )
     write_utf8(work_dir / "build.sh", build_sh_text)
 
@@ -593,6 +850,25 @@ def write_reproducibility_suite(
         )
         font_sub_md = f"\n## 4b. Host Font Substitutions (Cross-Platform CJK Compatibility)\n\n{sub_lines}\n"
 
+    index_tool_label = "makeindex" if uses_index else "none"
+    index_ver_label = build_manifest.get("index_version") or ("detected" if uses_index else "not invoked")
+
+    step_cmds: List[str] = []
+    if tex_workdir and tex_workdir != ".":
+        step_cmds.append(f'cd "{tex_workdir}"')
+    step_cmds.append(f'{engine} {flags} "{main_name}"')
+    if bib_tool == "bibtex":
+        step_cmds.append(f'bibtex "{jobname}" || {{ rc=$?; [ "$rc" -eq 1 ] || exit "$rc"; }}')
+    elif bib_tool == "biber":
+        step_cmds.append(f'biber "{jobname}"')
+    if uses_index:
+        step_cmds.append(f'makeindex "{jobname}.idx"')
+    step_cmds.append(f'{engine} {flags} "{main_name}"')
+    if uses_index:
+        step_cmds.append(f'makeindex "{jobname}.idx"')
+    step_cmds.append(f'{engine} {flags} "{main_name}"')
+    step_cmds_block = "\n".join(step_cmds)
+
     repro_md = (
         "# LaTeX Build Reproducibility Specification\n\n"
         "## 1. Toolchain & Environment\n\n"
@@ -600,6 +876,7 @@ def write_reproducibility_suite(
         f"- **Build Status**: `{build_manifest['status']}` (converged: `{build_manifest['converged']}`)\n"
         f"- **TeX Engine**: `{engine}` — `{build_manifest.get('engine_version') or 'unavailable'}`\n"
         f"- **Bibliography Processor**: `{bib_tool}` — `{build_manifest.get('bib_version') or 'not invoked'}` (ok: `{build_manifest.get('bib_ok', True)}`)\n"
+        f"- **Index Processor**: `{index_tool_label}` — `{index_ver_label}` (ran: `{bool(build_manifest.get('ran_makeindex', False))}`)\n"
         f"- **Document Class**: `{diagnostics.get('documentclass_version') or 'unparsed'}`\n"
         f"- **Entrypoint**: `{main_tex}`\n"
         f"- **PDF Visual & Geometric QA**: {qa_summary_line}\n\n"
@@ -619,11 +896,16 @@ def write_reproducibility_suite(
         "bash build.sh\n"
         "# or\n"
         "make all\n"
+        "```\n\n"
+        "### Clean-Directory Step-by-Step Commands\n\n"
+        "```bash\n"
+        f"{step_cmds_block}\n"
         "```\n"
     )
     write_utf8(work_dir / "BUILD_REPRODUCIBILITY.md", repro_md)
 
-    diffs = compute_unified_diffs(work_dir / "original_snapshot", work_dir / "project")
+    diff_base_dir = resolve_diff_baseline_dir(work_dir)
+    diffs = compute_unified_diffs(diff_base_dir, work_dir / "project")
     diffs = [d for d in diffs if d["file"] not in {"case.json", "task.md"}]
     if not diffs:
         changelog_md = (
@@ -723,6 +1005,9 @@ def compile_project(
             "bib_tool": chosen_bib,
             "bib_version": None,
             "bib_ok": True,
+            "index_tool": "none",
+            "index_version": None,
+            "ran_makeindex": False,
             "pass_count": 0,
             "passes": [],
             "pdf_inspection": {
@@ -753,6 +1038,9 @@ def compile_project(
             "bib_tool": chosen_bib,
             "bib_version": toolchain["tools"].get(chosen_bib, {}).get("version") if chosen_bib != "none" else None,
             "bib_ok": True,
+            "index_tool": "none",
+            "index_version": None,
+            "ran_makeindex": False,
             "pass_count": 0,
             "passes": [],
             "pdf_inspection": {
@@ -832,12 +1120,18 @@ def compile_project(
     # Optional makeindex pass if document writes a non-empty .idx index
     idx_file = stage_workdir / f"{jobname}.idx"
     ran_index = False
+    used_makeindex = False
+    makeindex_runs = 0
+    last_idx_hash: Optional[str] = None
     if idx_file.exists() and idx_file.stat().st_size > 0 and toolchain["tools"].get("makeindex", {}).get("available"):
         mi_bin = toolchain["tools"]["makeindex"]["path"]
         pmi = _run_step([mi_bin, f"{jobname}.idx"], cwd=stage_workdir, timeout_sec=60, env=tex_env)
         pmi["step_type"] = "makeindex"
         passes.append(pmi)
         ran_index = True
+        used_makeindex = True
+        makeindex_runs += 1
+        last_idx_hash = sha256_file(idx_file)
 
     bib_eval = _evaluate_bib_ok(chosen_bib if ran_bib else "none", bib_exit, stage_blg)
     bib_ok = bib_eval["bib_ok"]
@@ -887,6 +1181,26 @@ def compile_project(
                 prev_hash = _hash_stage_state(stage_workdir)
                 continue
 
+            # If .idx changed after Pass 2+ (e.g., TOC or bibliography shifted pagination), re-run makeindex once
+            if (
+                idx_file.exists()
+                and idx_file.stat().st_size > 0
+                and makeindex_runs < 2
+                and toolchain["tools"].get("makeindex", {}).get("available")
+            ):
+                cur_idx_hash = sha256_file(idx_file)
+                if cur_idx_hash != last_idx_hash:
+                    mi_bin = toolchain["tools"]["makeindex"]["path"]
+                    pmi2 = _run_step([mi_bin, f"{jobname}.idx"], cwd=stage_workdir, timeout_sec=60, env=tex_env)
+                    pmi2["step_type"] = "makeindex_rerun"
+                    passes.append(pmi2)
+                    used_makeindex = True
+                    ran_index = True
+                    makeindex_runs += 1
+                    last_idx_hash = cur_idx_hash
+                    prev_hash = _hash_stage_state(stage_workdir)
+                    continue
+
             new_hash = _hash_stage_state(stage_workdir)
             still_rerun = _log_requests_rerun(stage_log)
             if new_hash == prev_hash and not still_rerun:
@@ -914,7 +1228,14 @@ def compile_project(
         dpi=dpi,
     )
 
-    diagnostics = diagnose_project(work_dir=work_dir, pdf_layout_qa=pdf_inspection.get("layout_qa"))
+    is_clean_tex_build = (
+        final_exit_code == 0 and bool(pdf_inspection.get("exists")) and int(pdf_inspection.get("page_count", 0)) > 0
+    )
+    diagnostics = diagnose_project(
+        work_dir=work_dir,
+        pdf_layout_qa=pdf_inspection.get("layout_qa"),
+        clean_tex_build=is_clean_tex_build,
+    )
     if final_exit_code == 0 and bib_ok and pdf_inspection["exists"] and not diagnostics["summary"]["rerun_needed"]:
         converged = True
         status = "compiled" if diagnostics["summary"]["primary_error_count"] == 0 else "compiled_with_issues"
@@ -940,6 +1261,9 @@ def compile_project(
         "bib_exit_code": bib_exit,
         "bib_ok": bib_ok,
         "bib_warning_count": bib_eval["warning_count"],
+        "index_tool": "makeindex" if used_makeindex else "none",
+        "index_version": toolchain["tools"].get("makeindex", {}).get("version") if used_makeindex else None,
+        "ran_makeindex": used_makeindex,
         "pass_count": len(passes),
         "passes": passes,
         "pdf_inspection": pdf_inspection,

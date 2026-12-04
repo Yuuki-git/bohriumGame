@@ -232,12 +232,20 @@ def main(argv: Optional[List[str]] = None) -> int:
             simulate_no_compiler=args.simulate_no_compiler,
             contract_values=overrides,
         )
+        oci = res.get("verification", {}).get("output_contract_integrity", {})
+        leak_count = int(oci.get("leak_count", 0))
+        leaks = oci.get("unresolved_placeholders", [])
         print(
-            f"[export] case_id={res['case_id']} status={res['status']} "
+            f"[export] case_id={res['case_id']} status={res['status']} case_status={res.get('case_status', res['status'])} "
             f"audit={res['audit_summary']['passed_axes']}/{res['audit_summary']['total_axes']} "
-            f"pdf={res['deliverables']['compiled_pdf']}"
+            f"contract_leaks={leak_count} pdf={res['deliverables']['compiled_pdf']}"
         )
-        if args.strict and not args.allow_partial and not res["audit_summary"]["overall_passed"]:
+        if args.strict and not args.allow_partial and (not res["audit_summary"]["overall_passed"] or leak_count > 0):
+            print(
+                f"[export:strict] Failed: audit_passed={res['audit_summary']['overall_passed']}, "
+                f"contract_leaks={leaks}",
+                file=sys.stderr,
+            )
             return 1
         return 0
 

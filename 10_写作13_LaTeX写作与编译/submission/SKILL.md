@@ -1,112 +1,108 @@
 ---
 name: latex-writing-compilation
 description: >-
-  Deterministic LaTeX academic writing, multi-file project debugging, template
-  migration, safe mechanical pre-flight autofix, Linux CJK font auto-discovery
-  and fallback, math/table/citation verification, convergent multi-pass TeX Live
-  compilation (pdflatex/xelatex/lualatex + bibtex/biber/makeindex), full TeX
-  file-stack .log/.blg root-cause diagnosis, PyMuPDF geometric PDF layout QA
-  and PNG preview rendering, anti-destructive fact conservation, and
-  contract-preserving reproducible build packaging. Activate whenever a task
-  involves .tex/.bib/.cls/.sty authoring, repairing broken LaTeX builds,
-  migrating Markdown/JSON/DOCX/notes into journal/conference/thesis templates,
-  resolving cross-references/citations, formatting equations or booktabs tables,
-  fixing Linux CJK font/engine errors, or delivering verified LaTeX source +
-  compiled PDF + reproducibility recipes.
+  Deterministic LaTeX academic writing, multi-file debugging, template
+  migration, safe mechanical pre-flight autofix, Linux CJK font discovery and
+  fallback, math/table/citation checks, convergent multi-pass TeX Live builds
+  (pdflatex/xelatex/lualatex + bibtex/biber/makeindex), full .log/.blg
+  root-cause diagnosis, PyMuPDF geometric layout QA + PNG previews,
+  anti-destructive fact conservation, and contract-preserving reproducible
+  packaging. Activate for .tex/.bib/.cls/.sty authoring, repairing broken LaTeX
+  builds, migrating Markdown/JSON/DOCX/notes into journal/thesis templates, or
+  delivering verified LaTeX source + compiled PDF + reproducibility recipes. Do
+  NOT trigger for pure literature reading/translation, Word-only prose polishing
+  without LaTeX source or template target, or pure citation search without LaTeX
+  compilation.
 ---
 
 # LaTeX Writing and Compilation Playbook (`latex-writing-compilation` V2)
 
-You have a deterministic LaTeX verification, autofix, compilation, visual QA, and export suite located at `SKILL_DIR` (`/skills/weekly-skill` in Harbor evaluation environments).
+Deterministic LaTeX verification, autofix, compilation, visual QA, and export suite at `SKILL_DIR` (`/skills/weekly-skill` in Harbor environments).
 
-**Core Mandate (Four Pillars)**:
-1. **编译得通 (Convergent Build & Full File-Stack Diagnosis)**: Parse the entire `.log` + `.blg` file stack across nested `\input`/`\include` subfiles (`TEXINPUTS`/`BIBINPUTS`/`BSTINPUTS` + `\graphicspath` aware), catch silent missing-glyph tofu, and run convergent multi-pass builds (`engine -> bibtex/biber/makeindex -> engine -> engine`) until auxiliary state stabilizes.
-2. **改得对 (Fidelity, Mandatory Template Fields & Anti-Destructive Fact Conservation)**: Zero `??`/`[?]` in `.log` or compiled PDF text, clean math/table alignment, `\caption` **before** `\label` inside floats, preserved target `\documentclass`, zero margin clipping/tofu, and **zero destructive shortcuts** (never comment out `\input` subfiles, delete equations/tables/citations, or mutate experimental numbers).
-3. **交得可用 (Clean Editable Source + Compiled PDF + Rendered PNG Previews)**: Deliver clean UTF-8 modular `.tex`/`.bib`/`.cls`/`.sty` sources in `latex_src/` with zero `.aux`/`.fls` clutter, mirrored root/requested `.tex`/`.bib`/`.pdf` deliverables, and 150-DPI `previews/page_01.png`... images.
-4. **复现得了 (Complete Build Reproducibility & Output Contract)**: Deliver `build_manifest.json`, `BUILD_REPRODUCIBILITY.md`, `Makefile`, `build.sh`, `latex_change_log.md`, `autofix_report.json`, `audit_report.json`, and fully populated `/app/output/result.json` preserving `case_id` and every `/input/case.json` `output_contract` key.
+**Scope & Negative Boundaries**:
+- **Use for**: Authoring/repairing `.tex`/`.bib`/`.cls`/`.sty` projects, migrating `.md`/`.json`/`.docx`/`.csv` notes into journal/conference/thesis templates, fixing TeX Live / CJK / BibTeX / Biber / MakeIndex builds, and delivering clean source + compiled PDF + reproducibility recipes.
+- **Do NOT use for**: Pure literature reading/translation, Word-only prose polishing without LaTeX source/template, or pure citation/reference search without LaTeX compilation.
 
----
-
-## Budget & Execution Discipline (DeepSeek Harness: 6–10 Turns Target)
-
-- **Hard Budget**: **64 requests / 900s / 16384 tokens per response (including reasoning)**.
-- **Never edit `/input`**: `/input` is read-only ground truth. Edit ONLY inside `/app/work/project/` and export to `/app/output/`.
-- **Checkpoint on Turn 1**: Always run `prepare` first — it stages `/input`, creates immutable `/app/work/original_snapshot/`, probes TeX Live + `fc-list :lang=zh` + bundled Fandol CJK fonts, and writes an early honest `status: "partial"` `/app/output/result.json`.
-- **Autofix mechanical bugs first, batch manual edits per file**: Run `autofix` to fix unambiguous mechanical & Linux CJK font traps in <1s, then apply all remaining edits across subfiles in 1–2 cohesive turns before compiling.
+**Four Pillars**:
+1. **编译得通**: Full `.log` + `.blg` stack diagnosis across nested `\input`/`\include` (`TEXINPUTS`/`BIBINPUTS`/`BSTINPUTS` + `\graphicspath` aware), silent missing-glyph detection, and convergent multi-pass builds (`engine -> bibtex/biber/makeindex -> engine...`).
+2. **改得对**: Zero `??`/`[?]` in `.log`/PDF, clean math/table alignment (including `\newcolumntype`), `\caption` **before** `\label` inside floats, preserved `\documentclass`, zero physical clipping/tofu, and **zero destructive shortcuts** (never comment out `\input`, delete equations/tables/citations, or mutate experimental numbers).
+3. **交得可用**: Clean UTF-8 `latex_src/` with zero `.aux`/`.fls` clutter, exact refreshed mirrored root/requested `.tex`/`.bib`/`.pdf`/subfile deliverables, and 150-DPI `previews/page_01.png`... images.
+4. **复现得了**: `build_manifest.json`, `BUILD_REPRODUCIBILITY.md`, `Makefile`, `build.sh`, `latex_change_log.md`, `autofix_report.json`, `audit_report.json`, and `/app/output/result.json` with `parse_status`, `case_status`, 9-item `verification` ledger, compact `document_structure`, and zero placeholder leaks.
 
 ---
 
-## 7-Step Operational Workflow
+## Budget & Execution Discipline (6–10 Turns Target)
 
-### Step 1 — Turn-1 Bootstrap, Font Probe & Baseline Diagnosis (`prepare`)
+- **Hard Budget**: **64 requests / 900s / 16384 tokens per response**. Never edit `/input`; edit ONLY inside `/app/work/project/` and export to `/app/output/`.
+- **Turn-1 Checkpoint & Batching**: Run `prepare` first (creates `/app/work/original_snapshot/` and early honest `status/case_status: "partial"` `result.json`), run `autofix` for mechanical/CJK fixes in <1s, then batch remaining manual edits per file before compiling.
+- **Anti-Loop Rule**: Never repeat the exact same failed edit or command twice in a row; re-read primary root causes in `diagnostics.json`, pivot strategy, or export honest partial/blocked deliverables with explicit `uncertainty`.
+
+---
+
+## Workflow
+
+### Step 1 — Contract Audit & Bootstrap (`prepare`)
+
+First read `/input/case.json` (`output_contract`, `case_id`, `task_mode`) and `/input/task.md` **line-by-line** to extract exact requested filenames, JSON keys, and field types (distinguishing literal evaluation tokens from fillable placeholders).
+
+Bootstrap `/app/work/` (omit `--baseline-compile` on broken projects so you run fast `prepare -> autofix -> compile` without wasting Turn 1; add `--baseline-compile` only when pre-edit `.log` output is needed):
 
 ```bash
-python3 /skills/weekly-skill/scripts/latex_workflow.py prepare \
+python3 -B /skills/weekly-skill/scripts/latex_workflow.py prepare \
   --input-dir /input \
   --work-dir /app/work \
-  --output-dir /app/output \
-  --baseline-compile
+  --output-dir /app/output
 ```
 
-Immediately inspect:
-- `/input/task.md` and `/input/case.json` (exact deliverables, audience, template requirements, and **every key** in `output_contract`).
-- `/app/work/manifest.json` (`task_mode`, `requested_outputs`, installed TeX engines, and `toolchain.fonts.cjk_font_plan` showing verified `recommended_ctex_fontset` / `recommended_cjk_serif`).
-- `/app/work/project_inspection.json` and `/app/work/diagnostics.json` (DAG, `\graphicspath`, recommended `engine` & `bib_tool`, fuzzy closest `.bib` key matches, and primary vs cascade diagnostics).
+Inspect `/app/work/manifest.json` (`task_mode`, `requested_outputs`, `toolchain.fonts.cjk_font_plan`) and `/app/work/project_inspection.json` (DAG, `\graphicspath`, `engine`, `bib_tool`, fuzzy `.bib` keys, static hazards).
 
-### Step 2 — Deterministic Safe Pre-Flight Auto-Fix (`autofix`)
-
-For broken LaTeX projects or Chinese templates containing Windows/macOS font names, run `autofix` immediately (use `--dry-run` first only if unsure):
+### Step 2 — Safe Pre-Flight Auto-Fix (`autofix`)
 
 ```bash
-python3 /skills/weekly-skill/scripts/latex_workflow.py autofix \
+python3 -B /skills/weekly-skill/scripts/latex_workflow.py autofix \
   --work-dir /app/work \
   --input-dir /input
 ```
 
-What `autofix` safely repairs (with unified diffs logged in `/app/work/autofix_report.json`):
-- **`F01`**: Moves `\label{...}` placed before `\caption{...}` inside floats to immediately after `\caption{...}`.
-- **`F02`**: Reorders `\usepackage{cleveref}` immediately after `\usepackage{hyperref}` (+ `\hypersetup`).
-- **`F03`**: Resolves package option clashes (e.g. `xcolor`) by prepending `\PassOptionsToPackage{merged}{pkg}` and removing conflicting duplicate options.
-- **`F04`**: Escapes raw `%` immediately following digits (`92.4%` -> `92.4\%`) in prose and tables.
-- **`F05`**: Converts illegal nested `\begin{align|gather}` inside `\begin{equation}` into `aligned`/`gathered`.
-- **`F06`**: Substitutes unavailable Windows/macOS CJK fonts (`SimSun`, `SimHei`, `FangSong`, `KaiTi`, `Microsoft YaHei`, `PingFang SC`, `Songti SC`) and unavailable `ctex` `fontset=windows|mac|ubuntu` with verified installed Linux host fonts (`FandolSong`/`Noto Serif CJK SC`, `fontset=fandol`) and logs every substitution for transparent disclosure in `latex_change_log.md` and `result.json["uncertainties"]`.
+Deterministically repairs (logged in `/app/work/autofix_report.json`):
+- **`F01`**: Moves float `\label{...}` before `\caption{...}` to immediately after `\caption{...}`.
+- **`F02`**: Reorders `\usepackage{cleveref}` after `\usepackage{hyperref}` (+ `\hypersetup`).
+- **`F03`**: Resolves package option clashes via `\PassOptionsToPackage{merged}{pkg}`.
+- **`F04`**: Escapes raw `%` after digits (`92.4%` -> `92.4\%`).
+- **`F05`**: Converts nested `\begin{align|gather}` inside `\begin{equation}` to `aligned`/`gathered`.
+- **`F06`**: Substitutes unavailable Windows/macOS/Adobe CJK fonts (`SimSun`, `SimHei`, `FangSong`, `KaiTi`, `Microsoft YaHei`, `PingFang SC`, `fontset=windows|mac|ubuntu|adobe`) with verified Linux fonts (`FandolSong`/`Noto Serif CJK SC`, `fontset=fandol`) and logs every substitution in `latex_change_log.md` and `result.json["uncertainty"]`.
 
-### Step 3 — Read Sources & Apply Remaining Surgical Edits (`/app/work/project/`)
+### Step 3 — Surgical Edits (`/app/work/project/`)
 
-Consult targeted references when needed:
-- `references/error_catalog_and_fixes.md` (`E01`–`E14` remedies)
-- `references/package_load_order_rules.md` (`hyperref` -> `cleveref`, `PassOptionsToPackage`, Linux CJK fontset rules)
-- `references/math_and_table_standards.md` (`aligned`, `\caption` before `\label`, `booktabs`, `tabularx` vs `\resizebox`)
-- `references/template_migration_guide.md` (migrating `.md`/`.json`/`.docx`/`.csv` into custom `.cls`)
+Consult references when needed: `references/error_catalog_and_fixes.md` (`E01`–`E14`), `references/package_load_order_rules.md`, `references/math_and_table_standards.md`, `references/template_migration_guide.md`.
 
-Apply remaining edits cleanly in `/app/work/project/`:
-1. **Repair (`fix_broken_latex`)**: Fix remaining undefined macros (`\newcommand`), tabular `&` count mismatches, `.bib` syntax or citekey typos (check fuzzy hints in `diagnostics.json`), missing graphics paths, and wide-table overflows.
-2. **Migration / Authoring (`migrate_to_template` / `author_from_materials` / `hybrid`)**:
-   - Keep the target `\documentclass{...}` and populate **every mandatory template macro/environment** (`\title`, `\author`, `\affiliation`, `\keywords`, `abstract`, `\maketitle`, etc.).
-   - Transfer **100% of verified numbers, equations, tables, sections, and citations** from source materials (`.md`, `.json`, `.docx`, `.csv`, `.txt`) without inventing data. Explicitly flag any missing template metadata in `uncertainties` and `manual_review_items`.
+1. **Repair (`fix_broken_latex`)**: Fix remaining undefined macros, tabular `&` overflows, `.bib` syntax/citekey typos, graphics paths, and wide tables.
+2. **Migration / Authoring (`migrate_to_template` / `author_from_materials` / `hybrid`)**: Keep target `\documentclass{...}`, populate every mandatory macro/environment (`\title`, `\author`, `\affiliation`, `\keywords`, `abstract`, `\maketitle`), and transfer **100% of verified numbers, equations, tables, sections, and citations** without inventing data.
 
-> **ANTI-DESTRUCTIVE GUARD**: NEVER comment out `\input{...}`, delete equations/tables/citations, downgrade a provided `.cls` to `article`, or mutate experimental numbers. `audit --strict` checks `/app/work/project/` against `/app/work/baseline_invariants.json` and rejects destructive shortcuts.
+> **ANTI-DESTRUCTIVE GUARD**: NEVER comment out `\input{...}`, delete equations/tables/citations, downgrade `.cls` to `article`, or mutate experimental numbers (`audit` enforces `/app/work/baseline_invariants.json`).
 
-### Step 4 — Convergent Multi-Pass Compilation & PyMuPDF Visual/Geometric QA (`compile`)
+### Step 4 — Convergent Compilation & Visual QA (`compile`)
 
 ```bash
-python3 /skills/weekly-skill/scripts/latex_workflow.py compile \
+python3 -B /skills/weekly-skill/scripts/latex_workflow.py compile \
   --work-dir /app/work \
   --input-dir /input
 ```
 
-`compile` runs up to 5 passes (`engine -> bibtex|biber|makeindex -> engine...`) in an isolated `build_stage/` with `TEXINPUTS`/`BIBINPUTS`/`BSTINPUTS` set recursively, then runs **PyMuPDF geometric visual QA**:
-- Check `build_manifest.json["pdf_inspection"]["layout_qa"]`:
-  - `clipped_count == 0` (no text/tables/images clipped past physical page boundaries),
-  - `margin_overflow_count == 0` (no severe right-margin spillover),
-  - `tofu_glyph_count == 0` (no `\ufffd` missing-glyph boxes),
-  - `blank_page_count == 0` and `sparse_page_count == 0` (no stray blank or float-pushed sparse pages).
-- Inspect `/app/work/compiled_pdf_text.txt` and `/app/work/previews/page_01.png`... If `compile` reports issues, run `diagnose --work-dir /app/work`, fix root causes, and recompile.
-
-### Step 5 — 8-Axis Deterministic Strict Audit (`audit --strict`)
+Runs up to 5 passes in isolated `build_stage/` with recursive `TEXINPUTS`/`BIBINPUTS`/`BSTINPUTS`, renders 150-DPI PNG previews (`pymupdf`/`fitz` or `pdftoppm`), and runs `twocolumn`-safe geometric layout QA. For remaining errors run:
 
 ```bash
-python3 /skills/weekly-skill/scripts/latex_workflow.py audit \
+python3 -B /skills/weekly-skill/scripts/latex_workflow.py diagnose --work-dir /app/work
+```
+
+---
+
+## Validation
+
+### Step 5 — 8-Axis Strict Audit (`audit --strict`)
+
+```bash
+python3 -B /skills/weekly-skill/scripts/latex_workflow.py audit \
   --work-dir /app/work \
   --input-dir /input \
   --strict
@@ -117,17 +113,19 @@ All 8 axes must pass:
 2. `ZERO_UNRESOLVED_REFS_AND_CITES`
 3. `PACKAGE_ORDER_AND_TEMPLATE_COMPLIANCE`
 4. `MATH_AND_ENVIRONMENT_INTEGRITY`
-5. `TABLE_AND_LAYOUT_QUALITY` (includes PyMuPDF clipping/margin/tofu QA!)
+5. `TABLE_AND_LAYOUT_QUALITY` (PyMuPDF physical clipping / severe margin overflow / tofu QA + tabular overflow)
 6. `ANTI_DESTRUCTIVE_FIX_AND_FACT_CONSERVATION`
 7. `CLEAN_SOURCE_AND_PREVIEW_DELIVERABLES`
-8. `REPRODUCIBILITY_RECIPE_COMPLETENESS`
+8. `REPRODUCIBILITY_RECIPE_COMPLETENESS` (`build.sh`/`Makefile`/`BUILD_REPRODUCIBILITY.md`, SHA-256 & `makeindex` parity)
 
-### Step 6 — Contract-First Export (`export`)
+**Visual QA Honesty**: Only claim visual/layout QA passed after verifying `build_manifest.json["pdf_inspection"]["layout_qa"]` (`clipped_count == 0`, `tofu_glyph_count == 0`, `passed == True`) AND inspecting `previews/page_*.png` (otherwise state explicitly what was and was not visually checked).
 
-If `/input/case.json` defines custom `output_contract` fields beyond standard LaTeX deliverables (e.g., `domain_notes`, `key_changes`, `template_compliance_notes`), write them into `/app/work/contract_values.json` and pass `--contract-values`:
+### Step 6 — Contract-First Export & 9-Item Verification Ledger (`export --strict`)
+
+Write any custom `output_contract` values into `/app/work/contract_values.json` and run:
 
 ```bash
-python3 /skills/weekly-skill/scripts/latex_workflow.py export \
+python3 -B /skills/weekly-skill/scripts/latex_workflow.py export \
   --work-dir /app/work \
   --output-dir /app/output \
   --input-dir /input \
@@ -135,20 +133,23 @@ python3 /skills/weekly-skill/scripts/latex_workflow.py export \
   --strict
 ```
 
-(If no extra custom fields are needed, omit `--contract-values`; `export` automatically maps standard contract fields like `compiled_pdf`, `main_tex`, `audit_clean`, `source_files`, `previews`, `compilation_status`, `errors_fixed`, `reproducibility`, `change_log`, and mirrors explicitly requested filenames from `case.json`/`task.md`!)
-
-### Step 7 — Final Verification
-
-Confirm `/app/output/` contains:
-- `latex_src/` (clean modular UTF-8 sources, zero `.aux`/`.log`/`.fls` clutter) + mirrored root/requested `.tex`/`.bib`/`.pdf`
-- `previews/page_01.png`... (real rendered PNG previews)
-- `build_manifest.json`, `BUILD_REPRODUCIBILITY.md`, `Makefile`, `build.sh`, `latex_change_log.md`, `audit_report.json`, `build_logs/`
-- `result.json` with `case_id`, zero unfilled `output_contract` fields, honest `status`, `sources`, `change_records`, `uncertainties`, and `manual_review_items`.
+- **9-Item `verification` Ledger & Zero Placeholder Leaks**: `result.json` writes `parse_status`, `case_status`, compact `document_structure`, `uncertainty`/`uncertainties`, and 9-item `verification` (8 audit axes + `output_contract_integrity`). Any unresolved placeholder (`TBD`, `""`, `["string"]`, `"completed|partial|blocked"`, unfilled required key) sets `output_contract_integrity.status = "fail"`, downgrades `status`/`case_status` from `"completed"` to `"partial"` (zero contradiction), and causes `--strict` to exit `1`.
+- **Escape Hatch (`--allow-partial`)**: For genuine external blockers (missing proprietary `.cls` or missing TeX binary), pass `--allow-partial` so verified deliverables and an honest `blocked`/`partial` `result.json` export with exit code `0`.
+- **Refresh & Clean-Dir Guarantees**: Repeated `compile` + `export` refreshes `<jobname>.pdf`, exact mirrored project subfiles (`chapters/methods.tex`), alias filenames (`camera_ready.pdf`), and cross-platform `build.sh`/`Makefile`/`BUILD_REPRODUCIBILITY.md` matching the active compiled DAG (`bibtex`/`biber`/`makeindex`).
 
 ---
 
-## Exception & Degraded-Environment Handling
+## Failure Modes & 900s Degradation Order
 
-- **Missing Custom `.cls` / `.sty` (`E01`)**: Check nested project dirs and `kpsewhich` first. If a proprietary `.cls` is genuinely absent, **never downgrade `\documentclass` to `article`**. Fix all static syntax/math/table/bib issues, export with `--allow-partial` (no `--strict`), and report `status: "blocked"` with the missing filename in `uncertainties` and `manual_review_items`.
-- **Missing Linux CJK Fonts (`E04`)**: Run `autofix` or substitute a verified installed font from `manifest.json["toolchain"]["fonts"]["cjk_font_plan"]` (`fontset=fandol` / `FandolSong` / `Noto Serif CJK SC`). Every font substitution is disclosed in `latex_change_log.md` and `result.json["uncertainties"]`.
-- **Missing Compiler Binary**: Degrades gracefully to static AST inspection + `status: "blocked"` without fabricating PDFs or exit codes.
+| Symptom | Deterministic Action |
+| --- | --- |
+| Missing custom `.cls`/`.sty` (`E01`) | Check nested dirs + `kpsewhich`. If absent, **never downgrade `\documentclass` to `article`**; fix static issues and run `export --allow-partial` (`status: "blocked"`, log in `uncertainty` / `manual_review_items`). |
+| Missing CJK font / `fontset=*` (`E04`) | Run `autofix` (`F06`) or pick verified host font from `manifest.json` (`fontset=fandol` / `FandolSong` / `Noto Serif CJK SC`); disclose substitution. |
+| Missing TeX compiler binary | Degrade cleanly to static AST + `export --allow-partial` (`status: "blocked"`), never fabricating PDFs. |
+| `Overfull \hbox` / PDF clipping (`E13`) | Use `tabularx`/`p{...}`, reduced `\tabcolsep`/`\small`, or `xurl`; avoid `\resizebox{<0.65\textwidth}`. |
+| `export --strict` exits `1` on `contract_leaks` | Populate exact leaked keys listed on stderr in `/app/work/contract_values.json` without altering literal tokens, then re-run `export --strict`. |
+
+**3-Tier Degradation Order (`< 180s` remaining OR `< 8` requests left)**:
+1. **Tier 1 (Freeze polish, lock build)**: Stop cosmetic tweaks; ensure `compile` yields a converged PDF with zero unresolved refs/cites.
+2. **Tier 2 (Populate contract & strict gate)**: Fill custom `output_contract` fields in `/app/work/contract_values.json` and run `audit --strict` + `export --strict`.
+3. **Tier 3 (Honest fallback at `< 60s` / `< 3` req)**: Run `export --allow-partial`, verify `/app/output/result.json`, `latex_src/`, and `build.sh` reflect honest `status`, `case_status`, `verification`, and `uncertainty`, and finish cleanly.

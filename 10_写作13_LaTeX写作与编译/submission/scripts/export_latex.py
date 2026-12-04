@@ -17,51 +17,80 @@ from common import (
     DEFAULT_OUTPUT_DIR,
     DEFAULT_WORK_DIR,
     compute_unified_diffs,
+    find_contract_placeholder_leaks,
     is_aux_artifact,
     preserve_output_contract,
     read_json,
     rel_posix,
+    resolve_diff_baseline_dir,
     utc_now_iso,
     write_json,
     write_utf8,
 )
-from compile_latex import write_reproducibility_suite
+from compile_latex import (
+    _detect_uses_index,
+    render_repro_build_sh,
+    render_repro_makefile,
+    write_reproducibility_suite,
+)
 from diagnose_latex import diagnose_project
 
 
 def _mirror_requested_outputs(
     output_dir: Path,
+    project_dir: Path,
     requested_outputs: List[str],
     main_tex_src: Optional[Path],
     primary_bib_src: Optional[Path],
     compiled_pdf_src: Optional[Path],
 ) -> List[str]:
-    """Mirror compiled PDF, main .tex, primary .bib, or doc artifacts to explicitly requested output paths."""
+    """Mirror explicitly requested outputs, resolving exact project_dir files before alias fallbacks."""
     mirrored: List[str] = []
+    seen = set()
+    proj_root = project_dir.resolve() if project_dir.exists() else None
     for rel_req in requested_outputs:
         norm = rel_req.strip().replace("\\", "/").lstrip("/")
-        if not norm or ".." in norm or norm.startswith("latex_src/") or norm in {"result.json"}:
+        if not norm or ".." in norm or norm.startswith("latex_src/") or norm in {"result.json"} or norm in seen:
             continue
         dst = output_dir / norm
-        if dst.exists():
-            continue
         suf = dst.suffix.lower()
         src: Optional[Path] = None
-        if suf == ".pdf" and compiled_pdf_src and compiled_pdf_src.exists():
+
+        # Keep newly compiled main PDF authoritative if requested directly by jobname (never clobber with stale input PDF)
+        if suf == ".pdf" and compiled_pdf_src and compiled_pdf_src.exists() and norm == compiled_pdf_src.name:
             src = compiled_pdf_src
-        elif suf == ".tex" and main_tex_src and main_tex_src.exists():
-            src = main_tex_src
-        elif suf == ".bib" and primary_bib_src and primary_bib_src.exists():
-            src = primary_bib_src
-        elif suf == ".md":
-            low = dst.name.lower()
-            if "change" in low and (output_dir / "latex_change_log.md").exists():
-                src = output_dir / "latex_change_log.md"
-            elif "repro" in low and (output_dir / "BUILD_REPRODUCIBILITY.md").exists():
-                src = output_dir / "BUILD_REPRODUCIBILITY.md"
+
+        # 1. Resolve exact relative path inside project_dir first (subfiles like chapters/methods.tex, .bib, .cls, .sty, etc.)
+        if src is None and proj_root is not None:
+            cand = project_dir / norm
+            try:
+                cand_res = cand.resolve()
+                cand_res.relative_to(proj_root)
+            except (OSError, ValueError):
+                cand_res = None
+            if cand_res is not None and cand.is_file() and not is_aux_artifact(cand):
+                src = cand
+
+        # 2. Alias fallback ONLY when norm does not match an actual file in project_dir
+        if src is None:
+            if suf == ".pdf" and compiled_pdf_src and compiled_pdf_src.exists():
+                src = compiled_pdf_src
+            elif suf == ".tex" and main_tex_src and main_tex_src.exists():
+                src = main_tex_src
+            elif suf == ".bib" and primary_bib_src and primary_bib_src.exists():
+                src = primary_bib_src
+            elif suf == ".md":
+                low = dst.name.lower()
+                if "change" in low and (output_dir / "latex_change_log.md").exists():
+                    src = output_dir / "latex_change_log.md"
+                elif "repro" in low and (output_dir / "BUILD_REPRODUCIBILITY.md").exists():
+                    src = output_dir / "BUILD_REPRODUCIBILITY.md"
+
         if src is not None:
-            dst.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(src, dst)
+            if not (dst.exists() and src.resolve() == dst.resolve()):
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(src, dst)
+            seen.add(norm)
             mirrored.append(norm)
     return mirrored
 
@@ -126,15 +155,19 @@ def export_deliverables(
                 if src.suffix.lower() == ".bib":
                     bib_candidates.append(src)
 
-    # Mirror primary main.tex and primary .bib to output root when non-conflicting
+    # Mirror primary main.tex and primary .bib to output root (refresh on every export)
     main_tex_rel = build_manifest.get("main_tex") or diagnostics.get("main_tex")
     main_tex_src: Optional[Path] = (project_dir / main_tex_rel) if (main_tex_rel and (project_dir / main_tex_rel).exists()) else None
     if main_tex_src is not None:
-        shutil.copy2(main_tex_src, output_dir / main_tex_src.name)
+        dst_main_tex = output_dir / main_tex_src.name
+        if not (dst_main_tex.exists() and main_tex_src.resolve() == dst_main_tex.resolve()):
+            shutil.copy2(main_tex_src, dst_main_tex)
 
     primary_bib_src: Optional[Path] = bib_candidates[0] if bib_candidates else None
-    if primary_bib_src is not None and not (output_dir / primary_bib_src.name).exists():
-        shutil.copy2(primary_bib_src, output_dir / primary_bib_src.name)
+    if primary_bib_src is not None:
+        dst_primary_bib = output_dir / primary_bib_src.name
+        if not (dst_primary_bib.exists() and primary_bib_src.resolve() == dst_primary_bib.resolve()):
+            shutil.copy2(primary_bib_src, dst_primary_bib)
 
     # 2. Export compiled PDF
     jobname = build_manifest.get("jobname") or (Path(main_tex_rel).stem if main_tex_rel else "main")
@@ -192,60 +225,51 @@ def export_deliverables(
     requested_outputs = list(manifest.get("requested_outputs", []))
     mirrored_outputs = _mirror_requested_outputs(
         output_dir=output_dir,
+        project_dir=project_dir,
         requested_outputs=requested_outputs,
         main_tex_src=main_tex_src,
         primary_bib_src=primary_bib_src,
         compiled_pdf_src=exported_pdf_path,
     )
 
-    # Top-level Makefile and build.sh targeting latex_src/ cleanly with TEXINPUTS/BIBINPUTS/BSTINPUTS
+    # Top-level Makefile and build.sh targeting latex_src/ (and flat clean dirs) via shared helpers
     engine = build_manifest.get("engine") or "pdflatex"
     bib_tool = build_manifest.get("bib_tool") or "none"
     tex_workdir = build_manifest.get("tex_workdir") or "."
     sub_cd = f"latex_src/{tex_workdir}" if tex_workdir not in ("", ".") else "latex_src"
     main_name = Path(main_tex_rel).name if main_tex_rel else "main.tex"
-    flags = "-interaction=nonstopmode -file-line-error -no-shell-escape -recorder"
-    env_mk = 'TEXINPUTS=".:$$PWD/latex_src//:" BIBINPUTS=".:$$PWD/latex_src//:" BSTINPUTS=".:$$PWD/latex_src//:" '
-    bib_mk = f"\t{env_mk}cd {sub_cd} && {bib_tool} {jobname}\n" if bib_tool in {"bibtex", "biber"} else ""
-    bib_sh = f'{bib_tool} "{jobname}"\n' if bib_tool in {"bibtex", "biber"} else ""
+    uses_index = _detect_uses_index(work_dir, build_manifest)
 
     write_utf8(
         output_dir / "Makefile",
-        (
-            f"# Reproducible Build Makefile for exported latex_src/\n"
-            f"ENGINE ?= {engine}\n"
-            f"LATEXFLAGS ?= {flags}\n\n"
-            f".PHONY: all clean\n\n"
-            f"all:\n"
-            f"\t{env_mk}cd {sub_cd} && $(ENGINE) $(LATEXFLAGS) {main_name}\n"
-            f"{bib_mk}"
-            f"\t{env_mk}cd {sub_cd} && $(ENGINE) $(LATEXFLAGS) {main_name}\n"
-            f"\t{env_mk}cd {sub_cd} && $(ENGINE) $(LATEXFLAGS) {main_name}\n\n"
-            f"clean:\n"
-            f"\tcd {sub_cd} && rm -f *.aux *.bbl *.bcf *.blg *.fls *.fdb_latexmk *.log *.out *.run.xml *.toc *.lof *.lot *.idx *.ind *.ilg *.synctex.gz\n"
+        render_repro_makefile(
+            engine=engine,
+            bib_tool=bib_tool,
+            main_name=main_name,
+            jobname=jobname,
+            target_subdir=sub_cd,
+            tex_workdir=tex_workdir,
+            uses_index=uses_index,
         ),
     )
     write_utf8(
         output_dir / "build.sh",
-        (
-            "#!/usr/bin/env bash\n"
-            "set -euo pipefail\n"
-            'ROOT_DIR="$(pwd)"\n'
-            'export TEXINPUTS=".:${ROOT_DIR}/latex_src//:${TEXINPUTS:-}:"\n'
-            'export BIBINPUTS=".:${ROOT_DIR}/latex_src//:${BIBINPUTS:-}:"\n'
-            'export BSTINPUTS=".:${ROOT_DIR}/latex_src//:${BSTINPUTS:-}:"\n'
-            f'cd "{sub_cd}"\n'
-            f'{engine} {flags} "{main_name}"\n'
-            f"{bib_sh}"
-            f'{engine} {flags} "{main_name}"\n'
-            f'{engine} {flags} "{main_name}"\n'
+        render_repro_build_sh(
+            engine=engine,
+            bib_tool=bib_tool,
+            main_name=main_name,
+            jobname=jobname,
+            target_subdir=sub_cd,
+            tex_workdir=tex_workdir,
+            uses_index=uses_index,
         ),
     )
 
     # 7. Honest final status, change records, uncertainties, and manual review items
+    diff_base_dir = resolve_diff_baseline_dir(work_dir, manifest)
     diffs = [
         d
-        for d in compute_unified_diffs(snapshot_dir, project_dir)
+        for d in compute_unified_diffs(diff_base_dir, project_dir)
         if d["file"] not in {"case.json", "task.md"}
     ]
     change_records: List[Dict[str, Any]] = [
@@ -309,16 +333,74 @@ def export_deliverables(
             f"{c['action']} {c['file']} (+{c['added_lines']}/-{c['removed_lines']})" for c in change_records
         ]
 
-    # Pick exact PDF deliverable path if output_contract requested a custom PDF filename
+    # Pick exact PDF deliverable path if output_contract requested a custom compiled PDF filename
     effective_pdf_for_contract = exported_pdf_rel
     for m_rel in mirrored_outputs:
-        if m_rel.lower().endswith(".pdf"):
+        if m_rel.lower().endswith(".pdf") and not ((project_dir / m_rel).is_file() and m_rel != exported_pdf_rel):
             effective_pdf_for_contract = m_rel
             break
+
+    # State decoupling (parse_status / case_status), 9-item verification ledger, and compact document_structure
+    insp_path = work_dir / "project_inspection.json"
+    inspection_data: Dict[str, Any] = read_json(insp_path) if insp_path.exists() else {}
+    cur_inv = inspection_data.get("current_invariants", {})
+    doc_cls_obj = inspection_data.get("documentclass")
+    doc_cls_name = doc_cls_obj.get("class") if isinstance(doc_cls_obj, dict) else None
+    active_tex_list = inspection_data.get("active_tex_files", [])
+    tex_files_count = len(active_tex_list) if active_tex_list else sum(
+        1 for s in exported_sources if s.lower().endswith(".tex")
+    )
+
+    if not sources_list and not exported_sources:
+        parse_status = "failed"
+    elif case_data.get("parse_error") or not main_tex_rel:
+        parse_status = "partial"
+    else:
+        parse_status = "ok"
+
+    case_status = status
+
+    verification: Dict[str, Any] = {
+        "status": "pass" if audit_rep["overall_passed"] else "fail",
+    }
+    for ax in audit_rep["axes"]:
+        verification[ax["axis"].lower()] = {
+            "status": "pass" if ax["passed"] else "fail",
+            "violation_count": len(ax.get("violations", [])),
+        }
+    verification["output_contract_integrity"] = {
+        "status": "pass",
+        "leak_count": 0,
+        "unresolved_placeholders": [],
+    }
+
+    document_structure: Dict[str, Any] = {
+        "main_tex": main_tex_rel,
+        "document_class": doc_cls_name,
+        "tex_files_count": tex_files_count,
+        "active_inputs": list(cur_inv.get("active_inputs", []))[:20],
+        "section_count": int(cur_inv.get("section_count", 0)),
+        "equation_count": int(cur_inv.get("equation_count", 0)),
+        "float_count": int(cur_inv.get("float_count", 0)),
+        "citation_count": int(cur_inv.get("citation_call_count", 0)),
+        "bib_entry_count": int(inspection_data.get("bib_key_count", 0)),
+        "pdf_page_count": int(build_manifest.get("pdf_inspection", {}).get("page_count", 0)),
+        "uses_index": bool(uses_index),
+    }
+
+    missing_information: List[str] = []
+    for mres in inspection_data.get("missing_resources", []):
+        m_label = mres.get("resource") or mres.get("file") or str(mres)
+        if m_label and m_label not in missing_information:
+            missing_information.append(str(m_label))
+    if not compiler_avail:
+        missing_information.append("TeX Live compiler binary unavailable on PATH")
 
     payload: Dict[str, Any] = {
         "case_id": case_id,
         "status": status,
+        "parse_status": parse_status,
+        "case_status": case_status,
         "exported_at": utc_now_iso(),
         "task_mode": manifest.get("task_mode", "fix_broken_latex"),
         "summary": (
@@ -340,6 +422,7 @@ def export_deliverables(
             "audit_report": "audit_report.json",
             "build_logs_dir": "build_logs" if out_logs_dir.exists() else None,
         },
+        "document_structure": document_structure,
         "sources": sources_list,
         "fact_and_source_mapping": {
             "baseline_invariants_preserved": next(
@@ -351,6 +434,8 @@ def export_deliverables(
         },
         "change_records": change_records,
         "uncertainties": uncertainties,
+        "uncertainty": list(uncertainties),
+        "missing_information": missing_information,
         "manual_review_items": manual_review,
         "reproducibility": {
             "engine": engine,
@@ -358,12 +443,15 @@ def export_deliverables(
             "bib_tool": bib_tool,
             "bib_version": build_manifest.get("bib_version"),
             "bib_ok": build_manifest.get("bib_ok", True),
+            "index_tool": build_manifest.get("index_tool", "makeindex" if uses_index else "none"),
+            "ran_makeindex": bool(build_manifest.get("ran_makeindex", False)),
             "pass_count": build_manifest.get("pass_count", 0),
             "converged": build_manifest.get("converged", False),
             "pdf_sha256": build_manifest.get("pdf_inspection", {}).get("sha256"),
             "pdf_page_count": build_manifest.get("pdf_inspection", {}).get("page_count", 0),
             "layout_qa_passed": layout_qa.get("passed", False),
         },
+        "verification": verification,
         "audit_summary": {
             "overall_passed": audit_rep["overall_passed"],
             "passed_axes": audit_rep["passed_axes"],
@@ -377,6 +465,13 @@ def export_deliverables(
         "converged": build_manifest.get("converged", False),
         "compilation_status": build_manifest.get("status", status),
         "status": status,
+        "case_status": case_status,
+        "parse_status": parse_status,
+        "verification": verification,
+        "verification_status": verification["status"],
+        "document_structure": document_structure,
+        "uncertainty": list(uncertainties),
+        "missing_information": missing_information,
         "compiled_pdf": effective_pdf_for_contract,
         "main_tex": f"latex_src/{main_tex_rel}" if main_tex_rel else None,
         "clean_source_dir": "latex_src",
@@ -385,6 +480,7 @@ def export_deliverables(
         "build_script": "build.sh",
         "makefile": "Makefile",
         "build_manifest": "build_manifest.json",
+        "reproducibility": payload["reproducibility"],
         "reproducibility_guide": "BUILD_REPRODUCIBILITY.md",
         "change_log": "latex_change_log.md",
         "audit_report": "audit_report.json",
@@ -396,6 +492,10 @@ def export_deliverables(
         "engine": engine,
         "bib_tool": bib_tool,
         "pdf_page_count": build_manifest.get("pdf_inspection", {}).get("page_count", 0),
+        "summary": payload["summary"],
+        "sources": sources_list,
+        "manual_review_items": manual_review,
+        "deliverables": payload["deliverables"],
     }
 
     final_result = preserve_output_contract(
@@ -404,6 +504,49 @@ def export_deliverables(
         semantic_pool=semantic_pool,
         contract_overrides=contract_values,
     )
+
+    # Post-contract placeholder leak enforcement (zero status contradiction)
+    contract_spec = case_data.get("output_contract")
+    contract_leaks = find_contract_placeholder_leaks(final_result, output_contract=contract_spec)
+    if contract_leaks:
+        verification["output_contract_integrity"] = {
+            "status": "fail",
+            "leak_count": len(contract_leaks),
+            "unresolved_placeholders": contract_leaks,
+        }
+        verification["status"] = "fail"
+        final_result["verification"] = verification
+        if "verification_report" in final_result and isinstance(final_result["verification_report"], dict):
+            final_result["verification_report"] = verification
+        if "verification_status" in final_result:
+            final_result["verification_status"] = "fail"
+        for bool_k in ("verification_passed", "verified", "passed", "audit_passed", "audit_clean"):
+            if bool_k in final_result and not (isinstance(contract_values, dict) and bool_k in contract_values):
+                final_result[bool_k] = False
+
+        if status == "completed":
+            status = "partial"
+        case_status = status
+        final_result["status"] = status
+        final_result["case_status"] = case_status
+        final_result["summary"] = (
+            f"Exported LaTeX project (status='{status}', audit={audit_rep['passed_axes']}/{audit_rep['total_axes']} axes passed, "
+            f"contract_leaks={len(contract_leaks)}, engine='{engine}', pdf='{exported_pdf_rel or 'none'}', previews={len(exported_previews)})."
+        )
+
+        leak_note = f"Unresolved output_contract placeholder(s) detected: {', '.join(contract_leaks)}."
+        if leak_note not in uncertainties:
+            uncertainties.append(leak_note)
+        review_note = (
+            f"[OUTPUT_CONTRACT_INTEGRITY] Populate unresolved output_contract field(s) via --contract-values: "
+            f"{', '.join(contract_leaks)}."
+        )
+        if review_note not in manual_review:
+            manual_review.append(review_note)
+        final_result["uncertainties"] = uncertainties
+        final_result["uncertainty"] = list(uncertainties)
+        final_result["manual_review_items"] = manual_review
+
     write_json(output_dir / "result.json", final_result)
     return final_result
 
@@ -446,12 +589,20 @@ def main(argv: Optional[List[str]] = None) -> int:
         simulate_no_compiler=args.simulate_no_compiler,
         contract_values=overrides,
     )
+    oci = res.get("verification", {}).get("output_contract_integrity", {})
+    leak_count = int(oci.get("leak_count", 0))
+    leaks = oci.get("unresolved_placeholders", [])
     print(
-        f"[export] case_id={res['case_id']} status={res['status']} "
+        f"[export] case_id={res['case_id']} status={res['status']} case_status={res.get('case_status', res['status'])} "
         f"audit={res['audit_summary']['passed_axes']}/{res['audit_summary']['total_axes']} "
-        f"pdf={res['deliverables']['compiled_pdf']}"
+        f"contract_leaks={leak_count} pdf={res['deliverables']['compiled_pdf']}"
     )
-    if args.strict and not args.allow_partial and not res["audit_summary"]["overall_passed"]:
+    if args.strict and not args.allow_partial and (not res["audit_summary"]["overall_passed"] or leak_count > 0):
+        print(
+            f"[export:strict] Failed: audit_passed={res['audit_summary']['overall_passed']}, "
+            f"contract_leaks={leaks}",
+            file=sys.stderr,
+        )
         return 1
     return 0
 

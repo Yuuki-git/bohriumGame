@@ -258,18 +258,34 @@ def extract_docx_text(path: Path) -> str:
         return ""
 
 
-def extract_pdf_text_safe(path: Path) -> str:
-    """Extract plain text from an input PDF using pymupdf or pypdf when installed."""
+def import_pymupdf_safe() -> Any:
+    """Import pymupdf with automatic fallback to legacy fitz module name; return None if unavailable."""
     try:
         import pymupdf
 
-        doc = pymupdf.open(str(path))
-        try:
-            return "\n".join((doc[i].get_text("text") or "") for i in range(len(doc)))
-        finally:
-            doc.close()
+        return pymupdf
     except Exception:
         pass
+    try:
+        import fitz
+
+        return fitz
+    except Exception:
+        return None
+
+
+def extract_pdf_text_safe(path: Path) -> str:
+    """Extract plain text from an input PDF using pymupdf/fitz or pypdf when installed."""
+    pymupdf_mod = import_pymupdf_safe()
+    if pymupdf_mod is not None:
+        try:
+            doc = pymupdf_mod.open(str(path))
+            try:
+                return "\n".join((doc[i].get_text("text") or "") for i in range(len(doc)))
+            finally:
+                doc.close()
+        except Exception:
+            pass
     try:
         import pypdf
 
@@ -785,7 +801,13 @@ def probe_toolchain(simulate_no_compiler: bool = False, work_dir: Optional[Path]
         }
 
     python_libs: Dict[str, Any] = {}
-    for mod_name, import_name in (("pymupdf", "pymupdf"), ("pypdf", "pypdf"), ("Pillow", "PIL")):
+    pymupdf_mod = import_pymupdf_safe()
+    if pymupdf_mod is not None:
+        ver = getattr(pymupdf_mod, "__version__", getattr(pymupdf_mod, "VersionBind", "installed"))
+        python_libs["pymupdf"] = {"available": True, "version": str(ver)}
+    else:
+        python_libs["pymupdf"] = {"available": False, "version": None}
+    for mod_name, import_name in (("pypdf", "pypdf"), ("Pillow", "PIL")):
         try:
             mod = __import__(import_name)
             ver = getattr(mod, "__version__", "installed")
@@ -1108,79 +1130,407 @@ def compute_unified_diffs(original_dir: Path, current_dir: Path) -> List[Dict[st
     return changes
 
 
+def resolve_diff_baseline_dir(work_dir: Path, manifest: Optional[Dict[str, Any]] = None) -> Path:
+    """Return the original_snapshot baseline directory aligned with work_dir/project (accounting for unwrapped_subdir)."""
+    snapshot_dir = work_dir / "original_snapshot"
+    if manifest is None:
+        m_path = work_dir / "manifest.json"
+        if m_path.exists():
+            try:
+                manifest = read_json(m_path)
+            except Exception:
+                manifest = {}
+        else:
+            manifest = {}
+    unwrapped = (manifest.get("paths") or {}).get("unwrapped_subdir") if isinstance(manifest, dict) else None
+    if isinstance(unwrapped, str) and unwrapped.strip():
+        cand = snapshot_dir / unwrapped.strip()
+        if cand.exists() and cand.is_dir():
+            return cand
+    return snapshot_dir
+
+
+_PLACEHOLDER_SENTINELS: Set[str] = {
+    "tbd",
+    "todo",
+    "fixme",
+    "xxx",
+    "n/a",
+    "none",
+    "null",
+    "string",
+    "str",
+    "text",
+    "boolean",
+    "bool",
+    "integer",
+    "int",
+    "number",
+    "float",
+    "array",
+    "list",
+    "object",
+    "dict",
+    "any",
+    "placeholder",
+    "unset",
+    "pending",
+    "unknown",
+    "...",
+    "…",
+    "待定",
+    "待补充",
+    "待填写",
+    "字符串",
+    "布尔值",
+    "数字",
+    "整数",
+    "列表",
+    "数组",
+    "对象",
+    "字典",
+    "文件路径",
+}
+
+_FILE_PATH_LIKE_RE = re.compile(
+    r"^[A-Za-z0-9_./\\\-]+\.(?:pdf|tex|bib|md|json|sh|cls|sty|png|jpg|jpeg|eps|svg|csv|txt|log|bst)$",
+    re.IGNORECASE,
+)
+_NUMERIC_LIKE_RE = re.compile(r"^[+-]?\d+(?:[.,]\d+)?%?$")
+_PIPE_ENUM_RE = re.compile(r"^[A-Za-z0-9_.\-\s]{1,32}(?:\s*\|\s*[A-Za-z0-9_.\-\s]{1,32}){1,6}$")
+_EN_TEMPLATE_DESC_RE = re.compile(
+    r"^(?:"
+    r"(?:a|an|the|relative|absolute|final|overall|brief|short|concise|optional|json|boolean|string|number|integer|list|array|object|dict|map|path|file\s+path|url|summary|description|status|count|name|names|details|notes|report|records|items|results)\s+"
+    r")+(?:of|to|for|on|about|in|from|with|indicating|describing|containing|showing|listing|representing|whether)\b"
+    r"|^(?:path\s+to|list\s+of|array\s+of|object\s+(?:of|with|containing)|string\s+(?:of|describing|indicating)|boolean\s+(?:indicating|whether)|summary\s+of|description\s+of|details\s+of|status\s+of|number\s+of|count\s+of|fill\s+in|enter\s+|provide\s+|specify\s+)",
+    re.IGNORECASE,
+)
+_ZH_TEMPLATE_PREFIX_RE = re.compile(r"^(?:请填写|填写|填入|此处填写|待补充|待填写)")
+_ZH_TEMPLATE_SUFFIX_RE = re.compile(r"(?:路径|文件路径|列表|数组|字段|说明|摘要|概述|状态|布尔值|字符串|对象|集合|清单|记录)$")
+_CJK_ANY_RE = re.compile(r"[\u4e00-\u9fff]")
+
+ALLOWED_EMPTY_LIST_CONTRACT_KEYS: Set[str] = {
+    "uncertainties",
+    "uncertainty",
+    "change_records",
+    "warnings",
+    "remaining_warnings",
+    "manual_review_items",
+    "mirrored_outputs",
+    "errors_fixed",
+    "fixes_applied",
+    "repairs",
+    "fixed_issues",
+    "missing_information",
+    "unresolved_placeholders",
+    "failed_axes",
+    "active_inputs",
+}
+
+
+def _normalize_contract_key(key: str) -> str:
+    return re.sub(r"[\s\-]+", "_", key.strip().lower())
+
+
+def _is_strict_placeholder_value(val: Any) -> bool:
+    """Detect unambiguous unfilled/sentinel placeholders without false-firing on real English/Chinese prose."""
+    if val is None:
+        return True
+    if isinstance(val, bool):
+        return False
+    if isinstance(val, (int, float)):
+        return False
+    if isinstance(val, list):
+        if len(val) == 0:
+            return True
+        return all(_is_strict_placeholder_value(item) for item in val)
+    if isinstance(val, dict):
+        if len(val) == 0:
+            return True
+        return all(_is_strict_placeholder_value(v) for v in val.values())
+    if isinstance(val, str):
+        s = val.strip()
+        if not s:
+            return True
+        s_low = s.lower()
+        if s_low in _PLACEHOLDER_SENTINELS:
+            return True
+        if re.match(r"^(?:todo|tbd|fixme)\b", s_low):
+            return True
+        if re.fullmatch(r"<[^>]{1,80}>", s) or re.fullmatch(r"\{\{[^}]{1,80}\}\}", s):
+            return True
+        if _PIPE_ENUM_RE.fullmatch(s):
+            return True
+        if _CJK_ANY_RE.search(s) and len(s) <= 40 and _ZH_TEMPLATE_PREFIX_RE.match(s):
+            return True
+        return False
+    return False
+
+
+def _is_placeholder_value(val: Any) -> bool:
+    """Detect unfilled or contract-template placeholder defaults while preserving real literal tokens, paths, and numbers."""
+    if isinstance(val, list):
+        if len(val) == 0:
+            return True
+        return all(_is_placeholder_value(item) for item in val)
+    if isinstance(val, dict):
+        if len(val) == 0:
+            return True
+        return all(_is_placeholder_value(v) for v in val.values())
+    if _is_strict_placeholder_value(val):
+        return True
+    if isinstance(val, str):
+        s = val.strip()
+        s_low = s.lower()
+        # Explicitly protect real file paths and numeric strings
+        if _FILE_PATH_LIKE_RE.fullmatch(s) or _NUMERIC_LIKE_RE.fullmatch(s):
+            return False
+        # Protect literal non-CJK single tokens (e.g., "preserve-me-exact", "keep-exact-v2")
+        if not _CJK_ANY_RE.search(s) and " " not in s and "\t" not in s and "\n" not in s:
+            return False
+        if len(s) <= 120 and _EN_TEMPLATE_DESC_RE.match(s_low):
+            return True
+        if _CJK_ANY_RE.search(s) and len(s) <= 24 and not re.search(r"[。！？；:：0-9]", s) and _ZH_TEMPLATE_SUFFIX_RE.search(s):
+            return True
+        return False
+    return False
+
+
+def _is_leaked_contract_value(val: Any, default_val: Any) -> bool:
+    """Return True if val is an unchanged template placeholder or still a strict sentinel placeholder."""
+    if default_val is not None and val == default_val and _is_placeholder_value(default_val):
+        return True
+    return _is_strict_placeholder_value(val)
+
+
+def _extract_contract_entries(contract: Any) -> List[Tuple[str, Any]]:
+    """Extract normalized (key, default_value) declarations from dict, list, or JSON Schema output_contract."""
+    entries: List[Tuple[str, Any]] = []
+    if isinstance(contract, dict):
+        if "properties" in contract and isinstance(contract["properties"], dict):
+            for key, prop_spec in contract["properties"].items():
+                if isinstance(prop_spec, dict) and "default" in prop_spec:
+                    default_v = prop_spec["default"]
+                else:
+                    p_type = prop_spec.get("type") if isinstance(prop_spec, dict) else None
+                    if isinstance(p_type, list):
+                        p_type = next((t for t in p_type if t != "null"), None)
+                    default_v = [] if p_type == "array" else ({} if p_type == "object" else (False if p_type == "boolean" else None))
+                entries.append((key, default_v))
+            if isinstance(contract.get("required"), list):
+                existing_k = {k for k, _ in entries}
+                for req_key in contract["required"]:
+                    if isinstance(req_key, str) and req_key not in existing_k:
+                        entries.append((req_key, None))
+        elif "required_fields" in contract and isinstance(contract["required_fields"], list):
+            for key in contract["required_fields"]:
+                if isinstance(key, str):
+                    entries.append((key, None))
+            existing_k = {k for k, _ in entries}
+            for k, v in contract.items():
+                if k != "required_fields" and k not in existing_k:
+                    entries.append((k, v))
+        else:
+            for key, default_val in contract.items():
+                entries.append((key, default_val))
+    elif isinstance(contract, list):
+        for key in contract:
+            if isinstance(key, str):
+                entries.append((key, None))
+    return entries
+
+
+def find_contract_placeholder_leaks(payload: Dict[str, Any], output_contract: Any = None) -> List[str]:
+    """Return contract-declared keys that still contain missing or unresolved placeholder values."""
+    contract = output_contract if output_contract is not None else payload.get("output_contract")
+    entries = _extract_contract_entries(contract)
+    if not entries:
+        return []
+
+    leaks: List[str] = []
+    seen: Set[str] = set()
+
+    def _add(k: str) -> None:
+        if k not in seen:
+            seen.add(k)
+            leaks.append(k)
+
+    for key, default_val in entries:
+        if key not in payload:
+            _add(key)
+            continue
+        val = payload[key]
+        k_norm = _normalize_contract_key(key)
+        if isinstance(val, list):
+            if len(val) == 0:
+                if k_norm not in ALLOWED_EMPTY_LIST_CONTRACT_KEYS:
+                    _add(key)
+            elif (isinstance(default_val, list) and val == default_val and _is_placeholder_value(default_val)) or any(
+                _is_strict_placeholder_value(item) for item in val
+            ):
+                _add(key)
+            continue
+        if isinstance(val, dict):
+            if len(val) == 0:
+                _add(key)
+            elif isinstance(default_val, dict) and default_val:
+                for sub_k, sub_def in default_val.items():
+                    sub_norm = _normalize_contract_key(sub_k)
+                    if sub_k not in val:
+                        _add(f"{key}.{sub_k}")
+                    else:
+                        sv = val[sub_k]
+                        if isinstance(sv, list):
+                            if len(sv) == 0:
+                                if sub_norm not in ALLOWED_EMPTY_LIST_CONTRACT_KEYS:
+                                    _add(f"{key}.{sub_k}")
+                            elif (
+                                isinstance(sub_def, list) and sv == sub_def and _is_placeholder_value(sub_def)
+                            ) or any(_is_strict_placeholder_value(item) for item in sv):
+                                _add(f"{key}.{sub_k}")
+                        elif _is_leaked_contract_value(sv, sub_def):
+                            _add(f"{key}.{sub_k}")
+            elif all(_is_strict_placeholder_value(v) for v in val.values()):
+                _add(key)
+            continue
+        if _is_leaked_contract_value(val, default_val):
+            _add(key)
+    return leaks
+
+
+_EXACT_BOOL_AUDIT_KEYS: Set[str] = {
+    "audit_clean",
+    "audit_passed",
+    "verification_passed",
+    "verified",
+    "compiled_ok",
+    "build_passed",
+    "compile_success",
+    "compilation_passed",
+    "passed",
+}
+_EXACT_BOOL_CONVERGED_KEYS: Set[str] = {
+    "converged",
+    "build_converged",
+    "multi_pass_converged",
+}
+_EXACT_COUNT_KEYS: Set[str] = {
+    "page_count",
+    "pdf_pages",
+    "pdf_page_count",
+    "num_pages",
+}
+_EXACT_SEMANTIC_KEY_MAP: Dict[str, str] = {
+    "compiled_pdf": "compiled_pdf",
+    "compiled_pdf_file": "compiled_pdf",
+    "pdf_path": "compiled_pdf",
+    "pdf_file": "compiled_pdf",
+    "pdf_deliverable": "compiled_pdf",
+    "output_pdf": "compiled_pdf",
+    "rendered_pdf": "compiled_pdf",
+    "main_tex": "main_tex",
+    "tex_path": "main_tex",
+    "manuscript_entry": "main_tex",
+    "target_manuscript": "main_tex",
+    "target_manuscript_tex": "main_tex",
+    "latex_entry": "main_tex",
+    "main_source": "main_tex",
+    "output_tex": "main_tex",
+    "tex_file": "main_tex",
+    "clean_source_dir": "clean_source_dir",
+    "source_dir": "clean_source_dir",
+    "source_tree": "clean_source_dir",
+    "latex_src_dir": "clean_source_dir",
+    "source_files": "source_files",
+    "latex_files": "source_files",
+    "tex_files": "source_files",
+    "editable_sources": "source_files",
+    "previews": "page_previews",
+    "page_previews": "page_previews",
+    "preview_images": "page_previews",
+    "page_images": "page_previews",
+    "png_pages": "page_previews",
+    "status": "status",
+    "case_status": "case_status",
+    "parse_status": "parse_status",
+    "compilation_status": "compilation_status",
+    "build_status": "compilation_status",
+    "compile_status": "compilation_status",
+    "verification": "verification",
+    "verification_report": "verification",
+    "verification_status": "verification_status",
+    "document_structure": "document_structure",
+    "uncertainty": "uncertainty",
+    "uncertainties": "uncertainty",
+    "missing_information": "missing_information",
+    "build_script": "build_script",
+    "reproducible_build_script": "build_script",
+    "compile_script": "build_script",
+    "makefile": "makefile",
+    "build_manifest": "build_manifest",
+    "reproducibility": "reproducibility",
+    "reproducibility_guide": "reproducibility_guide",
+    "reproducibility_doc": "reproducibility_guide",
+    "change_records": "change_records",
+    "audit_report": "audit_report",
+    "errors_fixed": "errors_fixed",
+    "fixes_applied": "errors_fixed",
+    "repairs": "errors_fixed",
+    "fixed_issues": "errors_fixed",
+    "diagnostics": "diagnostics_summary",
+    "diagnostics_summary": "diagnostics_summary",
+    "warnings": "warnings",
+    "remaining_warnings": "warnings",
+    "layout_qa": "layout_qa",
+    "pdf_qa": "layout_qa",
+    "visual_qa": "layout_qa",
+    "engine": "engine",
+    "tex_engine": "engine",
+    "compiler": "engine",
+    "bib_tool": "bib_tool",
+    "bibliography_tool": "bib_tool",
+    "bib_processor": "bib_tool",
+    "summary": "summary",
+    "sources": "sources",
+    "manual_review_items": "manual_review_items",
+    "deliverables": "deliverables",
+}
+
+
 def _infer_semantic_contract_value(key: str, default_val: Any, semantic_pool: Dict[str, Any]) -> Any:
-    """Map an output_contract key to live computed artifacts when the key wasn't directly supplied."""
-    k = key.lower().strip()
-    if k in semantic_pool and semantic_pool[k] is not None:
-        return semantic_pool[k]
+    """Resolve ONLY placeholder/unfilled contract fields via an exact normalized-key whitelist."""
+    k = _normalize_contract_key(key)
 
-    # Boolean verification / audit flags
-    if k in {
-        "audit_clean",
-        "audit_passed",
-        "verification_passed",
-        "verified",
-        "compiled_ok",
-        "build_passed",
-        "compile_success",
-        "compilation_passed",
-        "passed",
-    }:
-        return bool(semantic_pool.get("overall_passed", False))
-    if k in {"converged", "build_converged", "multi_pass_converged"}:
-        return bool(semantic_pool.get("converged", False))
+    # 1. Exact boolean audit / convergence flags (overwrite template default False/None/placeholder)
+    if k in _EXACT_BOOL_AUDIT_KEYS:
+        if default_val is False or _is_placeholder_value(default_val):
+            return bool(semantic_pool.get("overall_passed", False))
+        return default_val
+    if k in _EXACT_BOOL_CONVERGED_KEYS:
+        if default_val is False or _is_placeholder_value(default_val):
+            return bool(semantic_pool.get("converged", False))
+        return default_val
 
-    # PDF path keys
-    if any(tok in k for tok in ("compiled_pdf", "pdf_path", "pdf_file", "pdf_deliverable", "output_pdf", "rendered_pdf")):
-        return semantic_pool.get("compiled_pdf") or default_val
+    # 2. Exact integer count keys (overwrite template default 0/None/placeholder)
+    if k in _EXACT_COUNT_KEYS:
+        if default_val == 0 or _is_placeholder_value(default_val):
+            return int(semantic_pool.get("pdf_page_count", 0))
+        return default_val
 
-    # Main .tex entrypoint keys
-    if any(tok in k for tok in ("main_tex", "tex_path", "manuscript_entry", "target_manuscript", "latex_entry", "main_source", "output_tex", "tex_file")):
-        return semantic_pool.get("main_tex") or default_val
+    # 3. Preserve non-placeholder literal defaults verbatim (e.g. "preserve-me-exact", "keep-exact-v2", explicit paths)
+    if not _is_placeholder_value(default_val):
+        return default_val
 
-    # Source file list keys
-    if any(tok in k for tok in ("source_files", "latex_files", "tex_files", "editable_sources", "source_tree")):
-        if isinstance(default_val, str) and "dir" in k or "tree" in k:
-            return semantic_pool.get("clean_source_dir", "latex_src")
-        return semantic_pool.get("source_files", [])
-
-    # Preview image list keys
-    if any(tok in k for tok in ("preview", "page_image", "png_page")):
-        return semantic_pool.get("page_previews", [])
-
-    # Compilation / build status keys
-    if k in {"compilation_status", "build_status", "compile_status"}:
-        return semantic_pool.get("compilation_status") or semantic_pool.get("status")
-
-    # Build script / Makefile / Reproducibility keys
-    if any(tok in k for tok in ("build_script", "reproducible_build_script", "compile_script")):
-        return semantic_pool.get("build_script", "build.sh")
-    if "makefile" in k:
-        return semantic_pool.get("makefile", "Makefile")
-    if "build_manifest" in k:
-        return semantic_pool.get("build_manifest", "build_manifest.json")
-    if "reproducibility_guide" in k or "reproducibility_doc" in k:
-        return semantic_pool.get("reproducibility_guide", "BUILD_REPRODUCIBILITY.md")
-    if "change_log" in k or "changelog" in k:
+    # 4. Exact changelog alias supporting both list and string types
+    if k in {"change_log", "changelog"}:
         if isinstance(default_val, list):
             return semantic_pool.get("change_records", [])
         return semantic_pool.get("change_log", "latex_change_log.md")
-    if "audit_report" in k:
-        return semantic_pool.get("audit_report", "audit_report.json")
-    if k in {"errors_fixed", "fixes_applied", "repairs", "fixed_issues"}:
-        return semantic_pool.get("errors_fixed", [])
-    if k in {"diagnostics", "diagnostics_summary"}:
-        return semantic_pool.get("diagnostics_summary", {})
-    if k in {"warnings", "remaining_warnings"}:
-        return semantic_pool.get("warnings", [])
-    if k in {"layout_qa", "pdf_qa", "visual_qa"}:
-        return semantic_pool.get("layout_qa", {})
-    if k in {"engine", "tex_engine", "compiler"}:
-        return semantic_pool.get("engine")
-    if k in {"bib_tool", "bibliography_tool", "bib_processor"}:
-        return semantic_pool.get("bib_tool")
-    if k in {"page_count", "pdf_pages", "num_pages"}:
-        return semantic_pool.get("pdf_page_count", 0)
+
+    # 5. Exact normalized-key whitelist lookup (no broad substring guessing)
+    pool_key = _EXACT_SEMANTIC_KEY_MAP.get(k)
+    if pool_key is not None and pool_key in semantic_pool and semantic_pool[pool_key] is not None:
+        return semantic_pool[pool_key]
 
     return default_val
 
@@ -1206,37 +1556,7 @@ def preserve_output_contract(
     result["case_id"] = case_id
 
     contract = case_obj.get("output_contract")
-    contract_keys: List[Tuple[str, Any]] = []
-
-    if isinstance(contract, dict):
-        if "properties" in contract and isinstance(contract["properties"], dict):
-            for key, prop_spec in contract["properties"].items():
-                if isinstance(prop_spec, dict) and "default" in prop_spec:
-                    default_v = prop_spec["default"]
-                else:
-                    p_type = prop_spec.get("type") if isinstance(prop_spec, dict) else None
-                    default_v = [] if p_type == "array" else ({} if p_type == "object" else (False if p_type == "boolean" else None))
-                contract_keys.append((key, default_v))
-            if isinstance(contract.get("required"), list):
-                existing_k = {k for k, _ in contract_keys}
-                for req_key in contract["required"]:
-                    if isinstance(req_key, str) and req_key not in existing_k:
-                        contract_keys.append((req_key, None))
-        elif "required_fields" in contract and isinstance(contract["required_fields"], list):
-            for key in contract["required_fields"]:
-                if isinstance(key, str):
-                    contract_keys.append((key, None))
-            existing_k = {k for k, _ in contract_keys}
-            for k, v in contract.items():
-                if k != "required_fields" and k not in existing_k:
-                    contract_keys.append((k, v))
-        else:
-            for key, default_val in contract.items():
-                contract_keys.append((key, default_val))
-    elif isinstance(contract, list):
-        for key in contract:
-            if isinstance(key, str):
-                contract_keys.append((key, None))
+    contract_keys = _extract_contract_entries(contract)
 
     for key, default_val in contract_keys:
         if key == "case_id":
@@ -1261,9 +1581,11 @@ def preserve_output_contract(
         result[key] = val
 
     result.setdefault("status", "partial")
+    result.setdefault("case_status", result["status"])
     result.setdefault("sources", [])
     result.setdefault("change_records", [])
     result.setdefault("uncertainties", [])
+    result.setdefault("uncertainty", list(result["uncertainties"]))
     result.setdefault("manual_review_items", [])
     if isinstance(contract, (dict, list)):
         result["output_contract"] = contract

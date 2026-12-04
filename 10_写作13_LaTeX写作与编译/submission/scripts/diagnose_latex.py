@@ -682,12 +682,20 @@ def parse_fls_recorder(fls_path: Path) -> List[str]:
     return inputs
 
 
+HEURISTIC_STATIC_AST_CODES: Set[str] = {
+    "E07_TABULAR_ALIGNMENT_OR_COLSPEC",
+    "E08_UNESCAPED_SPECIAL_OR_BRACE",
+    "E05_UNDEFINED_CONTROL_SEQUENCE",
+}
+
+
 def merge_and_separate_cascades(
     log_data: Dict[str, Any],
     blg_data: Dict[str, Any],
     static_hazards: List[Dict[str, Any]],
     pdf_layout_qa: Optional[Dict[str, Any]] = None,
     max_overfull_pt: float = 15.0,
+    downgrade_heuristic_ast: bool = False,
 ) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
     """Combine static + .log + .blg + PDF layout QA diagnostics and separate primary causes from cascades."""
     combined: List[Dict[str, Any]] = []
@@ -697,7 +705,16 @@ def merge_and_separate_cascades(
         sig = (sh["code"], sh["file"], int(sh["line"]))
         if sig not in seen_keys:
             seen_keys.add(sig)
-            combined.append({**sh, "source": sh.get("source", "static_ast"), "is_fatal_tail": False})
+            src_kind = sh.get("source", "static_ast")
+            sev = sh.get("severity", "error")
+            if (
+                downgrade_heuristic_ast
+                and src_kind == "static_ast"
+                and sh["code"] in HEURISTIC_STATIC_AST_CODES
+                and sev == "error"
+            ):
+                sev = "warning"
+            combined.append({**sh, "severity": sev, "source": src_kind, "is_fatal_tail": False})
 
     for le in log_data.get("errors", []):
         sig = (le["code"], le["file"], int(le["line"]))
@@ -867,6 +884,7 @@ def diagnose_project(
     fls_path: Optional[Path] = None,
     max_overfull_pt: float = 15.0,
     pdf_layout_qa: Optional[Dict[str, Any]] = None,
+    clean_tex_build: Optional[bool] = None,
 ) -> Dict[str, Any]:
     insp_path = work_dir / "project_inspection.json"
     if not insp_path.exists():
@@ -879,13 +897,25 @@ def diagnose_project(
     manifest_path = work_dir / "manifest.json"
     toolchain = read_json(manifest_path).get("toolchain") if manifest_path.exists() else None
 
-    if pdf_layout_qa is None:
-        bm_path = work_dir / "build_manifest.json"
-        if bm_path.exists():
-            try:
-                pdf_layout_qa = read_json(bm_path).get("pdf_inspection", {}).get("layout_qa")
-            except Exception:
-                pdf_layout_qa = None
+    bm_obj: Dict[str, Any] = {}
+    bm_path = work_dir / "build_manifest.json"
+    if bm_path.exists():
+        try:
+            bm_obj = read_json(bm_path)
+        except Exception:
+            bm_obj = {}
+
+    if pdf_layout_qa is None and bm_obj:
+        pdf_layout_qa = bm_obj.get("pdf_inspection", {}).get("layout_qa")
+
+    if clean_tex_build is None:
+        pdf_insp = bm_obj.get("pdf_inspection", {}) if bm_obj else {}
+        clean_tex_build = (
+            bool(bm_obj.get("compiler_available", False))
+            and bm_obj.get("final_exit_code") == 0
+            and bool(pdf_insp.get("exists"))
+            and int(pdf_insp.get("page_count", 0)) > 0
+        )
 
     project_dir = work_dir / "project"
     project_files_set: Set[str] = set()
@@ -914,12 +944,14 @@ def diagnose_project(
     blg_data = parse_blg_log(eff_blg, default_bib=Path(default_bib).name)
     fls_inputs = parse_fls_recorder(eff_fls)
 
+    downgrade_heuristic_ast = bool(clean_tex_build) and log_data.get("exists", False) and len(log_data.get("errors", [])) == 0
     primaries, cascades = merge_and_separate_cascades(
         log_data=log_data,
         blg_data=blg_data,
         static_hazards=inspection.get("static_hazards", []),
         pdf_layout_qa=pdf_layout_qa,
         max_overfull_pt=max_overfull_pt,
+        downgrade_heuristic_ast=downgrade_heuristic_ast,
     )
 
     primary_errors = [d for d in primaries if d["severity"] == "error"]

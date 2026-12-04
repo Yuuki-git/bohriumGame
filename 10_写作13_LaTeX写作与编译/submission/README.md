@@ -64,26 +64,26 @@ submission/
 ## 4. Unified CLI Usage
 
 ```bash
-# 1. Stage /input -> /app/work, probe TeX & CJK fonts, write early checkpoint, inspect DAG & baseline compile
-python3 scripts/latex_workflow.py prepare --input-dir /input --work-dir /app/work --output-dir /app/output --baseline-compile
+# 1. Stage /input -> /app/work, probe TeX & CJK fonts, write early checkpoint, inspect DAG (add --baseline-compile only if needed)
+python3 -B scripts/latex_workflow.py prepare --input-dir /input --work-dir /app/work --output-dir /app/output
 
 # 2. Apply deterministic safe mechanical & Linux CJK font fixes (with unified-diff log)
-python3 scripts/latex_workflow.py autofix --work-dir /app/work --input-dir /input
+python3 -B scripts/latex_workflow.py autofix --work-dir /app/work --input-dir /input
 
 # 3. Re-inspect DAG, \graphicspath, fonts, and static hazards at any point
-python3 scripts/latex_workflow.py inspect --work-dir /app/work
+python3 -B scripts/latex_workflow.py inspect --work-dir /app/work
 
 # 4. Run convergent multi-pass compilation + PyMuPDF geometric layout QA + 150-DPI PNG previews
-python3 scripts/latex_workflow.py compile --work-dir /app/work --engine auto --bib-tool auto
+python3 -B scripts/latex_workflow.py compile --work-dir /app/work --engine auto --bib-tool auto
 
 # 5. Inspect full primary vs cascade root-cause diagnostics across subfiles
-python3 scripts/latex_workflow.py diagnose --work-dir /app/work
+python3 -B scripts/latex_workflow.py diagnose --work-dir /app/work
 
-# 6. Run the 8-axis strict audit gate
-python3 scripts/latex_workflow.py audit --work-dir /app/work --strict
+# 6. Run the 8-axis deterministic audit (add --strict for non-zero CI exit on failures)
+python3 -B scripts/latex_workflow.py audit --work-dir /app/work --strict
 
 # 7. Export clean latex_src/, PDF, PNG previews, reproducibility files, and contract-complete result.json
-python3 scripts/latex_workflow.py export --work-dir /app/work --output-dir /app/output --input-dir /input --contract-values /app/work/contract_values.json --strict
+python3 -B scripts/latex_workflow.py export --work-dir /app/work --output-dir /app/output --input-dir /input --contract-values /app/work/contract_values.json --strict
 ```
 
 ---

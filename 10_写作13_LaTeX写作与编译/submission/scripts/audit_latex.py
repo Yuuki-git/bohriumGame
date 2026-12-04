@@ -69,21 +69,6 @@ def audit_project(
     pdf_info = build_manifest.get("pdf_inspection", {})
     layout_qa = pdf_info.get("layout_qa", {})
 
-    diagnostics = diagnose_project(
-        work_dir=work_dir,
-        max_overfull_pt=max_overfull_pt,
-        pdf_layout_qa=layout_qa if layout_qa else None,
-    )
-
-    baseline_path = work_dir / "baseline_invariants.json"
-    baseline: Dict[str, Any] = read_json(baseline_path) if baseline_path.exists() else {}
-    current_inv: Dict[str, Any] = inspection.get("current_invariants", {})
-
-    primaries = diagnostics.get("primary_diagnostics", [])
-    by_code: Dict[str, List[Dict[str, Any]]] = {}
-    for d in primaries:
-        by_code.setdefault(d["code"], []).append(d)
-
     live_checksums: Dict[str, str] = {}
     aux_in_project: List[str] = []
     bad_encoding_files: List[str] = []
@@ -103,6 +88,22 @@ def audit_project(
 
     recorded_checksums = {item["path"]: item["sha256"] for item in build_manifest.get("source_checksums", [])}
     build_is_stale = bool(recorded_checksums != live_checksums)
+
+    diagnostics = diagnose_project(
+        work_dir=work_dir,
+        max_overfull_pt=max_overfull_pt,
+        pdf_layout_qa=layout_qa if layout_qa else None,
+        clean_tex_build=False if build_is_stale else None,
+    )
+
+    baseline_path = work_dir / "baseline_invariants.json"
+    baseline: Dict[str, Any] = read_json(baseline_path) if baseline_path.exists() else {}
+    current_inv: Dict[str, Any] = inspection.get("current_invariants", {})
+
+    primaries = diagnostics.get("primary_diagnostics", [])
+    by_code: Dict[str, List[Dict[str, Any]]] = {}
+    for d in primaries:
+        by_code.setdefault(d["code"], []).append(d)
 
     axes: List[Dict[str, Any]] = []
 
@@ -263,8 +264,8 @@ def audit_project(
             if d["severity"] == "error":
                 v5.append(f"[{d['code']}] {d['file']}:{d['line']} - {d['message']}")
     for d in by_code.get("E13_LAYOUT_OVERFLOW_OR_RESIZE_ABUSE", []):
-        # Blocking layout defects: severe Overfull \hbox (> max_overfull_pt), extreme \resizebox, or PDF physical clipping
-        if d["severity"] == "error" or d.get("source") in {"tex_log", "static_ast"}:
+        # Blocking layout defects only (non-blocking warnings must not break Axis 5)
+        if d["severity"] == "error":
             v5.append(f"[{d['code']}] {d['file']}:{d['line']} - {d['message']}")
     max_oh = diagnostics["summary"].get("max_overfull_hbox_pt", 0.0)
     if max_oh > max_overfull_pt and not any(
@@ -423,11 +424,20 @@ def audit_project(
             v8.append(f"Missing or empty reproducibility artifact: '{rname}'.")
     if build_is_stale:
         v8.append("Source checksums in build_manifest.json are stale relative to current project/ files.")
+    if build_manifest.get("ran_makeindex") or build_manifest.get("index_tool") == "makeindex":
+        for idx_repro in ("build.sh", "Makefile", "BUILD_REPRODUCIBILITY.md"):
+            rp = work_dir / idx_repro
+            if rp.exists():
+                rtxt, _ = read_text_safe(rp)
+                if "makeindex" not in rtxt:
+                    v8.append(
+                        f"Build invoked makeindex, but reproducibility artifact '{idx_repro}' omits the 'makeindex' step."
+                    )
     axes.append(
         _make_axis(
             "REPRODUCIBILITY_RECIPE_COMPLETENESS",
             len(v8) == 0,
-            required_repro + ["source SHA-256 checksum parity"],
+            required_repro + ["source SHA-256 checksum parity", "makeindex recipe parity when index used"],
             v8,
         )
     )
