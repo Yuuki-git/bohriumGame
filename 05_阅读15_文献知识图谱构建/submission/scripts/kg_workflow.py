@@ -99,6 +99,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_q.add_argument("--source", default=None)
     p_q.add_argument("--target", default=None)
     p_q.add_argument("--max-hops", type=int, default=4)
+    p_q.add_argument("--directed", action="store_true")
     p_q.add_argument("--subject-type", default=None)
     p_q.add_argument("--relation-type", default=None)
     p_q.add_argument("--object-type", default=None)
@@ -119,6 +120,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_exp.add_argument("--output-dir", type=Path, default=DEFAULT_OUTPUT_DIR)
     p_exp.add_argument("--query-results", type=Path, default=None)
     p_exp.add_argument("--audit-report", type=Path, default=None)
+    p_exp.add_argument("--contract-answers", type=Path, default=None)
+    p_exp.add_argument("--strict", action="store_true")
+    p_exp.add_argument("--allow-partial", action="store_true")
     p_exp.add_argument("--no-preview", action="store_true")
 
     args = parser.parse_args(argv)
@@ -192,7 +196,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         if args.mode == "neighbors":
             out = query_neighbors(g, args.seed or "", hops=args.hops)
         elif args.mode == "path":
-            out = query_paths(g, args.source or "", args.target or "", max_hops=args.max_hops)
+            out = query_paths(g, args.source or "", args.target or "", max_hops=args.max_hops, directed=args.directed)
         elif args.mode == "cross-paper":
             out = query_cross_paper_compare(g)
         elif args.mode == "conflicts":
@@ -223,8 +227,16 @@ def main(argv: Optional[List[str]] = None) -> int:
             query_results_path=args.query_results,
             audit_report_path=args.audit_report,
             render_preview=not args.no_preview,
+            contract_answers_path=args.contract_answers,
         )
-        print(f"[export] status={res['status']} artifacts={res['artifacts']}")
+        ver = res.get("verification") or {}
+        print(
+            f"[export] parse_status={res.get('parse_status')} case_status={res.get('case_status')} "
+            f"verification={ver.get('status')} artifacts={res['artifacts']}"
+        )
+        export_ok = (ver.get("status") == "pass" and res.get("case_status") == "completed")
+        if args.strict and not args.allow_partial and not export_ok:
+            return 1
         return 0
 
     return 1

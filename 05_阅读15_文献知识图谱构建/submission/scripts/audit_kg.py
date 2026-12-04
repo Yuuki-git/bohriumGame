@@ -32,10 +32,31 @@ from common import (
     normalize_whitespace,
     quote_matches_paragraph,
     read_json,
+    sha256_file,
     utc_now_iso,
+    verify_quantitative_value_traceability,
     write_json,
     write_text_utf8,
 )
+
+GENERIC_SCIENTIFIC_STOPWORDS: Set[str] = {
+    "the", "of", "and", "for", "with", "in", "on", "at", "by", "from", "to", "a", "an",
+    "as", "is", "are", "was", "were", "be", "or", "per", "via", "under", "after", "before",
+    "during", "within", "across", "between", "into", "over",
+    "sample", "samples", "study", "studies", "paper", "papers", "model", "models",
+    "method", "methods", "result", "results", "effect", "effects",
+    "buffer", "surface", "phase", "day", "days", "hour", "hours", "minute", "minutes",
+    "time", "temp", "temperature", "control", "group", "groups", "test", "tested", "testing",
+    "data", "set", "based", "using", "used", "high", "low", "rate", "level", "levels",
+    "value", "values", "analysis", "experiment", "experimental", "condition", "conditions",
+    "solution", "aqueous", "room", "ambient", "standard", "normal", "baseline", "reference",
+    "system", "state", "process", "reaction", "treatment", "protocol", "assay",
+    "measure", "measured", "range", "ratio", "concentration", "density", "size", "layer",
+    "medium", "media", "type", "form", "mode", "unit", "case",
+    "primary", "secondary", "alpha", "beta", "gamma", "delta",
+    "pure", "raw", "bulk", "doped", "modified", "bare", "undoped",
+    "catalyst", "nanoparticles", "nanotubes", "nanosheets", "material", "materials",
+}
 
 
 def _normalize_evidence_refs(obj: Dict[str, Any]) -> List[Dict[str, Any]]:
@@ -55,11 +76,16 @@ def _normalize_evidence_refs(obj: Dict[str, Any]) -> List[Dict[str, Any]]:
     return []
 
 
+def _content_tokens(text: str) -> Set[str]:
+    return {
+        t
+        for t in canonical_key(text).split()
+        if len(t) >= 3 and t not in GENERIC_SCIENTIFIC_STOPWORDS and not t.isdigit()
+    }
+
+
 def _shared_content_tokens(a: str, b: str) -> Set[str]:
-    stop = {"the", "of", "and", "for", "with", "in", "on", "at", "by", "from", "to", "a", "an", "sample", "study", "paper", "model", "method"}
-    ta = {t for t in canonical_key(a).split() if len(t) >= 3 and t not in stop}
-    tb = {t for t in canonical_key(b).split() if len(t) >= 3 and t not in stop}
-    return ta & tb
+    return _content_tokens(a) & _content_tokens(b)
 
 
 def run_audit(
@@ -203,12 +229,17 @@ def run_audit(
                     fix_hint="Restore secondary paper authors from corpus-manifest.json.",
                 )
 
-        if no_pdf_pages and str(p.get("location_type") or "").lower() == "pdf_page":
+        paper_no_pdf = (
+            str(corpus_papers[sid].get("location_type") or "").lower() != "pdf_page"
+            if sid in corpus_papers
+            else no_pdf_pages
+        )
+        if paper_no_pdf and str(p.get("location_type") or "").lower() == "pdf_page":
             add_issue(
                 "ERROR",
                 "dim1_provenance_and_metadata_isolation",
                 "FABRICATED_PDF_PAGE_LOCATION_TYPE",
-                f"Paper '{sid}' sets location_type='pdf_page', but input bundle has no PDF page numbers (no_pdf_pages=true).",
+                f"Paper '{sid}' sets location_type='pdf_page', but this paper has no PDF page numbers.",
                 target_id=sid,
                 fix_hint="Set location_type='jats_paragraph_id' and cite exact JATS paragraph_id.",
             )
@@ -235,8 +266,10 @@ def run_audit(
             )
 
     # Helper to check PDF page fabrication on any evidence ref or object
-    def check_no_pdf_page_fabrication(obj: Dict[str, Any], tid: str) -> None:
-        if not no_pdf_pages:
+    def check_no_pdf_page_fabrication(obj: Dict[str, Any], tid: str, enforce: Optional[bool] = None) -> None:
+        if enforce is None:
+            enforce = no_pdf_pages
+        if not enforce:
             return
         if str(obj.get("location_type") or "").lower() == "pdf_page":
             add_issue(
@@ -325,10 +358,11 @@ def run_audit(
                     fix_hint="Remove ungrounded inferences from absent modalities; document them under unreported_items instead.",
                 )
 
-    def verify_refs(obj: Dict[str, Any], tid: str, kind: str) -> Tuple[Set[str], Set[str]]:
+    def verify_refs(obj: Dict[str, Any], tid: str, kind: str) -> Tuple[Set[str], Set[str], List[str]]:
         refs = _normalize_evidence_refs(obj)
         sids_found: Set[str] = set()
         idents_found: Set[str] = set()
+        grounded_texts: List[str] = []
         check_no_pdf_page_fabrication(obj, tid)
 
         if not refs:
@@ -340,15 +374,21 @@ def run_audit(
                 target_id=tid,
                 fix_hint="Add at least one evidence_ref with valid source_id, paragraph_id, location_type, and verbatim evidence_quote.",
             )
-            return sids_found, idents_found
+            return sids_found, idents_found, grounded_texts
 
         for r_idx, ref in enumerate(refs):
             ref_label = f"{tid}.evidence_refs[{r_idx}]"
-            check_no_pdf_page_fabrication(ref, ref_label)
             sid = str(ref.get("source_id") or "").strip()
             pid = str(ref.get("paragraph_id") or "").strip()
             quote = str(ref.get("evidence_quote") or "").strip()
             loc_type = str(ref.get("location_type") or "").strip()
+
+            ref_no_pdf = (
+                str(corpus_papers[sid].get("location_type") or "").lower() != "pdf_page"
+                if sid in corpus_papers
+                else no_pdf_pages
+            )
+            check_no_pdf_page_fabrication(ref, ref_label, enforce=ref_no_pdf)
 
             if not sid or not pid:
                 add_issue(
@@ -360,7 +400,7 @@ def run_audit(
                 )
                 continue
 
-            if no_pdf_pages and loc_type and loc_type != "jats_paragraph_id" and loc_type != "xml_element_id" and loc_type != "markdown_section_paragraph" and loc_type != "plain_text_paragraph":
+            if ref_no_pdf and loc_type and loc_type not in ("jats_paragraph_id", "xml_element_id", "markdown_section_paragraph", "plain_text_paragraph"):
                 if loc_type == "pdf_page":
                     pass  # Already flagged above
                 else:
@@ -387,6 +427,11 @@ def run_audit(
 
             sids_found.add(sid)
             idents_found.add(sid_to_paper_identity.get(sid, sid))
+            if quote:
+                grounded_texts.append(quote)
+            for p_fld in ("text", "xml_plain_text", "xml_marked_text"):
+                if para.get(p_fld):
+                    grounded_texts.append(str(para[p_fld]))
 
             ok, match_mode = quote_matches_paragraph(
                 quote,
@@ -405,7 +450,7 @@ def run_audit(
                     fix_hint=f"Replace evidence_quote with an exact verbatim substring from [{sid} | {pid}].",
                 )
 
-        return sids_found, idents_found
+        return sids_found, idents_found, grounded_texts
 
     # --- Audit Nodes ---
     for idx, node in enumerate(nodes):
@@ -446,7 +491,7 @@ def run_audit(
 
         check_absent_modality(str(node.get("notes") or "") + " " + str(node.get("description") or ""), nid)
 
-        sids, idents = verify_refs(node, nid, "node")
+        sids, idents, _ = verify_refs(node, nid, "node")
         node_sids[nid] = sids
         node_identities[nid] = idents
         covered_sids_nodes.update(sids)
@@ -463,8 +508,13 @@ def run_audit(
 
     # --- Audit Edges ---
     edges_by_id: Dict[str, Dict[str, Any]] = {}
-    seen_edge_signatures: Set[Tuple[str, str, str, str, str]] = set()
+    seen_edge_signatures: Set[Tuple[str, str, str, str, str, str, str]] = set()
     quantitative_edges_by_pair: Dict[Tuple[str, str], List[Dict[str, Any]]] = defaultdict(list)
+    num_checked_edges = 0
+    num_checked_numbers = 0
+    num_matched_numbers = 0
+    num_unmatched_count = 0
+    num_unmatched_details: List[Dict[str, Any]] = []
 
     for idx, edge in enumerate(edges):
         if not isinstance(edge, dict):
@@ -560,9 +610,33 @@ def run_audit(
 
         check_absent_modality(str(edge.get("notes") or "") + " " + str(edge.get("conditions") or ""), eid)
 
-        sids, idents = verify_refs(edge, eid, "edge")
+        sids, idents, edge_grounded_texts = verify_refs(edge, eid, "edge")
         edge_sids[eid] = sids
         covered_sids_edges.update(sids)
+
+        # Lightweight numeric traceability check on edge['quantitative_value']
+        qval_raw = edge.get("quantitative_value")
+        if qval_raw is not None and str(qval_raw).strip() and edge_grounded_texts:
+            ok_num, unmatched_toks, checked_cnt = verify_quantitative_value_traceability(qval_raw, edge_grounded_texts)
+            if checked_cnt > 0:
+                num_checked_edges += 1
+                num_checked_numbers += checked_cnt
+                num_matched_numbers += checked_cnt - len(unmatched_toks)
+                if not ok_num:
+                    num_unmatched_count += len(unmatched_toks)
+                    num_unmatched_details.append({
+                        "edge_id": eid,
+                        "quantitative_value": str(qval_raw),
+                        "unmatched_tokens": unmatched_toks,
+                    })
+                    add_issue(
+                        "WARNING",
+                        "dim2_verbatim_quote_grounding",
+                        "UNTRACED_QUANTITATIVE_VALUE",
+                        f"Edge '{eid}' quantitative_value='{qval_raw}' contains number(s) {unmatched_toks} not traced to grounded quotes/paragraphs.",
+                        target_id=eid,
+                        fix_hint="Verify quantitative_value against the cited source paragraph/XML text (scientific notation, rounding, and Unicode minus are supported).",
+                    )
 
         if edge.get("cross_paper") is True and len(idents) < 2:
             add_issue(
@@ -585,14 +659,15 @@ def run_audit(
                     target_id=eid,
                 )
 
-        # Duplicate edge signature check
-        sig = (src_nid, rtype, tgt_nid, ",".join(sorted(sids)), cond_str.lower())
+        # Duplicate edge signature check (includes quantitative_value and attribution to avoid false positives)
+        qval_sig = "" if qval_raw is None else normalize_whitespace(str(qval_raw)).lower()
+        sig = (src_nid, rtype, tgt_nid, ",".join(sorted(sids)), cond_str.lower(), qval_sig, attr)
         if sig in seen_edge_signatures:
             add_issue(
                 "ERROR",
                 "dim6_graph_structural_integrity",
                 "DUPLICATE_EDGE",
-                f"Duplicate edge '{eid}' repeats ({src_nid} -[{rtype}]-> {tgt_nid}) under identical source & conditions.",
+                f"Duplicate edge '{eid}' repeats ({src_nid} -[{rtype}]-> {tgt_nid}) under identical source, conditions, quantitative_value, and attribution.",
                 target_id=eid,
             )
         seen_edge_signatures.add(sig)
@@ -745,41 +820,51 @@ def run_audit(
                 for j in range(i + 1, len(pair_ids)):
                     a, b = sorted([pair_ids[i], pair_ids[j]])
                     guarded_node_pairs.add((a, b))
-        term = canonical_key(str(nmd.get("shared_surface_term") or ""))
+        term_raw = str(nmd.get("shared_surface_term") or "")
+        term = canonical_key(term_raw)
         if term:
             guarded_terms.add(term)
+            for tok in _content_tokens(term_raw):
+                guarded_terms.add(tok)
 
-    # Detect cross-paper instance-sensitive nodes sharing core terms that lack a non_merge_decision!
+    # Detect cross-paper instance-sensitive nodes sharing specific terms that lack a non_merge_decision
     instance_types = {k for k, v in ontology["entity_types"].items() if v.get("instance_specific")}
     if len(independent_sids) >= 2:
         node_list = list(nodes_by_id.values())
-        detected_unguarded_pairs: List[Tuple[str, str, Set[str]]] = []
+        detected_unguarded_pairs: List[Tuple[str, str, Set[str], str]] = []
         for i in range(len(node_list)):
             for j in range(i + 1, len(node_list)):
                 na, nb = node_list[i], node_list[j]
-                if na.get("entity_type") != nb.get("entity_type"):
+                etype = str(na.get("entity_type") or "")
+                if etype != str(nb.get("entity_type") or ""):
                     continue
-                if na.get("entity_type") not in instance_types or na.get("entity_type") == "Finding_Claim":
+                if etype not in instance_types or etype == "Finding_Claim":
                     continue
                 ida, idb = str(na["node_id"]), str(nb["node_id"])
                 sids_a, sids_b = node_sids.get(ida, set()), node_sids.get(idb, set())
-                if not sids_a or not sids_b or sids_a == sids_b:
+                # Require disjoint paper sets (never compare cross-paper node against single-paper node sharing a paper)
+                if not sids_a or not sids_b or not sids_a.isdisjoint(sids_b):
                     continue
-                shared_toks = _shared_content_tokens(
-                    str(na.get("canonical_name") or ""),
-                    str(nb.get("canonical_name") or ""),
-                )
+                name_a = str(na.get("canonical_name") or "")
+                name_b = str(nb.get("canonical_name") or "")
+                shared_toks = _shared_content_tokens(name_a, name_b)
                 if shared_toks:
                     pair_key = tuple(sorted([ida, idb]))
                     if pair_key not in guarded_node_pairs and not any(tok in guarded_terms for tok in shared_toks):
-                        detected_unguarded_pairs.append((ida, idb, shared_toks))
+                        # Hard ERROR for Material/Dataset_Cohort sharing specific domain tokens (and identical Condition names);
+                        # WARNING for loose word overlap on Condition pairs.
+                        if etype == "Condition" and canonical_key(name_a) != canonical_key(name_b):
+                            sev = "WARNING"
+                        else:
+                            sev = "ERROR"
+                        detected_unguarded_pairs.append((ida, idb, shared_toks, sev))
 
-        for ida, idb, toks in detected_unguarded_pairs:
+        for ida, idb, toks, sev in detected_unguarded_pairs:
             add_issue(
-                "ERROR",
+                sev,
                 "dim4_alignment_and_non_merge_discipline",
                 "MISSING_NON_MERGE_DECISION",
-                f"Cross-paper instance nodes '{ida}' ('{nodes_by_id[ida].get('canonical_name')}') and '{idb}' ('{nodes_by_id[idb].get('canonical_name')}') share core term(s) {sorted(toks)} across different papers but lack an explicit entry in non_merge_decisions.",
+                f"Cross-paper instance nodes '{ida}' ('{nodes_by_id[ida].get('canonical_name')}') and '{idb}' ('{nodes_by_id[idb].get('canonical_name')}') share core term(s) {sorted(toks)} across disjoint papers but lack an explicit entry in non_merge_decisions.",
                 target_id=f"{ida}::{idb}",
                 fix_hint="Add a non_merge_decisions entry explaining why these physical samples/datasets/conditions are kept separate.",
             )
@@ -895,10 +980,22 @@ def run_audit(
         )
 
     passed = len(errors) == 0
+    kg_sha256 = sha256_file(kg_path) if kg_path.exists() else None
+    qr_sha256 = sha256_file(query_results_path) if (query_results_path and query_results_path.exists()) else None
+    numeric_traceability: Dict[str, Any] = {
+        "status": "pass" if num_unmatched_count == 0 else "fail",
+        "checked_edges": num_checked_edges,
+        "checked_numbers": num_checked_numbers,
+        "matched_numbers": num_matched_numbers,
+        "unmatched_count": num_unmatched_count,
+        "unmatched_details": num_unmatched_details[:20],
+    }
     report: Dict[str, Any] = {
         "schema_version": "1.0.0",
         "audited_at_utc": utc_now_iso(),
         "kg_path": str(kg_path),
+        "kg_sha256": kg_sha256,
+        "query_results_sha256": qr_sha256,
         "corpus_index_path": str(corpus_index_path),
         "passed": passed,
         "error_count": len(errors),
@@ -914,7 +1011,10 @@ def run_audit(
             "conflicts_and_uncertainties_count": len(conflicts_list),
             "unreported_items_count": len(unreported_list),
             "no_pdf_pages": no_pdf_pages,
+            "numeric_checked_edges": num_checked_edges,
+            "numeric_unmatched_count": num_unmatched_count,
         },
+        "numeric_traceability": numeric_traceability,
         "dimension_breakdown": dim_status,
         "errors": errors,
         "warnings": warnings,

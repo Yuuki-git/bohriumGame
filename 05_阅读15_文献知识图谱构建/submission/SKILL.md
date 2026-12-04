@@ -1,166 +1,111 @@
 ---
 name: literature-knowledge-graph
-description: Build evidence-grounded multi-paper scientific Literature Knowledge Graphs with strict JATS paragraph_id anchoring, cross-paper entity alignment plus non-merge conflict guards, 8-dimension deterministic auditing, >=3 executable graph queries, incremental paper updates, and multi-format export (JSON/CSV/GraphML/Mermaid/Markdown/PNG + contract-compliant result.json). Supports the two-paper Harbor revised bundle (corpus-manifest.json, material.json, primary-material.json, secondary-material.json, secondary-publisher.xml) and generic PDF/Markdown/JSON corpora.
+description: Build evidence-grounded multi-paper scientific Literature Knowledge Graphs with JATS paragraph_id anchoring, isolated per-paper provenance, cross-paper entity alignment plus non-merge guards, 8-dimension deterministic auditing, numeric traceability, >=3 pure-Python graph queries, ID-preserving incremental updates, and multi-format export (JSON/CSV/GraphML/Mermaid/Markdown/PNG + contract-strict result.json). Supports revised Harbor JATS bundles (corpus-manifest.json, material.json, primary/secondary-material.json, secondary-publisher.xml/.nxml) and PDF/MD/TXT/JSON corpora. Do NOT use for single-paper prose summaries, manuscript polishing/translation, literature search/PDF downloading, BibTeX formatting, figure plotting, or general code debugging.
 ---
 
 # Literature Knowledge Graph Construction (`literature-knowledge-graph`)
 
-> **Core Principle**: Every node and every edge MUST trace back to an independent paper's verified `source_id`, exact `paragraph_id` (JATS paragraph ID, NEVER fabricated PDF page numbers), and verbatim short `evidence_quote`. Preserve both cross-paper canonical alignments (`merge_decisions`) and explicit do-not-merge boundaries (`non_merge_decisions`), execute >= 3 real graph queries with grounded subgraphs and gap honesty, and verify with the 8-dimension deterministic auditor before export.
+Construct **evidence-grounded, provenance-isolated, conflict-honest multi-paper scientific Knowledge Graphs** verified by deterministic auditing, numeric traceability, and output-contract leak gates.
+
+> **Runtime & Budget (`64 requests / 900s / 16384 tokens`)**: Scripts live beside this `SKILL.md` (`/skills/weekly-skill/scripts/kg_workflow.py`). Always invoke Python with `PYTHONDONTWRITEBYTECODE=1 python3 -B` (zero `__pycache__`/`.pyc`). Decouple `parse_status` (`ok|partial|failed`) from `case_status`/`status` (`completed|partial|blocked|failed`); bootstrap checkpoints are never `completed`.
 
 ---
 
-## 0. Mandatory Special Input Revision & Guardrails (Read First!)
+## Workflow
 
-1. **Two-Paper Independent Input Bundle & Root Metadata Isolation**:
-   - The input directory (`/input`) provides two independent, redistributable papers via `corpus-manifest.json`, `primary-material.json`, `secondary-material.json`, combined `material.json`, and `secondary-publisher.xml` (or fallback PDF/MD/TXT/JSON files).
-   - **CRITICAL**: Root `DOI`, `title`, and `authors` in `/input/case.json` belong **ONLY to the primary paper**. NEVER copy or inherit primary root metadata onto the secondary paper — always read secondary metadata from `corpus-manifest.json`, `secondary-material.json`, or `secondary-publisher.xml`.
-   - **Multi-Format Trap Guard**: Multiple file formats of the SAME paper (e.g., `primary-material.json` + `material.json`, or identical hash/DOI) do **NOT** count as cross-paper evidence. True `cross_paper: true` status requires `>= 2` distinct independent `source_id`s verified in `corpus_index.json`.
+Let `SKILL_DIR="$(dirname "$(readlink -f /skills/weekly-skill/SKILL.md 2>/dev/null || echo /skills/weekly-skill/SKILL.md)")"`.
 
-2. **JATS `paragraph_id` Anchoring — NEVER Fabricate PDF Pages**:
-   - When `no_pdf_pages: true` (the revised JATS JSON/XML bundle has NO PDF pages), anchor every substantive node and edge to `location_type: "jats_paragraph_id"` using exact `(source_id, paragraph_id, evidence_quote)`.
-   - **FORBIDDEN**: Never output `page: 1`, `pdf_page: 1`, `location_type: "pdf_page"`, or call self-created pagination `"原PDF页"` when the bundle has no PDF files! Only use `location_type: "pdf_page"` when parsing an actual `.pdf` file with real page numbers.
-   - **Linearized Formula Cross-Check**: JSON text linearizes inline math, subscripts, and superscripts. Always check `work/jats_xml_verification.json` or run `verify-xml` against `secondary-publisher.xml` before quoting chemical formulas, exponents, or equations.
-   - **Absent Modalities**: The bundle provides NO image pixels, supplementary files, or raw clinical/experimental data. NEVER infer or fabricate numerical values from absent figures, supplements, or raw datasets — record them explicitly in `unreported_items`.
+### Step 1 — Read `/input/case.json` (`output_contract`) & `/input/task.md` Verbatim FIRST
+Read `/input/case.json` (depth `<= 4` if nested) and `/input/task.md` line-by-line before ingesting files:
+- Record exact `case_id`, paper roles, domain questions, and required deliverables.
+- Inspect `output_contract` (`dict` template, `list[str]`/`list[dict]`, `required_fields`/`required_keys`/`fields`, or JSON Schema `properties`/`required`): preserve literal fixed tokens verbatim, and list custom keys for `/app/work/contract_answers.json` (`--contract-answers`) so no `TBD`/`TODO`/`<...>`/`a|b`/`string` or unchanged template text leaks.
+- **Metadata Isolation**: root `doi`/`title`/`authors` in `case.json` belong **ONLY to the primary paper**—never copy onto secondary papers.
 
-3. **Strict Alignment vs. Non-Merge Conflict Discipline**:
-   - Keep both papers' nodes, edges, and independent `source_id`s inside **ONE unified Knowledge Graph**.
-   - **DO NOT force every shared term or alias to merge!** Sharing a generic material/method term (e.g., `TiO2 catalyst`, `CNN`, `patient cohort`) does NOT mean two papers used the same physical sample, model instance, dataset/cohort, or experimental condition.
-   - Explicitly populate BOTH:
-     - `merge_decisions`: verified cross-paper canonical concepts (`Method`, `Metric`, `Task`, `Researcher`, or explicitly canonical concepts) with `merge_type`, `canonical_node_id`, `aliases`, `source_ids` (>= 2 distinct independent papers), and `rationale`.
-     - `non_merge_decisions`: shared-term or homonym candidates kept intentionally separate with `node_ids`, `shared_surface_term`, `reason_code`, `source_ids`, and `rationale`.
-   - **NEVER** merge `Finding_Claim` nodes across papers and **NEVER** collapse differing numerical results or experimental conditions into a single conclusion — link paper-specific findings with `supports`, `contradicts`, or `compared_with` edges carrying explicit `conditions`.
-
-4. **Budget & Early Checkpointing (64 requests / 900s / 16384 tokens)**:
-   - Run `prepare` on Turn 1 to bootstrap inputs, ingest both papers, cross-check `secondary-publisher.xml`, generate concise per-paper reading packs (`work/reading/*.md`), and write an early honest `status: "partial"` checkpoint to `/app/output/result.json`.
-   - Always invoke Python with `PYTHONDONTWRITEBYTECODE=1 python3 -B`.
-
----
-
-## 1. 6-Stage Execution Playbook
-
-Let `SKILL_DIR` be the installed skill directory (typically `/skills/weekly-skill`, or locate `scripts/kg_workflow.py` relative to this `SKILL.md`).
-
-### Stage 1 & 2 — Prepare (Bootstrap + Multi-Paper Ingest + JATS XML Check + Scaffold)
-Execute in a **single shell call** right after reading `/input/task.md`:
+### Step 2 — Prepare Corpus, Verify JATS XML & Scaffold
+Run bootstrap, multi-paper ingestion (JSON, dict-keyed `material.json`, JATS `.xml`/`.nxml`, PDF, MD/TXT), format dedup, XML formula verification, and scaffolding:
 
 ```bash
-PYTHONDONTWRITEBYTECODE=1 python3 -B /skills/weekly-skill/scripts/kg_workflow.py prepare \
+PYTHONDONTWRITEBYTECODE=1 python3 -B "$SKILL_DIR/scripts/kg_workflow.py" prepare \
   --input-dir /input --work-dir /app/work --output-dir /app/output
+PYTHONDONTWRITEBYTECODE=1 python3 -B "$SKILL_DIR/scripts/kg_workflow.py" verify-xml --work-dir /app/work
 ```
 
-If `secondary-publisher.xml` or other XML files exist, inspect all linearized sub/sup/inline-formula paragraphs immediately:
+Writes `/app/work/`: `bootstrap_manifest.json`, `corpus_index.json`, `jats_xml_verification.json`, `alignment_candidates.json`, `reading/<source_id>.md`, `kg_draft.json`, plus an early non-completed `/app/output/result.json`.
+
+### Step 3 — Populate Grounded `/app/work/kg_draft.json`
+Read `/app/work/reading/*.md` and `/app/work/alignment_candidates.json`; verify linearized formulas against `jats_xml_verification.json`. Follow `references/ontology.json` and `schemas/knowledge_graph.schema.json`:
+- **Entities (8)**: `Researcher`, `Material`, `Method`, `Task`, `Dataset_Cohort`, `Metric`, `Condition`, `Finding_Claim`.
+- **Relations (12)**: `uses`, `evaluates_on`, `measured_by`, `compared_with`, `outperforms`, `supports`, `contradicts`, `causes`, `correlates_with`, `requires_condition`, `derived_from`, `reported_by`.
+- **Epistemic fields**: `attribution` (`author_direct|cited_prior_work|speculative_hypothesis`), `evidence_strength` (`direct_experimental|quantitative_comparison|qualitative_observation|indirect_inference`; no co-occurrence-only; never label speculation direct/quantitative).
+- **Evidence**: every node/edge needs `evidence_refs` (`source_id`, `paragraph_id`, `location_type`, verbatim `evidence_quote`). Non-PDF papers use `jats_paragraph_id` (or MD/TXT) with `page_count: null`—NEVER fabricate `page: 1`/`pdf_page: 1`/`"原PDF页"`. Use `pdf_page` only for `.pdf`.
+- **Unified Graph & Non-Merge**: `cross_paper: true` needs `>= 2` independent `source_id`s. Merge canonical concepts (`Method`/`Metric`/`Task`/`Researcher`) in `merge_decisions`; keep distinct `Material` samples, `Dataset_Cohort`s, and `Condition`s in `non_merge_decisions`. Never merge `Finding_Claim`—link via `supports`/`contradicts`/`compared_with` with `quantitative_value` + `conditions`. Link `conflicts_and_uncertainties` with `node_ids`/`edge_ids`/`evidence_refs`; log absent images/supplements/raw data in `unreported_items`.
+
+### Step 4 — Strict 8-Dimension Audit
+Verify provenance isolation, verbatim quotes, coverage, alignment/non-merge guards, ontology, structure, and numeric traceability:
 
 ```bash
-PYTHONDONTWRITEBYTECODE=1 python3 -B /skills/weekly-skill/scripts/kg_workflow.py verify-xml \
-  --work-dir /app/work
-```
-
-Outputs created in `/app/work`:
-- `bootstrap_manifest.json` (detected files, `no_pdf_pages`, isolated `primary_only_root_metadata`)
-- `corpus_index.json` (authoritative `(source_id, paragraph_id)` lookup index + independent paper registry)
-- `jats_xml_verification.json` (subscripts, superscripts, inline/display formulas, and tables from JATS XML)
-- `alignment_candidates.json` (cross-paper acronyms, shared terms, acronym collisions, and non-merge risk hints)
-- `reading/<source_id>.md` (annotated per-paper reading packs with exact `[source_id | paragraph_id]` headers)
-- `kg_draft.json` (pre-populated with verified isolated `papers` metadata and controlled ontology reference)
-- Early honest `status: "partial"` checkpoint written to `/app/output/result.json` preserving all `output_contract` fields and `case_id`.
-
----
-
-### Stage 3 — Evidence-Grounded Extraction & Unified Graph Construction
-Read `/input/task.md`, `/app/work/reading/<source_id>.md` for EVERY independent paper, and `/app/work/alignment_candidates.json`.
-Populate `/app/work/kg_draft.json` strictly following `references/ontology.json` and `schemas/knowledge_graph.schema.json`:
-
-- **Controlled `entity_type` (8 types)**: `Researcher`, `Material`, `Method`, `Task`, `Dataset_Cohort`, `Metric`, `Condition`, `Finding_Claim`.
-- **Controlled `relation_type` (12 types)**: `uses`, `evaluates_on`, `measured_by`, `compared_with`, `outperforms`, `supports`, `contradicts`, `causes`, `correlates_with`, `requires_condition`, `derived_from`, `reported_by`.
-- **Controlled `attribution`**: `author_direct` | `cited_prior_work` | `speculative_hypothesis`.
-- **Controlled `evidence_strength`** (edges): `direct_experimental` | `quantitative_comparison` | `qualitative_observation` | `indirect_inference`. (NEVER add co-occurrence-only edges, and NEVER label `speculative_hypothesis` as `direct_experimental` or `quantitative_comparison`!)
-- **Mandatory `evidence_refs` on EVERY node & edge**:
-  ```json
-  {
-    "source_id": "<exact source_id from corpus_index.json>",
-    "paragraph_id": "<exact JATS paragraph_id from reading pack>",
-    "location_type": "jats_paragraph_id",
-    "evidence_quote": "<exact verbatim short quote copied from that paragraph>"
-  }
-  ```
-- **Preserve Conditions & Quantitative Values**: Every `measured_by`, `outperforms`, and `compared_with` edge carrying quantitative metrics MUST record `quantitative_value` AND explicit `conditions` (sample/cohort/temperature/protocol/baseline) so cross-paper results are never collapsed!
-- **Document BOTH `merge_decisions` AND `non_merge_decisions`** plus `conflicts_and_uncertainties` and `unreported_items`.
-
----
-
-### Stage 4 — 8-Dimension Deterministic Audit (Strict Self-Correction Gate)
-Run the strict auditor before querying and again after querying:
-
-```bash
-PYTHONDONTWRITEBYTECODE=1 python3 -B /skills/weekly-skill/scripts/kg_workflow.py audit \
+PYTHONDONTWRITEBYTECODE=1 python3 -B "$SKILL_DIR/scripts/kg_workflow.py" audit \
   --kg /app/work/kg_draft.json --work-dir /app/work --strict
 ```
 
-The auditor enforces 8 deterministic checks:
-1. Independent paper provenance & metadata isolation (catches leaked primary DOI/title/authors on secondary paper AND catches fabricated PDF page claims when `no_pdf_pages=true`).
-2. Verbatim `evidence_quote` grounding in exact `(source_id, paragraph_id)` (+ JATS XML formula match).
-3. Multi-paper coverage & multi-format trap guard (`cross_paper: true` requires `>= 2` distinct independent papers).
-4. Alignment & non-merge discipline (validates `merge_decisions`, blocks `Finding_Claim` merging, catches undocumented cross-paper instance pairs sharing core terms!).
-5. Controlled ontology, attribution, and evidence strength consistency (rejects co-occurrence-only and speculation-as-direct-evidence).
-6. Graph structural integrity (unique IDs, zero dangling endpoints, no duplicate edges).
-7. Executed query coverage (`>= 3` queries) & result subgraph verification (when `--query-results` is supplied).
-8. Absent-modality honesty (flags fabricated claims of reading image pixels/supplements/raw data).
+Fix every `ERROR` listed in `/app/work/audit_report.md` and re-run until exit `0`.
 
-If exit code is `1`, inspect `/app/work/audit_report.md`, fix EVERY `ERROR` in `kg_draft.json`, and re-run until exit code is `0`!
-
----
-
-### Stage 5 — Executable Graph Queries (>= 3 Real Queries) & Optional Incremental Update
-Run the deterministic pure-Python query engine (executes >= 5 grounded scientific queries including cross-paper alignment vs non-merge comparison, multi-hop evidence paths, conflict & condition divergence audit, quantitative measurement pattern query, and explicit unanswerable/gap boundary check):
+### Step 5 — Execute Graph Queries (`>= 3`), Optional Update & Final Audit
+Run the pure-Python query engine (5 default queries: cross-paper compare, bounded-BFS shortest path, conflict/condition audit, measurement pattern, gap honesty; optional `--custom-spec` or targeted modes `neighbors`/`path --directed`/`pattern`/`cross-paper`/`conflicts`/`gap-check`):
 
 ```bash
-PYTHONDONTWRITEBYTECODE=1 python3 -B /skills/weekly-skill/scripts/kg_workflow.py query \
+PYTHONDONTWRITEBYTECODE=1 python3 -B "$SKILL_DIR/scripts/kg_workflow.py" query \
   --kg /app/work/kg_draft.json --work-dir /app/work --mode default-suite
 ```
 
-If `/input/task.md` specifies additional domain questions, write a JSON query spec file `/app/work/custom_queries.json` and pass `--custom-spec /app/work/custom_queries.json` to `query --mode default-suite`, OR run targeted `neighbors`, `path`, `pattern`, `cross-paper`, `conflicts`, `gap-check` queries.
+Optional ID-preserving incremental update (`update --base-kg ... --delta-kg ... --out-kg ... --work-dir /app/work`), then re-verify with executed queries:
 
-**Incremental Update (when adding a new paper or demonstrating incremental ingestion)**:
 ```bash
-PYTHONDONTWRITEBYTECODE=1 python3 -B /skills/weekly-skill/scripts/kg_workflow.py update \
-  --base-kg /app/work/base_kg.json --delta-kg /app/work/new_paper_kg.json \
-  --out-kg /app/work/updated_kg.json --work-dir /app/work
-```
-This preserves 100% of existing canonical `node_id`s and `edge_id`s while conservatively aligning canonical concepts, guarding distinct instance nodes into `non_merge_decisions`, flagging conflicting edges, and writing `incremental_update_log.json`.
-
-**Re-run Final Strict Audit including Executed Queries**:
-```bash
-PYTHONDONTWRITEBYTECODE=1 python3 -B /skills/weekly-skill/scripts/kg_workflow.py audit \
+PYTHONDONTWRITEBYTECODE=1 python3 -B "$SKILL_DIR/scripts/kg_workflow.py" audit \
   --kg /app/work/kg_draft.json --work-dir /app/work \
   --query-results /app/work/query_results.json --require-queries --strict
 ```
 
----
-
-### Stage 6 — Multi-Format Export & Contract-Compliant Publishing
-Export all final artifacts and `/app/output/result.json`:
+### Step 6 — Contract-Strict Export
+Write verified custom `output_contract` answers to `/app/work/contract_answers.json` (omit `--contract-answers` if none) and export:
 
 ```bash
-PYTHONDONTWRITEBYTECODE=1 python3 -B /skills/weekly-skill/scripts/kg_workflow.py export \
-  --kg /app/work/kg_draft.json --input-dir /input --work-dir /app/work --output-dir /app/output
+PYTHONDONTWRITEBYTECODE=1 python3 -B "$SKILL_DIR/scripts/kg_workflow.py" export \
+  --kg /app/work/kg_draft.json --input-dir /input --work-dir /app/work \
+  --output-dir /app/output --strict --contract-answers /app/work/contract_answers.json
 ```
 
-Artifacts produced in `/app/output/`:
-- `knowledge_graph.json` (canonical unified KG)
-- `nodes.csv` & `edges.csv` (tabular exports with full provenance columns)
-- `knowledge_graph.graphml` (validated XML GraphML)
-- `knowledge_graph.mmd` (Mermaid flowchart showing per-paper clusters, cross-paper canonical nodes, and non-merge guards)
-- `query_results.json` & `query_results.md` (>= 3 executed queries with grounded subgraphs & gap boundaries)
-- `audit_report.json` (8-dimension verification report)
-- `kg_report.md` (comprehensive scientific report with provenance, alignment/non-merge tables, conflicts, and queries)
-- `kg_preview.png` (real rendered matplotlib visualization preview when matplotlib is available)
-- `result.json` (preserves ALL original `output_contract` fields + `case_id`, with honest `status`, `sources`, `uncertainty`, and `change_records`)
+Export auto-reruns stale/missing `audit` (`kg_sha256`), strips scaffold keys from `knowledge_graph.json`, sanitizes XML 1.0 control chars for GraphML, and outputs `knowledge_graph.json`, `nodes.csv`, `edges.csv`, `knowledge_graph.graphml`, `knowledge_graph.mmd`, `query_results.json/.md`, `audit_report.json`, `kg_report.md`, optional `kg_preview.png`, and `result.json`.
 
 ---
 
-## 2. Exception & Fallback Playbook (Summary)
+## Validation
 
-- **Missing or malformed secondary file / PDF parse failure**: Do NOT fabricate missing text. Record exact failure in `unreported_items` and `uncertainty`, set honest `status: "partial"`, and deliver audited graph over available sources.
-- **Unanswerable query or absent modality**: Return `answer_status: "undetermined_or_unreported"` with explicit reason rather than guessing.
-- **Approaching turn/time budget**: Export the best audited checkpoint early (`export`) so `/app/output/result.json` and graph artifacts are always valid and inspectable.
-- See `references/input_revision_guide.md`, `references/methodology.md`, and `references/edge_cases.md` for detailed guidance.
+Export records an 11-check **`verification`** ledger, compact **`document_structure`** (`source_id`, `role`, `title`, `authors`, `year`, `doi`, `location_type`, `page_count`=`null` for non-PDF, `sections`, `xml_verified_paragraphs`, `kg_counts`), and **`missing_information`** in `result.json`:
+
+1. **8-Dimension Audit (`audit_kg.py`)**: `dim1` metadata isolation & per-paper PDF-page guard; `dim2` verbatim/XML-formula/ellipsis quote grounding; `dim3` independent multi-paper coverage & format-dedup guard; `dim4` merge validation & `Material`/`Dataset_Cohort` non-merge guard; `dim5` controlled ontology/attribution/strength; `dim6` unique IDs, zero dangling endpoints, full-signature edge dedup; `dim7` `>= 3` grounded queries; `dim8` absent-modality & conflict honesty.
+2. **Numeric Traceability (`numeric_traceability`)**: checks `edge.quantitative_value` numbers against grounded quotes/paragraphs/XML (scientific notation, rounding, Unicode minus).
+3. **Contract Integrity & Placeholder Leak Gate (`output_contract_integrity`, `placeholder_leak_gate`)**:
+   - Tier 1 catches missing keys, `null`/`""`, strict sentinels (`TBD`/`TODO`/`FIXME`/`<...>`/`{{...}}`/`string`/`a|b`/`待填`/`待补充`/scaffold prompts), and nested sentinels via recursive `any(...)`.
+   - Tier 2 catches unchanged `case.json` templates with 0 false positives on real EN/ZH answers via `--contract-answers`.
+   - **Exit & Anti-Contradiction**: audit failure, `< 3` queries, or leaks set `verification.output_contract_integrity.status="fail"` (on leak), `verification.status="fail"`, `audit_summary.passed=false`, and downgrade `case_status`/`status` to `"partial"`. `--strict` (without `--allow-partial`) exits `1`; `--allow-partial` exits `0`.
+
+---
+
+## Failure Modes & 900s Degradation Order
+
+See `references/edge_cases.md`, `references/input_revision_guide.md`, and `references/methodology.md`.
+
+| Symptom | Action |
+| :--- | :--- |
+| Missing/malformed file | Never fabricate text; log in `unreported_items` + `missing_information`; export audited subset with `--allow-partial`. |
+| Mixed JSON + PDF bundle | Each paper resolves its own `location_type` and `page_count` (`null` for non-PDF). |
+| JATS XML-only (`.xml`/`.nxml`) or dict-keyed JSON | Ingested natively; verify formulas in `jats_xml_verification.json` before quoting. |
+| `MISSING_NON_MERGE_DECISION` error | Add `non_merge_decisions` entry with `shared_surface_term` and concrete rationale. |
+| Unlinked declared conflict / absent link | Query engine downgrades to `undetermined_or_unreported` (never empty-evidence `conflicting_evidence`). |
+| `export --strict` exits `1` on leak | Populate leaked keys in `/app/work/contract_answers.json` and re-run `export --strict --contract-answers ...`. |
+
+### 3-Tier Degradation (`64 requests / 900s / 16384 tokens`)
+1. **Tier 1 (`> 180s` left)**: Full extraction, `audit --strict`, `query --mode default-suite`, final `audit --require-queries --strict`, `--contract-answers`, `export --strict` (`case_status: "completed"`).
+2. **Tier 2 (`60s–180s` left)**: Finalize core entities/relations/alignments/non-merge guards, run `audit --strict` + `query`, export (`--strict` or `--allow-partial`).
+3. **Tier 3 (`< 60s` left)**: Freeze `kg_draft.json`, run `query --mode default-suite`, and run `PYTHONDONTWRITEBYTECODE=1 python3 -B "$SKILL_DIR/scripts/kg_workflow.py" export --kg /app/work/kg_draft.json --input-dir /input --work-dir /app/work --output-dir /app/output --allow-partial`.

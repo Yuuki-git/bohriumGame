@@ -48,6 +48,7 @@ def run_scaffold(work_dir: Path, overwrite: bool = False) -> Dict[str, Any]:
             "license": pinfo.get("license"),
             "source_hash": pinfo.get("source_hash"),
             "location_type": pinfo.get("location_type", corpus.get("default_location_type", "jats_paragraph_id")),
+            "page_count": pinfo.get("page_count"),
             "xml_file": pinfo.get("xml_file"),
             "paragraph_count": pinfo.get("paragraph_count", 0),
         })

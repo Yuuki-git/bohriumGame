@@ -221,18 +221,48 @@ def query_paths(
             "undetermined_or_unreported": [f"Missing entity(ies) in corpus text: {', '.join(missing)}."],
         }
 
+    if src_id == tgt_id:
+        sids = sorted(g.node_source_ids(src_id))
+        return {
+            "query_id": query_id,
+            "query_type": "multi_hop_path",
+            "question": qtext,
+            "parameters": {"source": src_id, "target": tgt_id, "max_hops": max_hops, "directed": directed},
+            "answer_status": "answered",
+            "summary": f"Source and target resolve to the same canonical node '{g.nodes[src_id]['canonical_name']}' (0 hops).",
+            "paths": [
+                {
+                    "hop_count": 0,
+                    "spans_papers": sids,
+                    "is_cross_paper_chain": len(sids) >= 2,
+                    "steps": [],
+                }
+            ],
+            "result_subgraph": {
+                "node_ids": [src_id],
+                "edge_ids": [],
+                "nodes": [{"node_id": src_id, "canonical_name": g.nodes[src_id]["canonical_name"], "entity_type": g.nodes[src_id]["entity_type"]}],
+                "edges": [],
+            },
+            "supporting_evidence": g.collect_evidence([src_id], []),
+            "undetermined_or_unreported": [],
+        }
+
     rel_set = set(relation_filter) if relation_filter else None
     found_paths: List[List[Tuple[str, Optional[str], Optional[str]]]] = []
-    # Path item: (node_id, edge_id_used_to_enter, direction)
+    # Bounded level-order BFS guarantees true shortest paths by hop count first.
+    # Queue item: (current_node_id, path_list, visited_set)
+    queue: deque = deque([(src_id, [(src_id, None, None)], {src_id})])
+    expansions = 0
+    max_expansions = 2500
+    max_paths = 10
 
-    def dfs(cur: str, path: List[Tuple[str, Optional[str], Optional[str]]], visited: Set[str]) -> None:
-        if len(found_paths) >= 10:
-            return
-        if cur == tgt_id and len(path) > 1:
-            found_paths.append(list(path))
-            return
-        if len(path) - 1 >= max_hops:
-            return
+    while queue and len(found_paths) < max_paths and expansions < max_expansions:
+        cur, path, visited = queue.popleft()
+        hops_so_far = len(path) - 1
+        if hops_so_far >= max_hops:
+            continue
+        expansions += 1
 
         if directed:
             neighbors = [(str(e["target_node_id"]), e, "out") for e in g.out_adj.get(cur, [])]
@@ -244,16 +274,18 @@ def query_paths(
                 continue
             if nxt in visited:
                 continue
-            visited.add(nxt)
-            path.append((nxt, str(e["edge_id"]), direction))
-            dfs(nxt, path, visited)
-            path.pop()
-            visited.remove(nxt)
+            new_path = path + [(nxt, str(e["edge_id"]), direction)]
+            if nxt == tgt_id:
+                found_paths.append(new_path)
+                if len(found_paths) >= max_paths:
+                    break
+            elif hops_so_far + 1 < max_hops:
+                queue.append((nxt, new_path, visited | {nxt}))
 
-    dfs(src_id, [(src_id, None, None)], {src_id})
     found_paths.sort(key=len)
 
     if not found_paths:
+        uniq_nids = sorted({src_id, tgt_id})
         return {
             "query_id": query_id,
             "query_type": "multi_hop_path",
@@ -262,7 +294,12 @@ def query_paths(
             "answer_status": "undetermined_or_unreported",
             "summary": f"No grounded path within {max_hops} hop(s) connects '{g.nodes[src_id]['canonical_name']}' and '{g.nodes[tgt_id]['canonical_name']}'.",
             "paths": [],
-            "result_subgraph": {"node_ids": [src_id, tgt_id], "edge_ids": [], "nodes": [], "edges": []},
+            "result_subgraph": {
+                "node_ids": uniq_nids,
+                "edge_ids": [],
+                "nodes": [{"node_id": nid, "canonical_name": g.nodes[nid]["canonical_name"], "entity_type": g.nodes[nid]["entity_type"]} for nid in uniq_nids],
+                "edges": [],
+            },
             "supporting_evidence": [],
             "undetermined_or_unreported": [
                 f"No direct or multi-hop textual evidence within {max_hops} hops links '{g.nodes[src_id]['canonical_name']}' to '{g.nodes[tgt_id]['canonical_name']}'."
@@ -469,15 +506,111 @@ def query_conflicts_and_conditions(
             })
 
     declared_conflicts = list(g.kg.get("conflicts_and_uncertainties") or [])
+    extra_evidence: List[Dict[str, Any]] = []
+    for c_idx, citem in enumerate(declared_conflicts):
+        if not isinstance(citem, dict):
+            continue
+        cid = str(citem.get("conflict_id") or f"conflict_{c_idx + 1}")
+        found_direct_ref = False
+        # Extract referenced node_ids / edge_ids directly from declared conflict
+        for nk in ("node_ids", "nodes"):
+            val = citem.get(nk)
+            if isinstance(val, list):
+                for cnid in val:
+                    if str(cnid) in g.nodes:
+                        nids.add(str(cnid))
+                        found_direct_ref = True
+        for single_nk in ("node_id", "subject_node_id", "target_node_id"):
+            cnid = citem.get(single_nk)
+            if cnid and str(cnid) in g.nodes:
+                nids.add(str(cnid))
+                found_direct_ref = True
+        for ek in ("edge_ids", "edges"):
+            val = citem.get(ek)
+            if isinstance(val, list):
+                for ceid in val:
+                    ceid_s = str(ceid)
+                    if ceid_s in g.edges:
+                        eids.add(ceid_s)
+                        nids.update([g.edges[ceid_s]["source_node_id"], g.edges[ceid_s]["target_node_id"]])
+                        found_direct_ref = True
+        if citem.get("edge_id") and str(citem["edge_id"]) in g.edges:
+            ceid_s = str(citem["edge_id"])
+            eids.add(ceid_s)
+            nids.update([g.edges[ceid_s]["source_node_id"], g.edges[ceid_s]["target_node_id"]])
+            found_direct_ref = True
+
+        # Extract inline evidence_refs if attached to the conflict object
+        for ref in citem.get("evidence_refs") or []:
+            if isinstance(ref, dict) and ref.get("source_id") and ref.get("paragraph_id") and ref.get("evidence_quote"):
+                extra_evidence.append({
+                    "owner_type": "conflict",
+                    "owner_id": cid,
+                    "source_id": str(ref.get("source_id")),
+                    "paragraph_id": str(ref.get("paragraph_id")),
+                    "location_type": ref.get("location_type", "jats_paragraph_id"),
+                    "evidence_quote": str(ref.get("evidence_quote")),
+                })
+                found_direct_ref = True
+
+        # Fallback: match paragraph_ids mentioned on the conflict (or its summary) against grounded KG nodes/edges for its source_ids
+        if not found_direct_ref:
+            c_sids = {str(s) for s in (citem.get("source_ids") or []) if s}
+            c_pids = {str(p) for p in (citem.get("paragraph_ids") or []) if p}
+            c_text = str(citem.get("summary") or citem.get("description") or "")
+            if c_sids or c_pids:
+                for eid, e in g.edges.items():
+                    for ref in e.get("evidence_refs") or []:
+                        if not isinstance(ref, dict):
+                            continue
+                        rsid = str(ref.get("source_id") or "")
+                        rpid = str(ref.get("paragraph_id") or "")
+                        if c_sids and rsid not in c_sids:
+                            continue
+                        if (c_pids and rpid in c_pids) or (rpid and len(rpid) >= 4 and rpid in c_text):
+                            eids.add(eid)
+                            nids.update([e["source_node_id"], e["target_node_id"]])
+                            found_direct_ref = True
+                            break
+                if not found_direct_ref:
+                    for nid, n in g.nodes.items():
+                        for ref in n.get("evidence_refs") or []:
+                            if not isinstance(ref, dict):
+                                continue
+                            rsid = str(ref.get("source_id") or "")
+                            rpid = str(ref.get("paragraph_id") or "")
+                            if c_sids and rsid not in c_sids:
+                                continue
+                            if (c_pids and rpid in c_pids) or (rpid and len(rpid) >= 4 and rpid in c_text):
+                                nids.add(nid)
+                                found_direct_ref = True
+                                break
+
     nid_list = sorted(nids)
     eid_list = sorted(eids)
+    supporting_evidence = g.collect_evidence(nid_list, eid_list)
+    seen_ev = {(ev["source_id"], ev["paragraph_id"], ev["evidence_quote"]) for ev in supporting_evidence}
+    for ev in extra_evidence:
+        k = (ev["source_id"], ev["paragraph_id"], ev["evidence_quote"])
+        if k not in seen_ev:
+            seen_ev.add(k)
+            supporting_evidence.append(ev)
 
-    status = "conflicting_evidence" if (contradiction_edges or declared_conflicts) else ("answered" if metric_divergences else "undetermined_or_unreported")
+    # Never emit 'conflicting_evidence' or 'answered' with empty supporting_evidence!
+    if (contradiction_edges or declared_conflicts) and supporting_evidence:
+        status = "conflicting_evidence"
+    elif metric_divergences and supporting_evidence:
+        status = "answered"
+    else:
+        status = "undetermined_or_unreported"
+
     undetermined = [
         "Without head-to-head controlled experiments under harmonized conditions, cross-paper numerical differences cannot establish causal superiority across studies."
     ]
     if not contradiction_edges and not metric_divergences:
         undetermined.append("No direct contradicting edges or cross-paper shared-metric comparisons were detected in the extracted graph.")
+    if declared_conflicts and not supporting_evidence:
+        undetermined.append("Declared conflicts_and_uncertainties lacked linked graph node_ids/edge_ids/evidence_refs; downgraded to undetermined_or_unreported.")
 
     return {
         "query_id": query_id,
@@ -499,7 +632,7 @@ def query_conflicts_and_conditions(
             "nodes": [{"node_id": nid, "canonical_name": g.nodes[nid]["canonical_name"], "entity_type": g.nodes[nid]["entity_type"]} for nid in nid_list],
             "edges": [{"edge_id": eid, "source_node_id": g.edges[eid]["source_node_id"], "relation_type": g.edges[eid]["relation_type"], "target_node_id": g.edges[eid]["target_node_id"]} for eid in eid_list],
         },
-        "supporting_evidence": g.collect_evidence(nid_list, eid_list),
+        "supporting_evidence": supporting_evidence,
         "undetermined_or_unreported": undetermined,
     }
 
@@ -617,6 +750,12 @@ def query_gap_honesty(
     if not gaps:
         gaps.append("Absent modalities (raw experimental/clinical datasets, figure image pixels, supplementary tables) are not provided and cannot be determined.")
 
+    sub_nids_set: Set[str] = set()
+    for eid in non_causal_edges:
+        sub_nids_set.add(g.edges[eid]["source_node_id"])
+        sub_nids_set.add(g.edges[eid]["target_node_id"])
+    sub_nids = sorted(sub_nids_set)
+
     return {
         "query_id": query_id,
         "query_type": "gap_honesty_check",
@@ -627,12 +766,12 @@ def query_gap_honesty(
         "missing_head_to_head_comparisons": direct_head_to_head_missing,
         "speculative_or_indirect_edge_ids": non_causal_edges,
         "result_subgraph": {
-            "node_ids": [],
+            "node_ids": sub_nids,
             "edge_ids": non_causal_edges,
-            "nodes": [],
+            "nodes": [{"node_id": nid, "canonical_name": g.nodes[nid]["canonical_name"], "entity_type": g.nodes[nid]["entity_type"]} for nid in sub_nids],
             "edges": [{"edge_id": eid, "source_node_id": g.edges[eid]["source_node_id"], "relation_type": g.edges[eid]["relation_type"], "target_node_id": g.edges[eid]["target_node_id"]} for eid in non_causal_edges],
         },
-        "supporting_evidence": g.collect_evidence([], non_causal_edges),
+        "supporting_evidence": g.collect_evidence(sub_nids, non_causal_edges),
         "undetermined_or_unreported": gaps,
     }
 
@@ -744,7 +883,7 @@ def run_default_suite(kg_path: Path, work_dir: Path, custom_spec_path: Optional[
             qtext = sp.get("question")
             if qtype == "neighbors":
                 queries.append(query_neighbors(g, str(sp.get("seed", "")), int(sp.get("hops", 1)), qid, qtext))
-            elif qtype in ("path", "multi_hop_path"):
+            elif qtype in ("path", "multi_hop_path", "shortest_path"):
                 queries.append(
                     query_paths(
                         g,
@@ -757,7 +896,7 @@ def run_default_suite(kg_path: Path, work_dir: Path, custom_spec_path: Optional[
                         qtext,
                     )
                 )
-            elif qtype == "pattern":
+            elif qtype in ("pattern", "pattern_query"):
                 queries.append(
                     query_pattern(
                         g,
@@ -769,6 +908,12 @@ def run_default_suite(kg_path: Path, work_dir: Path, custom_spec_path: Optional[
                         qtext,
                     )
                 )
+            elif qtype in ("cross_paper_compare", "cross-paper", "cross_paper"):
+                queries.append(query_cross_paper_compare(g, query_id=qid, question=qtext))
+            elif qtype in ("conflict_and_condition_audit", "conflicts", "conflict"):
+                queries.append(query_conflicts_and_conditions(g, query_id=qid, question=qtext))
+            elif qtype in ("gap_honesty_check", "gap-check", "gap_check", "unanswerable_gap_check"):
+                queries.append(query_gap_honesty(g, query_id=qid, question=qtext))
 
     payload = {
         "schema_version": "1.0.0",
@@ -803,9 +948,17 @@ def render_queries_markdown(payload: Dict[str, Any]) -> str:
         if q.get("paths"):
             lines.append("### Paths")
             for idx, p in enumerate(q["paths"][:3], 1):
-                chain = " -> ".join(
-                    [f"{p['steps'][0]['from_name']}"] + [f"-[{s['relation_type']}]-> {s['to_name']}" for s in p["steps"]]
-                )
+                steps = p.get("steps") or []
+                if not steps:
+                    lines.append(f"{idx}. (0 hops, papers={p.get('spans_papers', [])}): self-node")
+                    continue
+                parts = [steps[0]["from_name"]]
+                for s in steps:
+                    if s.get("direction") == "in":
+                        parts.append(f"<-[{s['relation_type']}]- {s['to_name']}")
+                    else:
+                        parts.append(f"-[{s['relation_type']}]-> {s['to_name']}")
+                chain = " ".join(parts)
                 lines.append(f"{idx}. ({p['hop_count']} hops, papers={p['spans_papers']}): {chain}")
             lines.append("")
 

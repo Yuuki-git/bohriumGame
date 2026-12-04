@@ -77,7 +77,7 @@ def _discover_input_files(input_dir: Path) -> Dict[str, Any]:
             discovered["primary_material"] = info
         elif name_l in ("secondary-material.json", "secondary_material.json") and discovered["secondary_material"] is None:
             discovered["secondary_material"] = info
-        elif name_l.endswith(".xml"):
+        elif name_l.endswith((".xml", ".nxml")):
             discovered["publisher_xml_files"].append(info)
         elif name_l.endswith(".pdf"):
             discovered["pdf_files"].append(info)
@@ -143,9 +143,54 @@ def run_bootstrap(
         discovered["corpus_manifest"]
         or (discovered["primary_material"] and discovered["secondary_material"])
         or discovered["material_json"]
+        or discovered["publisher_xml_files"]
     )
     has_pdf_files = len(discovered["pdf_files"]) > 0
     no_pdf_pages = not has_pdf_files
+
+    has_material_files = bool(
+        discovered["primary_material"]
+        or discovered["secondary_material"]
+        or discovered["material_json"]
+        or discovered["publisher_xml_files"]
+        or discovered["pdf_files"]
+        or discovered["other_material_files"]
+    )
+    if not discovered["all_files"]:
+        parse_status = "failed"
+    elif warnings or not has_material_files:
+        parse_status = "partial"
+    else:
+        parse_status = "ok"
+
+    # Bootstrap checkpoint is NEVER "completed"
+    case_status = "blocked" if parse_status == "failed" else "partial"
+
+    missing_information: List[Dict[str, str]] = [
+        {
+            "field": "knowledge_graph",
+            "reason_code": "pending_extraction",
+            "detail": "Bootstrap checkpoint only; corpus ingestion, KG extraction, audit, and graph queries have not been executed yet.",
+        }
+    ]
+    if not discovered["case_json"]:
+        missing_information.append({
+            "field": "case.json",
+            "reason_code": "input_file_missing",
+            "detail": f"case.json not found under {input_dir}",
+        })
+    if not discovered["task_md"]:
+        missing_information.append({
+            "field": "task.md",
+            "reason_code": "input_file_missing",
+            "detail": f"task.md not found under {input_dir}",
+        })
+    if not has_material_files:
+        missing_information.append({
+            "field": "corpus_materials",
+            "reason_code": "no_external_material_files",
+            "detail": "No external paper material files discovered at bootstrap; ingest will check structured inline case.json corpus containers if present.",
+        })
 
     primary_root_meta = _extract_primary_root_metadata(case_data)
     case_id = case_data.get("case_id") if isinstance(case_data, dict) else None
@@ -158,6 +203,8 @@ def run_bootstrap(
         "work_dir": str(work_dir.resolve()),
         "output_dir": str(output_dir.resolve()),
         "bundle_mode": "revised_multi_paper_jats_bundle" if is_revised_jats_bundle else "generic_document_bundle",
+        "parse_status": parse_status,
+        "case_status": case_status,
         "no_pdf_pages": no_pdf_pages,
         "default_location_type": "jats_paragraph_id" if (is_revised_jats_bundle and no_pdf_pages) else ("pdf_page" if has_pdf_files else "plain_text_paragraph"),
         "primary_only_root_metadata": primary_root_meta,
@@ -189,8 +236,11 @@ def run_bootstrap(
                 existing_res = None
 
         partial_updates = {
-            "status": "partial",
+            "parse_status": parse_status,
+            "case_status": case_status,
+            "status": case_status,
             "status_reason": "Bootstrap completed; corpus ingestion, KG extraction, audit, queries, and final export pending.",
+            "missing_information": missing_information,
             "sources": [
                 {
                     "file": f["relative_path"],
@@ -203,13 +253,13 @@ def run_bootstrap(
                 "Early bootstrap checkpoint only: entities, relations, cross-paper alignments, and graph queries have not yet been finalized.",
                 "Input bundle has no PDF page numbers (no_pdf_pages=true); all forthcoming anchors will use JATS paragraph_id."
                 if no_pdf_pages
-                else "PDF files detected; page anchoring will use verified PDF page numbers.",
+                else "PDF files detected; page anchoring will use verified PDF page numbers per PDF paper.",
             ],
             "change_records": [
                 {
                     "timestamp_utc": utc_now_iso(),
                     "stage": "bootstrap",
-                    "action": "Initialized bootstrap_manifest.json and early partial result.json checkpoint preserving output_contract fields.",
+                    "action": "Initialized bootstrap_manifest.json and early non-completed result.json checkpoint preserving output_contract fields.",
                 }
             ],
         }

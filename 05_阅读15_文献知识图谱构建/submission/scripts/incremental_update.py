@@ -47,11 +47,20 @@ def _node_surface_keys(node: Dict[str, Any]) -> Set[str]:
 
 
 def _node_core_tokens(node: Dict[str, Any]) -> Set[str]:
-    stop = {"the", "of", "and", "for", "with", "in", "on", "at", "by", "from", "sample", "study", "model", "method", "based"}
+    stop = {
+        "the", "of", "and", "for", "with", "in", "on", "at", "by", "from", "to", "a", "an",
+        "sample", "samples", "study", "studies", "paper", "papers", "model", "models",
+        "method", "methods", "result", "results", "effect", "effects", "based", "using", "used",
+        "buffer", "surface", "phase", "day", "days", "hour", "hours", "time", "temp", "temperature",
+        "control", "group", "groups", "test", "testing", "data", "set", "condition", "conditions",
+        "solution", "aqueous", "standard", "baseline", "reference", "system", "state", "process",
+        "doped", "modified", "bare", "undoped", "pure", "raw", "bulk",
+        "catalyst", "nanoparticles", "nanotubes", "nanosheets", "material", "materials",
+    }
     toks: Set[str] = set()
     for nm in [node.get("canonical_name", "")] + list(node.get("aliases") or []):
         for t in canonical_key(str(nm)).split():
-            if len(t) >= 3 and t not in stop:
+            if len(t) >= 3 and t not in stop and not t.isdigit():
                 toks.add(t)
     return toks
 
@@ -207,18 +216,23 @@ def run_incremental_update(
             merged_sids = sorted(_extract_source_ids(bnode))
             if len(merged_sids) >= 2:
                 bnode["cross_paper"] = True
-
-            merge_type = "exact_canonical" if canonical_key(str(dnode.get("canonical_name"))) == canonical_key(str(bnode.get("canonical_name"))) else "acronym_expansion"
-            md_entry = {
-                "decision_id": f"inc_merge_{len(updated['merge_decisions']) + 1}",
-                "canonical_node_id": exact_match_id,
-                "canonical_name": bnode.get("canonical_name"),
-                "merge_type": merge_type,
-                "aliases": existing_aliases,
-                "source_ids": merged_sids,
-                "rationale": f"Incremental update aligned '{dnode.get('canonical_name')}' ({sorted(dsids)}) into existing canonical {dtype} node '{exact_match_id}' while preserving base canonical node_id.",
-            }
-            updated["merge_decisions"].append(md_entry)
+                merge_type = "exact_canonical" if canonical_key(str(dnode.get("canonical_name"))) == canonical_key(str(bnode.get("canonical_name"))) else "acronym_expansion"
+                existing_md_sigs = {
+                    (str(m.get("canonical_node_id")), tuple(sorted(str(s) for s in (m.get("source_ids") or []))))
+                    for m in updated["merge_decisions"]
+                    if isinstance(m, dict)
+                }
+                if (exact_match_id, tuple(merged_sids)) not in existing_md_sigs:
+                    md_entry = {
+                        "decision_id": f"inc_merge_{len(updated['merge_decisions']) + 1}",
+                        "canonical_node_id": exact_match_id,
+                        "canonical_name": bnode.get("canonical_name"),
+                        "merge_type": merge_type,
+                        "aliases": existing_aliases,
+                        "source_ids": merged_sids,
+                        "rationale": f"Incremental update aligned '{dnode.get('canonical_name')}' ({sorted(dsids)}) into existing canonical {dtype} node '{exact_match_id}' while preserving base canonical node_id.",
+                    }
+                    updated["merge_decisions"].append(md_entry)
             delta_log["merged_aliases"].append({
                 "delta_node_id": orig_did,
                 "canonical_node_id": exact_match_id,
@@ -277,8 +291,28 @@ def run_incremental_update(
                 updated["non_merge_decisions"].append(nmd_entry)
                 delta_log["non_merge_guarded"].append(nmd_entry)
 
-    # 3. Add delta edges (remapping endpoints to preserved canonical IDs) and detect conflicts!
+    # 3. Add delta edges (remapping endpoints to preserved canonical IDs), deduplicate, and detect conflicts!
     opposing_pairs = {tuple(sorted(pair)) for pair in ontology.get("opposing_relation_pairs", [])}
+    preserved_node_id_set = set(preserved_node_ids)
+
+    def _edge_signature(e: Dict[str, Any]) -> Tuple[str, str, str, str, str, str, str]:
+        esids = ",".join(sorted(_extract_source_ids(e)))
+        econd = normalize_whitespace(str(e.get("conditions") or "")).lower()
+        eqval = "" if e.get("quantitative_value") is None else normalize_whitespace(str(e.get("quantitative_value"))).lower()
+        eattr = str(e.get("attribution") or "").strip()
+        return (
+            str(e.get("source_node_id") or ""),
+            str(e.get("relation_type") or ""),
+            str(e.get("target_node_id") or ""),
+            esids,
+            econd,
+            eqval,
+            eattr,
+        )
+
+    existing_edge_signatures: Set[Tuple[str, str, str, str, str, str, str]] = {
+        _edge_signature(e) for e in updated["edges"] if isinstance(e, dict)
+    }
 
     def allocate_unique_edge_id(desired_id: str) -> str:
         if desired_id not in existing_edges_by_id:
@@ -305,10 +339,17 @@ def run_incremental_update(
         new_edge["source_node_id"] = src_nid
         new_edge["target_node_id"] = tgt_nid
 
+        # Skip exact duplicate edges already present in base/updated graph
+        new_sig = _edge_signature(new_edge)
+        if new_sig in existing_edge_signatures:
+            delta_log.setdefault("skipped_duplicate_edges", []).append(orig_eid)
+            continue
+
         # Check conflict against existing base edges
         rtype = str(new_edge.get("relation_type") or "")
         qval = new_edge.get("quantitative_value")
         new_sids = _extract_source_ids(new_edge)
+        matched_conflict = False
 
         for beid in preserved_edge_ids:
             bedge = existing_edges_by_id[beid]
@@ -322,8 +363,8 @@ def run_incremental_update(
             # Reversed outperforms between same pair
             elif rtype == "outperforms" and brtype == "outperforms" and bsrc == tgt_nid and btgt == src_nid:
                 conflict_kind = "reversed_outperforms_direction"
-            # Explicit contradicts edge touching base node
-            elif rtype == "contradicts" and (src_nid in preserved_node_ids or tgt_nid in preserved_node_ids):
+            # Explicit contradicts edge: require bedge to actually involve src_nid or tgt_nid!
+            elif rtype == "contradicts" and (bsrc in (src_nid, tgt_nid) or btgt in (src_nid, tgt_nid)):
                 conflict_kind = "explicit_contradicts_edge_on_existing_node"
             # Divergent quantitative value on same (subject, relation, metric) across papers
             elif (
@@ -338,6 +379,7 @@ def run_incremental_update(
                 conflict_kind = f"divergent_quantitative_value:{bedge.get('quantitative_value')}_vs_{qval}"
 
             if conflict_kind:
+                matched_conflict = True
                 c_rec = {
                     "conflict_kind": conflict_kind,
                     "existing_edge_id": beid,
@@ -358,8 +400,34 @@ def run_incremental_update(
                 })
                 break
 
+        # Fallback: if contradicts touches an isolated base node with no incident base edges, still log it honestly
+        if not matched_conflict and rtype == "contradicts" and (src_nid in preserved_node_id_set or tgt_nid in preserved_node_id_set):
+            target_existing_nid = tgt_nid if tgt_nid in preserved_node_id_set else src_nid
+            target_sids = _extract_source_ids(existing_nodes_by_id[target_existing_nid])
+            c_rec = {
+                "conflict_kind": "explicit_contradicts_edge_on_existing_node",
+                "existing_edge_id": None,
+                "existing_node_id": target_existing_nid,
+                "new_edge_id": new_eid,
+                "existing_source_ids": sorted(target_sids),
+                "new_source_ids": sorted(new_sids),
+                "existing_conditions": None,
+                "new_conditions": new_edge.get("conditions"),
+                "resolution_policy": "Preserved contradicting edge with paper-specific conditions and provenance.",
+            }
+            delta_log["conflicting_edges"].append(c_rec)
+            updated["conflicts_and_uncertainties"].append({
+                "conflict_id": f"inc_conflict_{len(updated['conflicts_and_uncertainties']) + 1}",
+                "kind": "explicit_contradicts_edge_on_existing_node",
+                "node_ids": [target_existing_nid],
+                "edge_ids": [new_eid],
+                "source_ids": sorted(target_sids | new_sids),
+                "summary": f"Incremental update added explicit contradicts edge '{new_eid}' against preserved node '{target_existing_nid}'.",
+            })
+
         updated["edges"].append(new_edge)
         existing_edges_by_id[new_eid] = new_edge
+        existing_edge_signatures.add(new_sig)
         delta_log["added_edges"].append({
             "edge_id": new_eid,
             "source_node_id": src_nid,

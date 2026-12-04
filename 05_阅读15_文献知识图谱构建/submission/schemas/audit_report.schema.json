@@ -9,10 +9,13 @@
   "properties": {
     "schema_version": { "type": "string" },
     "audited_at_utc": { "type": "string" },
+    "kg_sha256": { "type": ["string", "null"] },
+    "query_results_sha256": { "type": ["string", "null"] },
     "passed": { "type": "boolean" },
     "error_count": { "type": "integer", "minimum": 0 },
     "warning_count": { "type": "integer", "minimum": 0 },
     "summary_metrics": { "type": "object" },
+    "numeric_traceability": { "type": "object" },
     "dimension_breakdown": { "type": "object" },
     "errors": {
       "type": "array",

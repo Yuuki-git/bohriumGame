@@ -78,6 +78,17 @@ def _normalize_authors(val: Any) -> List[str]:
     return [str(val)]
 
 
+def _normalize_manifest_role(role_raw: str, idx: int) -> str:
+    r = re.sub(r"[\s\-]+", "_", (role_raw or "").strip().lower())
+    if r in ("primary", "primary_paper", "primary_source", "main", "main_paper", "paper_1", "paper1", "anchor"):
+        return "primary"
+    if r in ("secondary", "secondary_paper", "secondary_source", "comparison", "comparison_paper", "paper_2", "paper2", "companion"):
+        return "secondary"
+    if not r:
+        return "primary" if idx == 0 else ("secondary" if idx == 1 else f"paper_{idx + 1}")
+    return r
+
+
 def _parse_corpus_manifest(manifest_path: Path) -> List[Dict[str, Any]]:
     """Parse corpus-manifest.json across diverse valid field layouts."""
     raw = read_json(manifest_path)
@@ -108,19 +119,18 @@ def _parse_corpus_manifest(manifest_path: Path) -> List[Dict[str, Any]]:
     parsed: List[Dict[str, Any]] = []
     for idx, (key_hint, item) in enumerate(entries_raw):
         role_raw = str(item.get("role") or item.get("slot") or item.get("kind") or "").lower()
-        if not role_raw:
-            role_raw = "primary" if idx == 0 else ("secondary" if idx == 1 else f"paper_{idx + 1}")
+        role_norm = _normalize_manifest_role(role_raw, idx)
         source_id = str(
             item.get("source_id")
             or item.get("id")
             or item.get("paper_id")
             or item.get("doc_id")
             or key_hint
-            or role_raw
+            or role_norm
         ).strip()
         parsed.append({
             "source_id": source_id,
-            "role": role_raw,
+            "role": role_norm,
             "doi": item.get("doi") or item.get("DOI"),
             "title": item.get("title") or item.get("paper_title"),
             "authors": _normalize_authors(item.get("authors")),
@@ -164,6 +174,17 @@ def _extract_paragraphs_from_json(
         if not cur.get("authors") and obj.get("authors"):
             cur["authors"] = _normalize_authors(obj.get("authors"))
 
+    doc_para_counter: Dict[str, int] = defaultdict(int)
+
+    def next_auto_pid(eff_sid: str, sec_ctx: str = "") -> str:
+        doc_para_counter[eff_sid] += 1
+        n = doc_para_counter[eff_sid]
+        if sec_ctx:
+            prefix = slugify(sec_ctx, 18)
+            if prefix and prefix != "item":
+                return f"{prefix}-p{n}"
+        return f"p-{n}"
+
     def add_para(
         sid: Optional[str],
         pid: Optional[str],
@@ -176,7 +197,10 @@ def _extract_paragraphs_from_json(
         if not text_str:
             return
         eff_sid = str(sid or default_source_id or slugify(Path(origin_filename).stem)).strip()
-        eff_pid = str(pid or f"p-{idx + 1}").strip()
+        if pid is not None and str(pid).strip():
+            eff_pid = str(pid).strip()
+        else:
+            eff_pid = next_auto_pid(eff_sid, section)
         rec: Dict[str, Any] = {
             "source_id": eff_sid,
             "paragraph_id": eff_pid,
@@ -198,7 +222,7 @@ def _extract_paragraphs_from_json(
     def handle_para_list(plist: List[Any], sid_ctx: Optional[str], sec_ctx: str = "") -> None:
         for i, item in enumerate(plist):
             if isinstance(item, str):
-                add_para(sid_ctx, f"p-{i + 1}", item, sec_ctx, idx=i)
+                add_para(sid_ctx, None, item, sec_ctx, idx=i)
             elif isinstance(item, dict):
                 item_sid = (
                     item.get("source_id")
@@ -215,7 +239,6 @@ def _extract_paragraphs_from_json(
                     or item.get("pid")
                     or item.get("id")
                     or item.get("locator")
-                    or f"p-{i + 1}"
                 )
                 sec = (
                     item.get("section")
@@ -234,6 +257,54 @@ def _extract_paragraphs_from_json(
                 if txt is None and isinstance(item.get("sentences"), list):
                     txt = " ".join(str(s) for s in item["sentences"])
                 add_para(item_sid, pid, txt, str(sec or ""), extra=item, idx=i)
+
+    def walk_sections_list(sec_list: List[Any], sid_ctx: Optional[str], parent_title: str = "") -> None:
+        for s_idx, sec in enumerate(sec_list):
+            if not isinstance(sec, dict):
+                if isinstance(sec, str):
+                    add_para(sid_ctx, None, sec, parent_title or f"Section {s_idx + 1}", idx=s_idx)
+                continue
+            own_title = str(sec.get("title") or sec.get("heading") or sec.get("section_title") or sec.get("id") or f"Section {s_idx + 1}").strip()
+            sec_title = f"{parent_title} / {own_title}" if parent_title else own_title
+            sec_sid = sec.get("source_id") or sec.get("paper_id") or sid_ctx
+            has_nested_paras = False
+            for pkey in ("paragraphs", "blocks", "chunks"):
+                pval = sec.get(pkey)
+                if isinstance(pval, list):
+                    handle_para_list(pval, str(sec_sid) if sec_sid else None, sec_title)
+                    has_nested_paras = True
+                elif isinstance(pval, dict):
+                    for idx, (pk, pv) in enumerate(pval.items()):
+                        if isinstance(pv, str):
+                            add_para(str(sec_sid) if sec_sid else None, pk, pv, sec_title, idx=idx)
+                        elif isinstance(pv, dict):
+                            add_para(
+                                pv.get("source_id") or sec_sid,
+                                pv.get("paragraph_id") or pk,
+                                pv.get("text") or pv.get("content") or pv.get("body"),
+                                str(pv.get("section") or pv.get("section_title") or sec_title),
+                                extra=pv,
+                                idx=idx,
+                            )
+                    has_nested_paras = True
+            if not has_nested_paras and (sec.get("text") or sec.get("content")):
+                add_para(
+                    sec_sid,
+                    sec.get("paragraph_id") or sec.get("jats_paragraph_id") or None,
+                    sec.get("text") or sec.get("content"),
+                    sec_title,
+                    extra=sec,
+                    idx=s_idx,
+                )
+            for sub_key in ("subsections", "sections"):
+                if isinstance(sec.get(sub_key), list):
+                    walk_sections_list(sec[sub_key], str(sec_sid) if sec_sid else None, sec_title)
+
+    non_doc_dict_keys = {
+        "case_id", "metadata", "meta", "output_contract", "schema_version", "warnings", "config",
+        "description", "task", "task_description", "question", "questions", "prompt", "prompts",
+        "instruction", "instructions", "expected_output", "rubric", "doi", "title", "authors", "year",
+    }
 
     def walk_doc(obj: Any, sid_hint: Optional[str]) -> None:
         if isinstance(obj, list):
@@ -258,15 +329,25 @@ def _extract_paragraphs_from_json(
         if cur_sid:
             record_meta(str(cur_sid), obj)
 
-        # Nested documents/papers list
+        # Nested documents/papers list or dict
         for doc_list_key in ("documents", "papers", "sources", "articles"):
-            if isinstance(obj.get(doc_list_key), list):
-                for doc in obj[doc_list_key]:
+            dval = obj.get(doc_list_key)
+            if isinstance(dval, list):
+                for doc in dval:
                     if isinstance(doc, dict):
                         dsid = doc.get("source_id") or doc.get("paper_id") or doc.get("id") or cur_sid
                         if dsid:
                             record_meta(str(dsid), doc)
                         walk_doc(doc, str(dsid) if dsid else cur_sid)
+                return
+            if isinstance(dval, dict):
+                for dkey, doc in dval.items():
+                    if isinstance(doc, dict):
+                        dsid = doc.get("source_id") or doc.get("paper_id") or dkey
+                        record_meta(str(dsid), doc)
+                        walk_doc(doc, str(dsid))
+                    elif isinstance(doc, list):
+                        walk_doc(doc, str(dkey))
                 return
 
         # Direct paragraph containers
@@ -291,23 +372,9 @@ def _extract_paragraphs_from_json(
                         )
                 found_container = True
 
-        # Sections container
+        # Sections container (recursive for subsections/sections!)
         if isinstance(obj.get("sections"), list):
-            for s_idx, sec in enumerate(obj["sections"]):
-                if not isinstance(sec, dict):
-                    continue
-                sec_title = str(sec.get("title") or sec.get("heading") or sec.get("section_title") or sec.get("id") or f"Section {s_idx + 1}")
-                if isinstance(sec.get("paragraphs"), list):
-                    handle_para_list(sec["paragraphs"], str(cur_sid) if cur_sid else None, sec_title)
-                elif sec.get("text") or sec.get("content"):
-                    add_para(
-                        sec.get("source_id") or cur_sid,
-                        sec.get("paragraph_id") or sec.get("id") or f"sec-{s_idx + 1}-p1",
-                        sec.get("text") or sec.get("content"),
-                        sec_title,
-                        extra=sec,
-                        idx=s_idx,
-                    )
+            walk_sections_list(obj["sections"], str(cur_sid) if cur_sid else None)
             found_container = True
 
         # Abstract if present and not already inside paragraphs
@@ -318,50 +385,82 @@ def _extract_paragraphs_from_json(
                 add_para(str(cur_sid) if cur_sid else None, "abstract-p1", abs_text, "Abstract")
                 found_container = True
 
+        # Dict-keyed multi-paper layout: e.g. {"paper_alpha": {"paragraphs": [...]}, "paper_beta": [...]}
+        if not found_container:
+            doc_like_entries: List[Tuple[str, Any]] = []
+            for k, v in obj.items():
+                if str(k).lower() in non_doc_dict_keys:
+                    continue
+                if isinstance(v, dict) and any(
+                    ck in v for ck in ("paragraphs", "sections", "blocks", "chunks", "text", "body", "abstract", "items", "passages", "entries")
+                ):
+                    doc_like_entries.append((str(k), v))
+                elif isinstance(v, list) and v and all(isinstance(it, (dict, str)) for it in v):
+                    doc_like_entries.append((str(k), v))
+            if doc_like_entries:
+                for dkey, dval in doc_like_entries:
+                    if isinstance(dval, dict):
+                        dsid = str(dval.get("source_id") or dval.get("paper_id") or dkey)
+                        record_meta(dsid, dval)
+                        walk_doc(dval, dsid)
+                    else:
+                        walk_doc(dval, dkey)
+                found_container = True
+
         # Fallback: top-level text/body
         if not found_container and isinstance(obj.get("text") or obj.get("body"), str):
             raw_body = str(obj.get("text") or obj.get("body"))
             chunks = [c.strip() for c in re.split(r"\n\s*\n", raw_body) if c.strip()]
             for i, ch in enumerate(chunks):
-                add_para(str(cur_sid) if cur_sid else None, f"p-{i + 1}", ch, idx=i)
+                add_para(str(cur_sid) if cur_sid else None, None, ch, idx=i)
 
     walk_doc(data, default_source_id)
     return paragraphs, embedded_meta
 
 
-def _extract_paragraphs_from_pdf(pdf_path: Path, source_id: str) -> Tuple[List[Dict[str, Any]], List[str]]:
-    """Fallback real PDF parser using pymupdf (fitz) or pypdf — sets real pdf_page numbers."""
+def _extract_paragraphs_from_pdf(pdf_path: Path, source_id: str) -> Tuple[List[Dict[str, Any]], List[str], Optional[int]]:
+    """Fallback real PDF parser using pymupdf (fitz) or pypdf — sets real pdf_page numbers and page_count."""
     warnings: List[str] = []
     paragraphs: List[Dict[str, Any]] = []
-    try:
-        import fitz  # type: ignore
+    page_count: Optional[int] = None
 
-        doc = fitz.open(str(pdf_path))
-        for page_num in range(len(doc)):
-            page = doc.load_page(page_num)
-            text = page.get_text("text") or ""
-            blocks = [normalize_whitespace(b) for b in re.split(r"\n\s*\n", text) if normalize_whitespace(b)]
-            for b_idx, blk in enumerate(blocks):
-                paragraphs.append({
-                    "source_id": source_id,
-                    "paragraph_id": f"page-{page_num + 1}-p{b_idx + 1}",
-                    "section": f"Page {page_num + 1}",
-                    "text": blk,
-                    "origin_file": pdf_path.name,
-                    "location_type": "pdf_page",
-                    "pdf_page": page_num + 1,
-                })
-        doc.close()
-        return paragraphs, warnings
+    fitz = None
+    try:
+        import pymupdf as fitz  # type: ignore
     except ImportError:
-        pass
-    except Exception as exc:
-        warnings.append(f"pymupdf failed on {pdf_path.name}: {exc}")
+        try:
+            import fitz  # type: ignore
+        except ImportError:
+            fitz = None
+
+    if fitz is not None and hasattr(fitz, "open"):
+        try:
+            doc = fitz.open(str(pdf_path))
+            page_count = len(doc)
+            for page_num in range(page_count):
+                page = doc.load_page(page_num)
+                text = page.get_text("text") or ""
+                blocks = [normalize_whitespace(b) for b in re.split(r"\n\s*\n", text) if normalize_whitespace(b)]
+                for b_idx, blk in enumerate(blocks):
+                    paragraphs.append({
+                        "source_id": source_id,
+                        "paragraph_id": f"page-{page_num + 1}-p{b_idx + 1}",
+                        "section": f"Page {page_num + 1}",
+                        "text": blk,
+                        "origin_file": pdf_path.name,
+                        "location_type": "pdf_page",
+                        "pdf_page": page_num + 1,
+                    })
+            doc.close()
+            return paragraphs, warnings, page_count
+        except Exception as exc:
+            warnings.append(f"pymupdf failed on {pdf_path.name}: {exc}")
 
     try:
         from pypdf import PdfReader  # type: ignore
 
         reader = PdfReader(str(pdf_path))
+        page_count = len(reader.pages)
         for page_num, page in enumerate(reader.pages):
             text = page.extract_text() or ""
             blocks = [normalize_whitespace(b) for b in re.split(r"\n\s*\n", text) if normalize_whitespace(b)]
@@ -375,10 +474,50 @@ def _extract_paragraphs_from_pdf(pdf_path: Path, source_id: str) -> Tuple[List[D
                     "location_type": "pdf_page",
                     "pdf_page": page_num + 1,
                 })
-        return paragraphs, warnings
+        return paragraphs, warnings, page_count
     except Exception as exc:
         warnings.append(f"PDF extraction failed on {pdf_path.name} (neither pymupdf nor pypdf succeeded): {exc}")
-        return paragraphs, warnings
+        return paragraphs, warnings, page_count
+
+
+def _extract_paragraphs_from_jats_report(
+    xml_rep: Dict[str, Any],
+    source_id: str,
+) -> Tuple[List[Dict[str, Any]], Dict[str, Dict[str, Any]]]:
+    """Convert a parsed JATS XML/NXML article directly into grounded corpus paragraphs + metadata."""
+    paragraphs: List[Dict[str, Any]] = []
+    meta = xml_rep.get("metadata") or {}
+    embedded_meta: Dict[str, Dict[str, Any]] = {
+        source_id: {
+            "doi": meta.get("doi"),
+            "title": meta.get("title"),
+            "authors": meta.get("authors") or [],
+            "year": meta.get("year"),
+            "journal": meta.get("journal"),
+            "license": meta.get("license"),
+        }
+    }
+    xml_name = xml_rep.get("xml_file", "article.xml")
+    for entry in xml_rep.get("paragraphs_ordered") or []:
+        txt = normalize_whitespace(entry.get("plain_text") or "")
+        if not txt:
+            continue
+        paragraphs.append({
+            "source_id": source_id,
+            "paragraph_id": str(entry["paragraph_id"]),
+            "section": normalize_whitespace(entry.get("section_title") or ""),
+            "text": txt,
+            "origin_file": xml_name,
+            "location_type": "jats_paragraph_id",
+            "xml_verified": True,
+            "xml_file": xml_name,
+            "xml_paragraph_id": str(entry["paragraph_id"]),
+            "xml_plain_text": entry.get("plain_text"),
+            "xml_marked_text": entry.get("marked_text"),
+            "xml_formula_annotations": entry.get("annotations") or [],
+            "xml_linearization_differs": bool(entry.get("has_formula_or_script")),
+        })
+    return paragraphs, embedded_meta
 
 
 def _extract_paragraphs_from_text_file(text_path: Path, source_id: str) -> List[Dict[str, Any]]:
@@ -469,7 +608,7 @@ def _attach_jats_xml_verification(
         if len(target_sids) == 1:
             t_paper = papers_by_id[target_sids[0]]
             t_paper["xml_file"] = xml_name
-            for fld in ("doi", "title"):
+            for fld in ("doi", "title", "year", "journal", "license"):
                 if not t_paper.get(fld) and xml_rep["metadata"].get(fld):
                     t_paper[fld] = xml_rep["metadata"][fld]
             if not t_paper.get("authors") and xml_rep["metadata"].get("authors"):
@@ -686,7 +825,10 @@ def _write_reading_packs(
     for p in paragraphs:
         by_sid[p["source_id"]].append(p)
 
+    used_stems: Set[str] = set()
     for sid, pinfo in papers_by_id.items():
+        p_loc_type = pinfo.get("location_type", "jats_paragraph_id")
+        p_no_pdf = p_loc_type != "pdf_page"
         lines: List[str] = [
             f"# Paper Reading Pack: `{sid}`",
             "",
@@ -694,9 +836,10 @@ def _write_reading_packs(
             f"- **Title**: {pinfo.get('title') or '[UNREPORTED IN SOURCE]'}",
             f"- **DOI**: `{pinfo.get('doi') or 'UNREPORTED'}`",
             f"- **Authors**: {', '.join(pinfo.get('authors') or []) or '[UNREPORTED]'}",
+            f"- **Year**: `{pinfo.get('year') or 'UNREPORTED'}`",
             f"- **License**: `{pinfo.get('license') or 'UNREPORTED'}`",
             f"- **Source Hash**: `{pinfo.get('source_hash') or 'UNREPORTED'}`",
-            f"- **Location Type**: `{pinfo.get('location_type', 'jats_paragraph_id')}` (`no_pdf_pages={no_pdf_pages}`)",
+            f"- **Location Type**: `{p_loc_type}` (`page_count={pinfo.get('page_count')}`, `no_pdf_pages={p_no_pdf}`)",
             "",
             "> **Grounding Rule**: Cite every node and edge using exact `source_id`, `paragraph_id`, and verbatim `evidence_quote` below. NEVER invent PDF page numbers when `no_pdf_pages=True`.",
             "",
@@ -712,7 +855,16 @@ def _write_reading_packs(
                 lines.append(f"> **[JATS XML Verified Sub/Sup/Formula]** (`{p.get('xml_file')}` / `{p.get('xml_paragraph_id')}`): {p['xml_marked_text']}")
             lines.append("")
 
-        out_path = reading_dir / f"{slugify(sid, 50)}.md"
+        base_stem = slugify(sid, 42)
+        has_non_ascii = any(ord(ch) > 127 for ch in str(sid))
+        stem = f"{base_stem}_{sha256_text(str(sid))[:8]}" if (has_non_ascii or base_stem == "item" or base_stem in used_stems) else base_stem
+        suffix = 2
+        while stem in used_stems:
+            stem = f"{base_stem}_{sha256_text(str(sid))[:8]}_{suffix}"
+            suffix += 1
+        used_stems.add(stem)
+
+        out_path = reading_dir / f"{stem}.md"
         write_text_utf8(out_path, "\n".join(lines))
         written.append(str(out_path))
 
@@ -763,7 +915,8 @@ def run_ingest(input_dir: Path, work_dir: Path) -> Dict[str, Any]:
             "material_files": [entry["material_file"]] if entry.get("material_file") else [],
             "xml_file": entry.get("xml_file"),
             "metadata_origin": "corpus-manifest.json",
-            "location_type": "jats_paragraph_id" if no_pdf_pages else "pdf_page",
+            "location_type": "jats_paragraph_id",
+            "page_count": None,
             "duplicate_format_files": [],
         }
         role_to_sid[role] = sid
@@ -771,53 +924,64 @@ def run_ingest(input_dir: Path, work_dir: Path) -> Dict[str, Any]:
             file_to_sid[Path(str(entry["material_file"])).name.lower()] = sid
 
     # Ensure primary / secondary slots exist if primary-material.json / secondary-material.json exist without manifest
-    if discovered.get("primary_material") and "primary" not in role_to_sid:
-        sid = "primary"
-        if sid not in papers_by_id:
-            papers_by_id[sid] = {
-                "source_id": sid,
-                "role": "primary",
-                "doi": None,
-                "title": None,
-                "authors": [],
-                "year": None,
-                "journal": None,
-                "license": None,
-                "source_hash": discovered["primary_material"]["sha256"],
-                "material_files": [discovered["primary_material"]["name"]],
-                "xml_file": None,
-                "metadata_origin": "primary-material.json",
-                "location_type": "jats_paragraph_id" if no_pdf_pages else "pdf_page",
-                "duplicate_format_files": [],
-            }
-        role_to_sid["primary"] = sid
-        file_to_sid[discovered["primary_material"]["name"].lower()] = sid
+    if discovered.get("primary_material"):
+        pm_name_l = discovered["primary_material"]["name"].lower()
+        if "primary" not in role_to_sid and pm_name_l not in file_to_sid:
+            sid = "primary"
+            if sid not in papers_by_id:
+                papers_by_id[sid] = {
+                    "source_id": sid,
+                    "role": "primary",
+                    "doi": None,
+                    "title": None,
+                    "authors": [],
+                    "year": None,
+                    "journal": None,
+                    "license": None,
+                    "source_hash": discovered["primary_material"]["sha256"],
+                    "material_files": [discovered["primary_material"]["name"]],
+                    "xml_file": None,
+                    "metadata_origin": "primary-material.json",
+                    "location_type": "jats_paragraph_id",
+                    "page_count": None,
+                    "duplicate_format_files": [],
+                }
+            role_to_sid["primary"] = sid
+            file_to_sid[pm_name_l] = sid
 
-    if discovered.get("secondary_material") and "secondary" not in role_to_sid:
-        sid = "secondary"
-        if sid not in papers_by_id:
-            papers_by_id[sid] = {
-                "source_id": sid,
-                "role": "secondary",
-                "doi": None,
-                "title": None,
-                "authors": [],
-                "year": None,
-                "journal": None,
-                "license": None,
-                "source_hash": discovered["secondary_material"]["sha256"],
-                "material_files": [discovered["secondary_material"]["name"]],
-                "xml_file": None,
-                "metadata_origin": "secondary-material.json",
-                "location_type": "jats_paragraph_id" if no_pdf_pages else "pdf_page",
-                "duplicate_format_files": [],
-            }
-        role_to_sid["secondary"] = sid
-        file_to_sid[discovered["secondary_material"]["name"].lower()] = sid
+    if discovered.get("secondary_material"):
+        sm_name_l = discovered["secondary_material"]["name"].lower()
+        if "secondary" not in role_to_sid and sm_name_l not in file_to_sid:
+            sid = "secondary"
+            if sid not in papers_by_id:
+                papers_by_id[sid] = {
+                    "source_id": sid,
+                    "role": "secondary",
+                    "doi": None,
+                    "title": None,
+                    "authors": [],
+                    "year": None,
+                    "journal": None,
+                    "license": None,
+                    "source_hash": discovered["secondary_material"]["sha256"],
+                    "material_files": [discovered["secondary_material"]["name"]],
+                    "xml_file": None,
+                    "metadata_origin": "secondary-material.json",
+                    "location_type": "jats_paragraph_id",
+                    "page_count": None,
+                    "duplicate_format_files": [],
+                }
+            role_to_sid["secondary"] = sid
+            file_to_sid[sm_name_l] = sid
 
     # Strictly apply case.json root metadata ONLY to the primary paper (NEVER secondary!)
-    primary_sid = role_to_sid.get("primary") or (next(iter(papers_by_id.keys())) if papers_by_id else None)
-    if primary_sid and primary_sid in papers_by_id:
+    primary_sid = role_to_sid.get("primary")
+    if not primary_sid and papers_by_id:
+        first_sid = next(iter(papers_by_id.keys()))
+        first_role = str(papers_by_id[first_sid].get("role") or "").lower()
+        if first_role not in ("secondary", "secondary_paper", "supplement", "supplementary", "added_paper"):
+            primary_sid = first_sid
+    if primary_sid and primary_sid in papers_by_id and str(papers_by_id[primary_sid].get("role") or "").lower() != "secondary":
         pp = papers_by_id[primary_sid]
         for fld in ("doi", "title", "year", "journal", "license"):
             if not pp.get(fld) and primary_root_meta.get(fld):
@@ -826,11 +990,12 @@ def run_ingest(input_dir: Path, work_dir: Path) -> Dict[str, Any]:
             pp["authors"] = _normalize_authors(primary_root_meta["authors"])
 
     # 2. Ingest paragraphs in deterministic priority order:
-    #    primary-material.json -> secondary-material.json -> material.json -> fallback files
+    #    primary-material.json -> secondary-material.json -> manifest files -> material.json -> fallback files
     all_paragraphs: List[Dict[str, Any]] = []
     seen_keys: Set[Tuple[str, str]] = set()
     text_sig_to_sid: Dict[Tuple[str, str], str] = {}  # (paragraph_id, text_hash) -> source_id
     ingested_file_paths: Set[str] = set()
+    pdf_page_counts: Dict[str, int] = {}
 
     def merge_paragraphs(
         new_paras: List[Dict[str, Any]],
@@ -856,8 +1021,8 @@ def run_ingest(input_dir: Path, work_dir: Path) -> Dict[str, Any]:
                     sid = text_sig_to_sid[(pid, thash)]
                     p["source_id"] = sid
                 else:
-                    # Try matching role hint
-                    role_hint = str(p.get("role") or "").lower()
+                    # Try matching normalized role hint
+                    role_hint = _normalize_manifest_role(str(p.get("role") or ""), 99) if p.get("role") else ""
                     if role_hint in role_to_sid:
                         sid = role_to_sid[role_hint]
                         p["source_id"] = sid
@@ -877,9 +1042,10 @@ def run_ingest(input_dir: Path, work_dir: Path) -> Dict[str, Any]:
                     "license": em.get("license"),
                     "source_hash": None,
                     "material_files": [p["origin_file"]],
-                    "xml_file": None,
+                    "xml_file": p.get("xml_file"),
                     "metadata_origin": p["origin_file"],
                     "location_type": p["location_type"],
+                    "page_count": None,
                     "duplicate_format_files": [],
                 }
                 if role not in role_to_sid:
@@ -917,30 +1083,48 @@ def run_ingest(input_dir: Path, work_dir: Path) -> Dict[str, Any]:
         except Exception as exc:
             warnings.append(f"Failed to parse secondary-material.json: {exc}")
 
-    # 2c. Any additional manifest-referenced material files not yet ingested
+    # 2c. Any additional manifest-referenced material files (including .xml/.nxml) not yet ingested
     for entry in manifest_entries:
+        sid = entry["source_id"]
         mf = entry.get("material_file")
-        if not mf:
-            continue
-        cand = Path(mf)
-        if not cand.is_absolute():
-            cand = input_dir / mf
-        if cand.exists() and str(cand.resolve()) not in ingested_file_paths:
+        cand: Optional[Path] = None
+        if mf:
+            c = Path(mf)
+            if not c.is_absolute():
+                c = input_dir / mf
+            if c.exists():
+                cand = c
+        if cand is None and entry.get("xml_file"):
+            xc = Path(str(entry["xml_file"]))
+            if not xc.is_absolute():
+                xc = input_dir / str(entry["xml_file"])
+            if xc.exists():
+                cand = xc
+        if cand is not None and str(cand.resolve()) not in ingested_file_paths:
             ingested_file_paths.add(str(cand.resolve()))
-            sid = entry["source_id"]
-            if cand.suffix.lower() == ".json":
+            sfx = cand.suffix.lower()
+            if sfx == ".json":
                 try:
                     ps, em = _extract_paragraphs_from_json(read_json(cand), sid, cand.name)
                     merge_paragraphs(ps, em)
                 except Exception as exc:
                     warnings.append(f"Failed to parse manifest file {cand.name}: {exc}")
-            elif cand.suffix.lower() == ".pdf":
-                ps, pw = _extract_paragraphs_from_pdf(cand, sid)
+            elif sfx == ".pdf":
+                ps, pw, pcnt = _extract_paragraphs_from_pdf(cand, sid)
                 warnings.extend(pw)
+                if pcnt is not None:
+                    pdf_page_counts[sid] = pcnt
                 merge_paragraphs(ps, {})
-            elif cand.suffix.lower() in (".md", ".txt"):
+            elif sfx in (".md", ".txt"):
                 ps = _extract_paragraphs_from_text_file(cand, sid)
                 merge_paragraphs(ps, {})
+            elif sfx in (".xml", ".nxml"):
+                xrep = parse_jats_xml(cand)
+                if xrep["parsed_ok"]:
+                    ps, em = _extract_paragraphs_from_jats_report(xrep, sid)
+                    merge_paragraphs(ps, em)
+                elif xrep.get("error"):
+                    warnings.append(f"Failed to parse manifest XML {cand.name}: {xrep['error']}")
 
     # 2d. Combined material.json (deduplicated against primary/secondary!)
     if discovered.get("material_json"):
@@ -974,9 +1158,10 @@ def run_ingest(input_dir: Path, work_dir: Path) -> Dict[str, Any]:
         cand_sid = slugify(fpath.stem, 40)
         new_paras: List[Dict[str, Any]] = []
         em: Dict[str, Dict[str, Any]] = {}
+        pdf_cnt: Optional[int] = None
 
         if fpath.suffix.lower() == ".pdf":
-            new_paras, pw = _extract_paragraphs_from_pdf(fpath, cand_sid)
+            new_paras, pw, pdf_cnt = _extract_paragraphs_from_pdf(fpath, cand_sid)
             warnings.extend(pw)
         elif fpath.suffix.lower() in (".md", ".txt"):
             new_paras = _extract_paragraphs_from_text_file(fpath, cand_sid)
@@ -1002,37 +1187,160 @@ def run_ingest(input_dir: Path, work_dir: Path) -> Dict[str, Any]:
             duplicate_of = existing_paper_dois[cand_doi]
 
         if duplicate_of:
-            papers_by_id[duplicate_of]["duplicate_format_files"].append(fpath.name)
+            if duplicate_of in papers_by_id:
+                papers_by_id[duplicate_of]["duplicate_format_files"].append(fpath.name)
             warnings.append(
                 f"Detected multi-format duplicate '{fpath.name}' matching existing paper '{duplicate_of}'; "
                 f"NOT counted as an independent paper."
             )
             continue
 
-        existing_paper_hashes[full_hash] = cand_sid
+        eff_sid = new_paras[0]["source_id"]
+        existing_paper_hashes[full_hash] = eff_sid
         if cand_doi:
-            existing_paper_dois[cand_doi] = cand_sid
+            existing_paper_dois[cand_doi] = eff_sid
+        if pdf_cnt is not None:
+            pdf_page_counts[eff_sid] = pdf_cnt
         merge_paragraphs(new_paras, em)
 
-    # 3. Parse JATS XML files (secondary-publisher.xml, etc.) and cross-check linearized text
+    # 3. Parse JATS XML/NXML files (secondary-publisher.xml, standalone JATS XML-only papers, etc.)
     xml_reports: List[Dict[str, Any]] = []
+    para_count_pre_xml: Dict[str, int] = defaultdict(int)
+    for p in all_paragraphs:
+        para_count_pre_xml[p["source_id"]] += 1
+
     for xinfo in discovered.get("publisher_xml_files", []):
         xpath = Path(xinfo["path"])
-        xml_reports.append(parse_jats_xml(xpath))
+        xrep = parse_jats_xml(xpath)
+        xml_reports.append(xrep)
+        if not xrep["parsed_ok"] or not xrep["paragraphs_ordered"]:
+            if xrep.get("error"):
+                warnings.append(f"Failed to parse JATS XML {xpath.name}: {xrep['error']}")
+            continue
+
+        # Check if this XML belongs to an existing paper or is a standalone JATS XML-only paper
+        xml_name_l = xpath.name.lower()
+        xml_doi = (xrep["metadata"].get("doi") or "").strip().lower()
+        matched_sid: Optional[str] = None
+        for sid, pinfo in papers_by_id.items():
+            p_xml = str(pinfo.get("xml_file") or "").lower()
+            p_doi = str(pinfo.get("doi") or "").strip().lower()
+            if p_xml and Path(p_xml).name == xml_name_l:
+                matched_sid = sid
+                break
+            if xml_doi and p_doi and xml_doi == p_doi:
+                matched_sid = sid
+                break
+        if matched_sid is None and "secondary" in xml_name_l and "secondary" in role_to_sid:
+            matched_sid = role_to_sid["secondary"]
+        if matched_sid is None and "primary" in xml_name_l and "primary" in role_to_sid:
+            matched_sid = role_to_sid["primary"]
+
+        if matched_sid is not None and para_count_pre_xml.get(matched_sid, 0) > 0:
+            # Companion publisher XML for an already-ingested paper -> enrich via _attach_jats_xml_verification
+            continue
+
+        # Either matched_sid has 0 paragraphs OR this is a standalone XML-only paper!
+        full_xml_norm = normalize_for_quote_match(" ".join(e["plain_text"] for e in xrep["paragraphs_ordered"]))
+        full_xml_hash = sha256_text(full_xml_norm)
+        if matched_sid is None:
+            if full_xml_hash in existing_paper_hashes:
+                dup_sid = existing_paper_hashes[full_xml_hash]
+                papers_by_id[dup_sid].setdefault("xml_file", xpath.name)
+                continue
+            if xml_doi and xml_doi in existing_paper_dois:
+                dup_sid = existing_paper_dois[xml_doi]
+                papers_by_id[dup_sid].setdefault("xml_file", xpath.name)
+                continue
+
+        target_sid = matched_sid or slugify(xpath.stem, 40)
+        x_paras, x_meta = _extract_paragraphs_from_jats_report(xrep, target_sid)
+        if x_paras:
+            merge_paragraphs(x_paras, x_meta)
+            if target_sid in papers_by_id:
+                papers_by_id[target_sid]["xml_file"] = xpath.name
+            para_count_pre_xml[target_sid] += len(x_paras)
+            existing_paper_hashes[full_xml_hash] = target_sid
+            if xml_doi:
+                existing_paper_dois[xml_doi] = target_sid
 
     xml_verification = _attach_jats_xml_verification(all_paragraphs, xml_reports, papers_by_id)
     write_json(work_dir / "jats_xml_verification.json", xml_verification)
 
-    # Finalize per-paper paragraph counts & content hashes
-    para_count_by_sid: Dict[str, int] = defaultdict(int)
+    # 3b. Inline corpus fallback from case.json ONLY when zero external paragraphs were ingested
+    if not all_paragraphs and discovered.get("case_json"):
+        try:
+            case_raw = read_json(Path(discovered["case_json"]["path"]))
+        except Exception:
+            case_raw = None
+        if isinstance(case_raw, dict):
+            allowed_inline_keys = ("papers", "documents", "sources", "articles", "materials", "passages", "paragraphs", "sections", "corpus", "texts")
+            forbidden_inline_keys = {
+                "description", "task", "task_description", "question", "questions",
+                "prompt", "prompts", "instruction", "instructions", "output_contract",
+                "expected_output", "rubric",
+            }
+            inline_subset: Dict[str, Any] = {}
+            for ck in allowed_inline_keys:
+                if ck in case_raw and ck not in forbidden_inline_keys:
+                    val = case_raw[ck]
+                    # Filter out short filename lists like ["paper1.pdf"] in `materials`
+                    if isinstance(val, list):
+                        cleaned_list = [
+                            it for it in val
+                            if isinstance(it, dict)
+                            or (
+                                isinstance(it, str)
+                                and len(it.strip()) >= 40
+                                and not re.search(r"\.(?:pdf|json|xml|nxml|md|txt|csv|tsv)$", it.strip(), re.I)
+                            )
+                        ]
+                        if cleaned_list:
+                            inline_subset[ck] = cleaned_list
+                    elif isinstance(val, dict) and val:
+                        inline_subset[ck] = val
+            if inline_subset:
+                in_paras, in_meta = _extract_paragraphs_from_json(inline_subset, "inline_primary", "case.json")
+                if in_paras:
+                    merge_paragraphs(in_paras, in_meta)
+
+    # Finalize per-paper paragraph counts, independent location_type & page_count, and content hashes
+    paras_by_sid: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
     for p in all_paragraphs:
-        para_count_by_sid[p["source_id"]] += 1
+        paras_by_sid[p["source_id"]].append(p)
 
     for sid, pinfo in papers_by_id.items():
-        pinfo["paragraph_count"] = para_count_by_sid[sid]
+        sid_paras = paras_by_sid.get(sid, [])
+        pinfo["paragraph_count"] = len(sid_paras)
+        has_pdf_paras = any(p.get("location_type") == "pdf_page" or p.get("pdf_page") is not None for p in sid_paras)
+        if has_pdf_paras:
+            pinfo["location_type"] = "pdf_page"
+            pinfo["page_count"] = pdf_page_counts.get(sid) or max(
+                (int(p["pdf_page"]) for p in sid_paras if p.get("pdf_page") is not None),
+                default=None,
+            )
+        else:
+            if sid_paras:
+                pinfo["location_type"] = sid_paras[0].get("location_type") or "jats_paragraph_id"
+            else:
+                mat_files = [str(f).lower() for f in (pinfo.get("material_files") or [])]
+                pinfo["location_type"] = "pdf_page" if any(f.endswith(".pdf") for f in mat_files) else "jats_paragraph_id"
+            pinfo["page_count"] = None
         if not pinfo.get("source_hash"):
-            joined = " ".join(p["text"] for p in all_paragraphs if p["source_id"] == sid)
+            joined = " ".join(p["text"] for p in sid_paras)
             pinfo["source_hash"] = sha256_text(joined)
+
+    no_pdf_pages = not any(p.get("location_type") == "pdf_page" for p in papers_by_id.values())
+    if papers_by_id:
+        loc_types = {p.get("location_type") for p in papers_by_id.values()}
+        if loc_types == {"pdf_page"}:
+            default_location_type = "pdf_page"
+        elif "jats_paragraph_id" in loc_types:
+            default_location_type = "jats_paragraph_id"
+        else:
+            default_location_type = next(iter(loc_types))
+    else:
+        default_location_type = bootstrap.get("default_location_type", "jats_paragraph_id")
 
     # 4. Build cross-paper alignment & non-merge risk hints
     alignment_candidates = _extract_alignment_candidates(all_paragraphs, papers_by_id)
@@ -1053,7 +1361,7 @@ def run_ingest(input_dir: Path, work_dir: Path) -> Dict[str, Any]:
         "case_id": bootstrap.get("case_id"),
         "bundle_mode": bootstrap.get("bundle_mode"),
         "no_pdf_pages": no_pdf_pages,
-        "default_location_type": bootstrap.get("default_location_type"),
+        "default_location_type": default_location_type,
         "primary_only_root_metadata": primary_root_meta,
         "independent_paper_count": len(papers_by_id),
         "independent_source_ids": list(papers_by_id.keys()),

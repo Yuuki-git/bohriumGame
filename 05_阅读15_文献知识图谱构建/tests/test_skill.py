@@ -742,6 +742,558 @@ def test_same_paper_multiformat_dedup(tmp_root: Path) -> None:
     print("[PASS] Multi-format same-paper deduplication trap guard verified.")
 
 
+def _write_minimal_single_page_pdf(pdf_path: Path, text: str) -> None:
+    """Create a tiny valid 1-page PDF 1.4 file with real extractable text (pure stdlib)."""
+    esc = text.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
+    stream = f"BT\n/F1 12 Tf\n72 720 Td\n({esc}) Tj\nET\n".encode("latin-1")
+    objs = [
+        b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n",
+        b"2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n",
+        b"3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>\nendobj\n",
+        b"4 0 obj\n<< /Length " + str(len(stream)).encode("ascii") + b" >>\nstream\n" + stream + b"endstream\nendobj\n",
+        b"5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n",
+    ]
+    out = bytearray(b"%PDF-1.4\n")
+    offsets = [0]
+    for obj in objs:
+        offsets.append(len(out))
+        out.extend(obj)
+    xref_pos = len(out)
+    out.extend(f"xref\n0 {len(objs) + 1}\n0000000000 65535 f \n".encode("ascii"))
+    for off in offsets[1:]:
+        out.extend(f"{off:010d} 00000 n \n".encode("ascii"))
+    out.extend(f"trailer\n<< /Size {len(objs) + 1} /Root 1 0 R >>\nstartxref\n{xref_pos}\n%%EOF\n".encode("ascii"))
+    pdf_path.parent.mkdir(parents=True, exist_ok=True)
+    pdf_path.write_bytes(bytes(out))
+
+
+def test_ingestion_regressions(tmp_root: Path) -> None:
+    """Regression suite 1: cross-section ID-less paragraphs, no primary->secondary metadata leak,
+    independent per-paper location_type/page_count, JATS XML-only (.nxml), dict-keyed JSON,
+    Chinese source_id reading packs, and inline case.json non-corpus exclusion.
+    """
+    # 1a. Cross-section ID-less paragraphs + nested subsections + Chinese source_ids + dict-keyed material.json
+    in_a = tmp_root / "reg_ingest_a_in"
+    work_a = tmp_root / "reg_ingest_a_work"
+    out_a = tmp_root / "reg_ingest_a_out"
+    in_a.mkdir(parents=True, exist_ok=True)
+    write_json(in_a / "case.json", {"case_id": "REG-INGEST-1A", "output_contract": {"case_id": "REG-INGEST-1A"}})
+    (in_a / "task.md").write_text("Test cross-section ID-less paragraphs and dict-keyed JSON.\n", encoding="utf-8")
+    write_json(
+        in_a / "material.json",
+        {
+            "论文甲": {
+                "title": "Chinese Paper Alpha",
+                "sections": [
+                    {"title": "Introduction", "paragraphs": ["Alpha intro paragraph one.", "Alpha intro paragraph two."]},
+                    {
+                        "title": "Methods",
+                        "paragraphs": ["Alpha methods paragraph three.", "Alpha methods paragraph four."],
+                        "subsections": [{"title": "Catalyst", "paragraphs": ["Alpha subsection paragraph five."]}],
+                    },
+                ],
+            },
+            "论文乙": [
+                {"text": "Beta dict-keyed paragraph one."},
+                {"text": "Beta dict-keyed paragraph two."},
+            ],
+        },
+    )
+    run_cli(["prepare", "--input-dir", str(in_a), "--work-dir", str(work_a), "--output-dir", str(out_a)])
+    cidx_a = read_json(work_a / "corpus_index.json")
+    assert cidx_a["independent_paper_count"] == 2, f"Expected 2 dict-keyed papers, got {cidx_a['independent_paper_count']}"
+    assert cidx_a["papers"]["论文甲"]["paragraph_count"] == 5, f"Dropped cross-section/subsection paragraphs: {cidx_a['papers']['论文甲']['paragraph_count']}"
+    assert cidx_a["papers"]["论文乙"]["paragraph_count"] == 2
+    assert len(set(cidx_a["reading_pack_files"])) == 2, "Chinese source_id reading packs collided!"
+
+    # 1b. Missing primary paper MUST NOT leak primary_root_meta onto secondary paper!
+    in_b = tmp_root / "reg_ingest_b_in"
+    work_b = tmp_root / "reg_ingest_b_work"
+    out_b = tmp_root / "reg_ingest_b_out"
+    in_b.mkdir(parents=True, exist_ok=True)
+    write_json(
+        in_b / "case.json",
+        {
+            "case_id": "REG-INGEST-1B",
+            "doi": "10.1000/primary.only.doi",
+            "title": "Primary Paper Exclusive Title",
+            "authors": ["Primary Author"],
+            "output_contract": {"case_id": "REG-INGEST-1B"},
+        },
+    )
+    (in_b / "task.md").write_text("Secondary only test.\n", encoding="utf-8")
+    write_json(
+        in_b / "secondary-material.json",
+        {"paragraphs": [{"paragraph_id": "s1-p1", "text": "Secondary paper text without primary file."}]},
+    )
+    run_cli(["prepare", "--input-dir", str(in_b), "--work-dir", str(work_b), "--output-dir", str(out_b)])
+    cidx_b = read_json(work_b / "corpus_index.json")
+    sec_meta = cidx_b["papers"]["secondary"]
+    assert sec_meta["doi"] is None, f"Primary DOI leaked to secondary paper: {sec_meta}"
+    assert sec_meta["title"] is None, f"Primary title leaked to secondary paper: {sec_meta}"
+    assert sec_meta["authors"] == [], f"Primary authors leaked to secondary paper: {sec_meta}"
+
+    # 1c. Mixed JSON + PDF bundle: independent per-paper location_type & page_count
+    in_c = tmp_root / "reg_ingest_c_in"
+    work_c = tmp_root / "reg_ingest_c_work"
+    out_c = tmp_root / "reg_ingest_c_out"
+    in_c.mkdir(parents=True, exist_ok=True)
+    write_json(in_c / "case.json", {"case_id": "REG-INGEST-1C", "output_contract": {"case_id": "REG-INGEST-1C"}})
+    (in_c / "task.md").write_text("Mixed JSON and PDF bundle.\n", encoding="utf-8")
+    write_json(
+        in_c / "primary-material.json",
+        {"source_id": "json_paper", "paragraphs": [{"paragraph_id": "j-p1", "text": "JSON paper paragraph with no PDF pages."}]},
+    )
+    _write_minimal_single_page_pdf(in_c / "companion_pdf.pdf", "Companion PDF paper content measured at 300 K.")
+    run_cli(["prepare", "--input-dir", str(in_c), "--work-dir", str(work_c), "--output-dir", str(out_c)])
+    cidx_c = read_json(work_c / "corpus_index.json")
+    json_p = cidx_c["papers"]["json_paper"]
+    assert json_p["location_type"] == "jats_paragraph_id", f"JSON paper wrongly tagged: {json_p['location_type']}"
+    assert json_p["page_count"] is None, f"JSON paper must have page_count=None, got {json_p['page_count']}"
+    if "companion_pdf" in cidx_c["papers"]:
+        pdf_p = cidx_c["papers"]["companion_pdf"]
+        assert pdf_p["location_type"] == "pdf_page"
+        assert pdf_p["page_count"] == 1
+
+    # 1d. JATS XML-only (.nxml) direct ingestion, <article-meta> scoping, <pub-date><year>, no <tex-math>+<mml:math> double text
+    in_d = tmp_root / "reg_ingest_d_in"
+    work_d = tmp_root / "reg_ingest_d_work"
+    out_d = tmp_root / "reg_ingest_d_out"
+    in_d.mkdir(parents=True, exist_ok=True)
+    write_json(in_d / "case.json", {"case_id": "REG-INGEST-1D", "output_contract": {"case_id": "REG-INGEST-1D"}})
+    (in_d / "task.md").write_text("JATS XML-only NXML test.\n", encoding="utf-8")
+    nxml_text = """<?xml version="1.0" encoding="UTF-8"?>
+<article xmlns:mml="http://www.w3.org/1998/Math/MathML">
+  <front>
+    <article-meta>
+      <article-id pub-id-type="doi">10.7777/nxml.only.2024</article-id>
+      <title-group><article-title>Standalone JATS NXML Paper</article-title></title-group>
+      <contrib-group><contrib contrib-type="author"><name><surname>Chen</surname><given-names>Mei</given-names></name></contrib></contrib-group>
+      <pub-date pub-type="epub"><year>2024</year></pub-date>
+    </article-meta>
+  </front>
+  <body>
+    <sec id="s1">
+      <title>Results</title>
+      <p id="nxml-p1">Efficiency reached <inline-formula><alternatives><tex-math>FE_{CO} = 91\\%</tex-math><mml:math>FECO = 91%</mml:math></alternatives></inline-formula> in solution.</p>
+    </sec>
+  </body>
+  <back>
+    <ref-list>
+      <ref id="r1">
+        <element-citation>
+          <article-title>Cited Reference Title Must Not Leak</article-title>
+          <pub-id pub-id-type="doi">10.9999/cited.ref.leak</pub-id>
+        </element-citation>
+      </ref>
+    </ref-list>
+  </back>
+</article>
+"""
+    (in_d / "standalone_paper.nxml").write_text(nxml_text, encoding="utf-8")
+    run_cli(["prepare", "--input-dir", str(in_d), "--work-dir", str(work_d), "--output-dir", str(out_d)])
+    cidx_d = read_json(work_d / "corpus_index.json")
+    assert cidx_d["independent_paper_count"] == 1
+    np = cidx_d["papers"]["standalone_paper"]
+    assert np["doi"] == "10.7777/nxml.only.2024"
+    assert np["year"] == 2024
+    assert np["location_type"] == "jats_paragraph_id" and np["page_count"] is None
+    p_entry = cidx_d["paragraphs_by_key"]["standalone_paper::nxml-p1"]
+    assert p_entry["xml_plain_text"].count("91%") == 1, f"Doubled <tex-math>+<mml:math> text: {p_entry['xml_plain_text']}"
+
+    # 1e. Inline case.json excludes description/task/question/prompt/output_contract
+    in_e = tmp_root / "reg_ingest_e_in"
+    work_e = tmp_root / "reg_ingest_e_work"
+    out_e = tmp_root / "reg_ingest_e_out"
+    in_e.mkdir(parents=True, exist_ok=True)
+    write_json(
+        in_e / "case.json",
+        {
+            "case_id": "REG-INGEST-1E",
+            "description": "Long task description that must never become a hallucinated scientific paper.",
+            "task": "Extract knowledge graph entities.",
+            "question": "What catalyst performs best?",
+            "prompt": "Build a knowledge graph.",
+            "output_contract": {"case_id": "REG-INGEST-1E", "summary": "TBD"},
+        },
+    )
+    run_cli(["prepare", "--input-dir", str(in_e), "--work-dir", str(work_e), "--output-dir", str(out_e)])
+    cidx_e = read_json(work_e / "corpus_index.json")
+    assert cidx_e["total_paragraphs"] == 0, f"Hallucinated inline paragraphs from non-corpus case.json fields: {cidx_e['total_paragraphs']}"
+    print("[PASS] Regression 1: ingestion (cross-section IDs, no primary->secondary leak, per-paper location_type, NXML, dict JSON, inline exclusion) verified.")
+
+
+def test_audit_query_and_incremental_regressions(tmp_root: Path, base_work_dir: Path, clean_kg: Dict[str, Any]) -> None:
+    """Regression suite 2: declared_conflicts no audit blow-up, MISSING_NON_MERGE_DECISION precision,
+    DUPLICATE_EDGE, PDF marker negation/ranges, numeric traceability, BFS shortest path, and incremental update.
+    """
+    scripts_dir = SUBMISSION_DIR / "scripts"
+    if str(scripts_dir) not in sys.path:
+        sys.path.insert(0, str(scripts_dir))
+    from audit_kg import run_audit
+    from common import detect_fabricated_pdf_page_markers, normalize_formula_flat, quote_matches_paragraph, verify_quantitative_value_traceability
+    from query_kg import GraphIndex, query_conflicts_and_conditions, query_gap_honesty, query_paths, render_queries_markdown, run_default_suite
+
+    # 2a. query_conflicts_and_conditions with ONLY declared_conflicts (no contradicts edge, no shared metric)
+    kg_dc = copy.deepcopy(clean_kg)
+    # Remove shared metric edges so metric_divergences is empty
+    kg_dc["edges"] = [e for e in kg_dc["edges"] if e["target_node_id"] != "metric_fe_co"]
+    kg_dc["conflicts_and_uncertainties"] = [
+        {"conflict_id": "unlinked_prose_conf", "summary": "General methodological note with no node/edge refs."}
+    ]
+    dc_path = tmp_root / "kg_declared_only.json"
+    write_json(dc_path, kg_dc)
+    dc_work = tmp_root / "work_dc"
+    dc_work.mkdir(parents=True, exist_ok=True)
+    shutil.copy(base_work_dir / "corpus_index.json", dc_work / "corpus_index.json")
+    run_default_suite(dc_path, dc_work)
+    qres_dc = read_json(dc_work / "query_results.json")
+    q3_dc = [q for q in qres_dc["queries"] if q["query_type"] == "conflict_and_condition_audit"][0]
+    assert q3_dc["answer_status"] == "undetermined_or_unreported", f"Expected downgrade when unlinked declared_conflicts has no evidence, got {q3_dc['answer_status']}"
+    aud_dc = run_audit(dc_path, dc_work / "corpus_index.json", dc_work, query_results_path=dc_work / "query_results.json", require_queries=True)
+    assert aud_dc["passed"], f"Unlinked declared_conflicts blew up strict audit: {aud_dc['errors']}"
+
+    # Linked declared_conflicts extracts evidence -> conflicting_evidence AND passes strict audit!
+    kg_dc["conflicts_and_uncertainties"] = [
+        {"conflict_id": "linked_conf", "edge_ids": ["e_alpha_3"], "summary": "Linked performance condition contrast."}
+    ]
+    write_json(dc_path, kg_dc)
+    run_default_suite(dc_path, dc_work)
+    qres_dc2 = read_json(dc_work / "query_results.json")
+    q3_dc2 = [q for q in qres_dc2["queries"] if q["query_type"] == "conflict_and_condition_audit"][0]
+    assert q3_dc2["answer_status"] == "conflicting_evidence" and len(q3_dc2["supporting_evidence"]) >= 1
+    aud_dc2 = run_audit(dc_path, dc_work / "corpus_index.json", dc_work, query_results_path=dc_work / "query_results.json", require_queries=True)
+    assert aud_dc2["passed"], f"Linked declared_conflicts failed audit: {aud_dc2['errors']}"
+
+    # 2b. MISSING_NON_MERGE_DECISION: tokenized guarded term (no M*N boilerplate), generic stopwords ignored,
+    #     Condition loose overlap -> WARNING, Dataset_Cohort collision -> hard ERROR!
+    kg_nm = copy.deepcopy(clean_kg)
+    # Keep ONLY ONE non_merge_decision guarding "TiO2 catalyst" -> must guard all 4 TiO2 pairs!
+    kg_nm["non_merge_decisions"] = [kg_nm["non_merge_decisions"][0]]
+    # Rename conditions to share generic stopwords ("buffer", "days") AND loose token ("electrolyte")
+    kg_nm["nodes"][6]["canonical_name"] = "365 nm UV in aqueous buffer after 7 days"
+    kg_nm["nodes"][7]["canonical_name"] = "-0.9 V in KHCO3 buffer after 7 days"
+    nm_path = tmp_root / "kg_nm.json"
+    write_json(nm_path, kg_nm)
+    aud_nm = run_audit(nm_path, dc_work / "corpus_index.json", dc_work)
+    nm_errs = [e for e in aud_nm["errors"] if e["code"] == "MISSING_NON_MERGE_DECISION"]
+    assert not nm_errs, f"Single TiO2 non_merge + generic stopwords caused false MISSING_NON_MERGE_DECISION: {nm_errs}"
+
+    # Loose Condition single-word overlap ("alkaline") -> WARNING, not ERROR
+    kg_nm["nodes"][6]["canonical_name"] = "365 nm UV in alkaline vapor"
+    kg_nm["nodes"][7]["canonical_name"] = "-0.9 V in alkaline electrolyte"
+    write_json(nm_path, kg_nm)
+    aud_nm_cond = run_audit(nm_path, dc_work / "corpus_index.json", dc_work)
+    assert not [e for e in aud_nm_cond["errors"] if e["code"] == "MISSING_NON_MERGE_DECISION"]
+    assert any(w["code"] == "MISSING_NON_MERGE_DECISION" for w in aud_nm_cond["warnings"])
+
+    # Unguarded Dataset_Cohort sharing "ImageNet" -> hard ERROR!
+    kg_ds = copy.deepcopy(kg_nm)
+    kg_ds["nodes"].extend([
+        {
+            "node_id": "ds_alpha",
+            "canonical_name": "ImageNet-1K subset alpha",
+            "entity_type": "Dataset_Cohort",
+            "attribution": "author_direct",
+            "evidence_refs": [{"source_id": "paper_alpha", "paragraph_id": "sec1-p1", "location_type": "jats_paragraph_id", "evidence_quote": "Nitrogen-doped TiO2 nanotubes"}],
+        },
+        {
+            "node_id": "ds_beta",
+            "canonical_name": "ImageNet-1K subset beta",
+            "entity_type": "Dataset_Cohort",
+            "attribution": "author_direct",
+            "evidence_refs": [{"source_id": "paper_beta", "paragraph_id": "sec2-p1", "location_type": "jats_paragraph_id", "evidence_quote": "Copper-modified TiO2 nanoparticles"}],
+        },
+    ])
+    write_json(nm_path, kg_ds)
+    aud_ds = run_audit(nm_path, dc_work / "corpus_index.json", dc_work)
+    assert any(e["code"] == "MISSING_NON_MERGE_DECISION" and "ds_alpha" in (e.get("target_id") or "") for e in aud_ds["errors"])
+
+    # 2c. DUPLICATE_EDGE allows distinct quantitative_value or attribution; PDF marker negation/ranges; numeric traceability; formula & ellipsis
+    kg_dup = copy.deepcopy(clean_kg)
+    e_prior = copy.deepcopy(kg_dup["edges"][1])
+    e_prior["edge_id"] = "e_alpha_2_prior"
+    e_prior["attribution"] = "cited_prior_work"
+    e_prior["quantitative_value"] = "39%"
+    kg_dup["edges"].append(e_prior)
+    dup_path = tmp_root / "kg_dup_ok.json"
+    write_json(dup_path, kg_dup)
+    aud_dup = run_audit(dup_path, dc_work / "corpus_index.json", dc_work)
+    assert not [e for e in aud_dup["errors"] if e["code"] == "DUPLICATE_EDGE"]
+
+    assert detect_fabricated_pdf_page_markers("no pdf_page=1 and never output page: 1") == []
+    assert detect_fabricated_pdf_page_markers("See Reference 4, p. 1-5 for background.") == []
+    assert detect_fabricated_pdf_page_markers("Extracted from 原PDF页 page: 1") != []
+
+    assert "FECO = 82%" in normalize_formula_flat(r"FE_{CO} = 82\%")
+    assert "1.5 × 10-3 M" in normalize_formula_flat(r"1.5 \times 10^{-3}\,\mathrm{M}")
+    ok_ell, _ = quote_matches_paragraph("Copper-modified TiO2 ... FECO = 82%", "unrelated", xml_plain_text="Copper-modified TiO2 nanoparticles where FECO = 82% in solution.")
+    assert ok_ell
+
+    ok_sci, unm_sci, _ = verify_quantitative_value_traceability("1.0e-3 mol L-1", ["evaluated in 10^-3 mol L^-1 KHCO3"])
+    assert ok_sci and not unm_sci
+    ok_neg, unm_neg, _ = verify_quantitative_value_traceability("−0.9 V, 0.82", ["at -0.9 V with 0.823 efficiency"])
+    assert ok_neg and not unm_neg
+    ok_bad, unm_bad, _ = verify_quantitative_value_traceability("99.5%", ["achieved a CO Faradaic efficiency of 68%"])
+    assert not ok_bad and "99.5%" in unm_bad
+
+    # 2d. BFS shortest path, src == tgt no duplicate, gap_honesty no dangling edge, incoming <-[rel]- rendering,
+    #     custom_spec all query types, --directed CLI passthrough, and incremental_update dedup / single-paper merge guard
+    g = GraphIndex(clean_kg)
+    p_self = query_paths(g, "meth_eis", "meth_eis")
+    assert p_self["result_subgraph"]["node_ids"] == ["meth_eis"]
+    p_cross = query_paths(g, "mat_ntio2_alpha", "mat_cutio2_beta")
+    assert p_cross["paths"][0]["hop_count"] == 2
+    # Directed path mat_ntio2_alpha -> mat_cutio2_beta has no directed path (both point into meth_eis/metric_fe_co)
+    p_dir = query_paths(g, "mat_ntio2_alpha", "mat_cutio2_beta", directed=True)
+    assert p_dir["answer_status"] == "undetermined_or_unreported"
+    run_cli(["query", "--kg", str(dc_path), "--work-dir", str(dc_work), "--mode", "path", "--source", "mat_ntio2_alpha", "--target", "mat_cutio2_beta", "--directed"])
+
+    md_out = render_queries_markdown({"executed_at_utc": "now", "total_queries_executed": 1, "queries": [p_cross]})
+    assert "<-[uses]-" in md_out or "<-[measured_by]-" in md_out, f"Expected incoming edge arrow in markdown: {md_out}"
+    gap_out = query_gap_honesty(g)
+    if gap_out["result_subgraph"]["edge_ids"]:
+        assert set(gap_out["result_subgraph"]["node_ids"]) >= {
+            g.edges[eid]["source_node_id"] for eid in gap_out["result_subgraph"]["edge_ids"]
+        }
+
+    # custom_spec supporting cross_paper_compare, conflicts, and gap_honesty_check
+    cspec_path = dc_work / "custom_queries.json"
+    write_json(cspec_path, [
+        {"query_id": "QC1", "query_type": "cross_paper_compare"},
+        {"query_id": "QC2", "query_type": "conflicts"},
+        {"query_id": "QC3", "query_type": "gap_honesty_check"},
+    ])
+    res_cs = run_default_suite(dc_path, dc_work, custom_spec_path=cspec_path)
+    qids_cs = {q["query_id"] for q in res_cs["queries"]}
+    assert {"QC1", "QC2", "QC3"}.issubset(qids_cs), f"custom_spec missed query types: {qids_cs}"
+
+    # incremental_update: same-paper merge must NOT emit merge_decisions with <2 papers, and duplicate edges skipped
+    from incremental_update import run_incremental_update
+    same_paper_delta = {
+        "papers": [],
+        "nodes": [copy.deepcopy(clean_kg["nodes"][4])],  # meth_eis (override evidence to paper_alpha only)
+        "edges": [copy.deepcopy(clean_kg["edges"][0])],  # exact duplicate of e_alpha_1
+    }
+    same_paper_delta["nodes"][0]["node_id"] = "dup_eis_alpha"
+    same_paper_delta["nodes"][0]["evidence_refs"] = [clean_kg["nodes"][4]["evidence_refs"][0]]
+    same_paper_delta["edges"][0]["edge_id"] = "e_alpha_1_dup"
+    same_paper_delta["edges"][0]["target_node_id"] = "dup_eis_alpha"
+    base_single = copy.deepcopy(clean_kg)
+    base_single["nodes"] = [copy.deepcopy(clean_kg["nodes"][0]), copy.deepcopy(clean_kg["nodes"][4])]
+    base_single["nodes"][1]["evidence_refs"] = [clean_kg["nodes"][4]["evidence_refs"][0]]
+    base_single["nodes"][1]["cross_paper"] = False
+    base_single["edges"] = [copy.deepcopy(clean_kg["edges"][0])]
+    base_single["merge_decisions"] = []
+    bs_path = dc_work / "base_single.json"
+    sd_path = dc_work / "delta_single.json"
+    su_path = dc_work / "upd_single.json"
+    write_json(bs_path, base_single)
+    write_json(sd_path, same_paper_delta)
+    inc_single_log = run_incremental_update(bs_path, sd_path, su_path, dc_work)
+    upd_single = read_json(su_path)
+    assert len(upd_single["merge_decisions"]) == 0, f"Single-paper merge emitted illegal merge_decision: {upd_single['merge_decisions']}"
+    assert len(upd_single["edges"]) == 1, f"Duplicate edge was not deduplicated: {upd_single['edges']}"
+    assert "e_alpha_1_dup" in inc_single_log.get("skipped_duplicate_edges", [])
+    print("[PASS] Regression 2: audit, query (declared_conflicts, non-merge precision, BFS, arrows, numeric traceability, custom_spec) & incremental dedup verified.")
+
+
+def test_export_hardening_and_stale_audit(tmp_root: Path, base_work_dir: Path, clean_kg: Dict[str, Any]) -> None:
+    """Regression suite 3: GraphML \\x0c control char sanitization, scaffold key stripping,
+    nested subdir case.json discovery, and stale audit auto-rerun.
+    """
+    in_dir = tmp_root / "reg_exp_in"
+    nested_dir = in_dir / "nested" / "sub"
+    work_dir = tmp_root / "reg_exp_work"
+    out_dir = tmp_root / "reg_exp_out"
+    nested_dir.mkdir(parents=True, exist_ok=True)
+    work_dir.mkdir(parents=True, exist_ok=True)
+    shutil.copy(base_work_dir / "corpus_index.json", work_dir / "corpus_index.json")
+    shutil.copy(base_work_dir / "query_results.json", work_dir / "query_results.json")
+    shutil.copy(base_work_dir / "query_results.md", work_dir / "query_results.md")
+
+    write_json(
+        nested_dir / "case.json",
+        {
+            "case_id": "NESTED-CASE-05",
+            "output_contract": {
+                "case_id": "NESTED-CASE-05",
+                "nested_contract_token": "subdir-preserved-v3",
+            },
+        },
+    )
+
+    kg_ctrl = copy.deepcopy(clean_kg)
+    kg_ctrl["case_id"] = "NESTED-CASE-05"
+    kg_ctrl["nodes"][0]["notes"] = "Contains PDF form-feed \x0c control char and pipe | newline\nline2"
+    kg_ctrl["edges"][0]["conditions"] = "365 nm UV \x0c test"
+    kg_path = work_dir / "kg_draft.json"
+    write_json(kg_path, kg_ctrl)
+
+    # Run export WITHOUT pre-running audit -> must auto-run audit, strip scaffold, sanitize GraphML, resolve nested case.json!
+    run_cli([
+        "export", "--kg", str(kg_path), "--input-dir", str(in_dir),
+        "--work-dir", str(work_dir), "--output-dir", str(out_dir), "--strict", "--no-preview",
+    ], expect_code=0)
+
+    gml_text = (out_dir / "knowledge_graph.graphml").read_text(encoding="utf-8")
+    assert "\x0c" not in gml_text
+    ET.fromstring(gml_text)
+
+    exported_kg = read_json(out_dir / "knowledge_graph.json")
+    for sk in ("controlled_vocabulary_reference", "alignment_review_queue", "planned_queries"):
+        assert sk not in exported_kg, f"Draft scaffold key '{sk}' leaked into exported knowledge_graph.json!"
+    assert "notes" not in (exported_kg.get("graph_metadata") or {}), "Template graph_metadata.notes leaked!"
+
+    res = read_json(out_dir / "result.json")
+    assert res["case_id"] == "NESTED-CASE-05"
+    assert res["nested_contract_token"] == "subdir-preserved-v3"
+    assert res["audit_summary"]["auto_rerun"] is True
+    assert res["case_status"] == "completed"
+
+    # Now tamper with kg_draft.json WITHOUT re-running audit -> stale kg_sha256 must force auto-rerun and fail --strict!
+    kg_tampered = copy.deepcopy(kg_ctrl)
+    kg_tampered["nodes"][2]["evidence_refs"][0]["evidence_quote"] = "Tampered fake quote after previous audit passed!"
+    write_json(kg_path, kg_tampered)
+    run_cli([
+        "export", "--kg", str(kg_path), "--input-dir", str(in_dir),
+        "--work-dir", str(work_dir), "--output-dir", str(out_dir), "--strict", "--no-preview",
+    ], expect_code=1)
+    res_stale = read_json(out_dir / "result.json")
+    assert res_stale["audit_summary"]["auto_rerun"] is True
+    assert res_stale["audit_summary"]["passed"] is False
+    assert res_stale["verification"]["status"] == "fail"
+    assert res_stale["case_status"] == "partial" and res_stale["status"] == "partial"
+    print("[PASS] Regression 3: GraphML \\x0c sanitization, scaffold stripping, nested case.json, and stale audit auto-rerun verified.")
+
+
+def test_two_tier_placeholder_gate_and_topic108(tmp_root: Path, base_work_dir: Path, clean_kg: Dict[str, Any]) -> None:
+    """Regression suite 4: Two-tier placeholder leak gate (0 false positives on EN/ZH prose,
+    100% detection of templates & nested TBD, --strict exits 1 / --allow-partial exits 0)
+    plus Topic #108 decoupled states, verification ledger, and document_structure.
+    """
+    in_dir = tmp_root / "reg_t108_in"
+    work_dir = tmp_root / "reg_t108_work"
+    out_dir = tmp_root / "reg_t108_out"
+    in_dir.mkdir(parents=True, exist_ok=True)
+    work_dir.mkdir(parents=True, exist_ok=True)
+    shutil.copy(base_work_dir / "corpus_index.json", work_dir / "corpus_index.json")
+    shutil.copy(base_work_dir / "query_results.json", work_dir / "query_results.json")
+    shutil.copy(base_work_dir / "query_results.md", work_dir / "query_results.md")
+
+    write_json(
+        in_dir / "case.json",
+        {
+            "case_id": "TOPIC108-GATE-05",
+            "output_contract": {
+                "case_id": "TOPIC108-GATE-05",
+                "fixed_eval_tag": "harbor-reading15-v3",
+                "executive_summary": "Brief summary of findings",
+                "nested_checks": {"primary": "verified", "secondary": "TBD"},
+                "required_keys": ["zh_analysis", "preserved_prior_answer"],
+            },
+        },
+    )
+    (in_dir / "task.md").write_text("Topic 108 placeholder gate test.\n", encoding="utf-8")
+
+    # Bootstrap must NEVER output completed and must decouple parse_status / case_status / missing_information
+    run_cli(["bootstrap", "--input-dir", str(in_dir), "--work-dir", str(work_dir), "--output-dir", str(out_dir)])
+    boot_res = read_json(out_dir / "result.json")
+    assert boot_res["parse_status"] in ("ok", "partial")
+    assert boot_res["case_status"] != "completed" and boot_res["status"] != "completed"
+    assert isinstance(boot_res["missing_information"], list) and len(boot_res["missing_information"]) >= 1
+
+    # Seed an existing real answer in result.json to ensure preserve_output_contract does NOT overwrite it!
+    boot_res["preserved_prior_answer"] = "Previously verified conclusion preserved across export."
+    write_json(out_dir / "result.json", boot_res)
+
+    kg_path = work_dir / "kg_draft.json"
+    kg_copy = copy.deepcopy(clean_kg)
+    kg_copy["case_id"] = "TOPIC108-GATE-05"
+    write_json(kg_path, kg_copy)
+
+    # 4a. Export --strict WITHOUT filling placeholders -> MUST exit 1 and fail verification!
+    run_cli([
+        "export", "--kg", str(kg_path), "--input-dir", str(in_dir),
+        "--work-dir", str(work_dir), "--output-dir", str(out_dir), "--strict", "--no-preview",
+    ], expect_code=1)
+    leak_res = read_json(out_dir / "result.json")
+    assert leak_res["case_status"] == "partial" and leak_res["status"] == "partial"
+    assert leak_res["verification"]["status"] == "fail"
+    assert leak_res["verification"]["output_contract_integrity"]["status"] == "fail"
+    assert leak_res["verification"]["placeholder_leak_gate"]["status"] == "fail"
+    assert leak_res["audit_summary"]["passed"] is False
+    leaked_fields = set(leak_res["verification"]["placeholder_leak_gate"]["leaked_fields"])
+    assert "executive_summary" in leaked_fields, f"Missed unchanged template leak: {leaked_fields}"
+    assert "nested_checks.secondary" in leaked_fields, f"Missed nested TBD leak: {leaked_fields}"
+    assert "zh_analysis" in leaked_fields, f"Missed None/unfilled required_keys field: {leaked_fields}"
+    assert leak_res["preserved_prior_answer"] == "Previously verified conclusion preserved across export."
+    assert leak_res["fixed_eval_tag"] == "harbor-reading15-v3"
+
+    # 4b. Export --allow-partial on the same leaked state -> MUST exit 0 honestly with status=partial!
+    run_cli([
+        "export", "--kg", str(kg_path), "--input-dir", str(in_dir),
+        "--work-dir", str(work_dir), "--output-dir", str(out_dir), "--allow-partial", "--no-preview",
+    ], expect_code=0)
+    partial_res = read_json(out_dir / "result.json")
+    assert partial_res["case_status"] == "partial" and partial_res["verification"]["status"] == "fail"
+
+    # Also verify recursive any(...) catches nested "TBD" inside a list value supplied via --contract-answers!
+    bad_list_answers_path = work_dir / "contract_answers_nested_tbd.json"
+    write_json(
+        bad_list_answers_path,
+        {
+            "executive_summary": "Summary of photocatalytic and electrocatalytic CO2 reduction results.",
+            "nested_checks": {"primary": "verified", "secondary": "verified"},
+            "zh_analysis": ["有效分析第一条", "TBD"],
+        },
+    )
+    run_cli([
+        "export", "--kg", str(kg_path), "--input-dir", str(in_dir),
+        "--work-dir", str(work_dir), "--output-dir", str(out_dir),
+        "--contract-answers", str(bad_list_answers_path), "--strict", "--no-preview",
+    ], expect_code=1)
+    list_leak_res = read_json(out_dir / "result.json")
+    assert "zh_analysis" in list_leak_res["verification"]["placeholder_leak_gate"]["leaked_fields"]
+
+    # 4c. Supply real EN & ZH prose via --contract-answers (including EN starting with "Summary of..."!) -> 0 false positives, exit 0!
+    answers_path = work_dir / "contract_answers.json"
+    write_json(
+        answers_path,
+        {
+            "executive_summary": "Summary of photocatalytic and electrocatalytic CO2 reduction results: N-TiO2 achieved 68% FE while Cu-TiO2 achieved 82% FE.",
+            "nested_checks": {"primary": "verified", "secondary": "verified"},
+            "zh_analysis": "本文系统对比了两篇独立文献中的二氧化钛催化剂实验结果，严格保留了不同物理样品的非合并边界与实验条件差异。",
+        },
+    )
+    run_cli([
+        "export", "--kg", str(kg_path), "--input-dir", str(in_dir),
+        "--work-dir", str(work_dir), "--output-dir", str(out_dir),
+        "--contract-answers", str(answers_path), "--strict", "--no-preview",
+    ], expect_code=0)
+    ok_res = read_json(out_dir / "result.json")
+    assert ok_res["parse_status"] == "ok"
+    assert ok_res["case_status"] == "completed" and ok_res["status"] == "completed"
+    assert ok_res["fixed_eval_tag"] == "harbor-reading15-v3"
+    assert ok_res["preserved_prior_answer"] == "Previously verified conclusion preserved across export."
+    assert ok_res["verification"]["status"] == "pass"
+    assert ok_res["verification"]["output_contract_integrity"]["status"] == "pass"
+    assert ok_res["verification"]["placeholder_leak_gate"]["status"] == "pass"
+    assert ok_res["verification"]["numeric_traceability"]["status"] == "pass"
+    assert ok_res["audit_summary"]["passed"] is True
+
+    # Verify compact traceable document_structure
+    ds = ok_res["document_structure"]
+    assert ds["paper_count"] == 2 and ds["total_paragraphs"] >= 8
+    for ps in ds["papers"]:
+        assert ps["page_count"] is None, f"Non-PDF paper must have page_count=None: {ps}"
+        assert ps["location_type"] == "jats_paragraph_id"
+        assert len(ps["sections"]) >= 1
+        assert ps["kg_counts"]["nodes"] >= 1 and ps["kg_counts"]["edges"] >= 1
+    assert any(ps["xml_verified_paragraphs"] >= 1 for ps in ds["papers"])
+    print("[PASS] Regression 4: two-tier placeholder leak gate (0 FP EN/ZH, nested TBD, --strict/--allow-partial) & Topic #108 states/verification/document_structure verified.")
+
+
 def test_harbor_compliance() -> Dict[str, Any]:
     """Strict Harbor packaging audit on submission/."""
     assert SUBMISSION_DIR.is_dir(), f"submission/ missing at {SUBMISSION_DIR}"
@@ -1052,6 +1604,9 @@ def main() -> int:
         assert "mat_fetio2_gamma" in upd_nids, "Expected Fe-TiO2 sample to remain separate node!"
         assert len(upd_log["non_merge_guarded"]) >= 1, "Expected Fe-TiO2 sample to trigger non_merge_guarded!"
         assert len(upd_log["conflicting_edges"]) >= 1, "Expected contradicting edge to be logged in conflicting_edges!"
+        assert upd_log["conflicting_edges"][0]["existing_edge_id"] == "e_alpha_5", (
+            f"Expected contradicts conflict to match incident edge e_alpha_5, got {upd_log['conflicting_edges'][0]}"
+        )
         print("[PASS] Incremental update preserved 100% base canonical IDs, merged aliases, guarded samples, and logged conflicts.")
 
         # 6. Export Test & Contract Preservation Verification
@@ -1100,7 +1655,13 @@ def main() -> int:
         # 7. Multi-format same-paper dedup test
         test_same_paper_multiformat_dedup(tmp)
 
-    # 8. Strict Harbor submission compliance check
+        # 8. V3 Surgical Regression Tests
+        test_ingestion_regressions(tmp)
+        test_audit_query_and_incremental_regressions(tmp, work_dir, clean_kg)
+        test_export_hardening_and_stale_audit(tmp, work_dir, clean_kg)
+        test_two_tier_placeholder_gate_and_topic108(tmp, work_dir, clean_kg)
+
+    # 9. Strict Harbor submission compliance check
     test_harbor_compliance()
     print("\nALL TESTS PASSED 100%!")
     return 0
