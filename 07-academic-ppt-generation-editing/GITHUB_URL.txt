@@ -1,2 +1,2 @@
-https://github.com/Yuuki-git/bohriumGame/tree/v2/07-academic-ppt-generation-editing
+https://github.com/Yuuki-git/bohriumGame/tree/v3/07-academic-ppt-generation-editing
 SKILL.md

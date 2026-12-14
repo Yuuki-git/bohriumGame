@@ -1,2 +1,2 @@
-https://github.com/Yuuki-git/bohriumGame/tree/v2/09-academic-ppt-template-adaptation
+https://github.com/Yuuki-git/bohriumGame/tree/v3/09-academic-ppt-template-adaptation
 SKILL.md
