@@ -1,8 +1,8 @@
 # Academic PPT Template Adaptation Skill
 
-**Package version:** 0.1.0 (local authoring snapshot, 2026-12-13)
+**Package version:** 0.1.1 (local authoring snapshot, 2026-12-14)
 **Package contents:** `SKILL.md` and `pptx_audit.py`
-**Source basis:** `requirements.md` in this challenge directory (challenge `ppt-710fbc72`) and its frozen-task/Harbor requirements. The official guide URL is recorded in `requirements.md`; no case-specific source, template, starting deck, benchmark answer, or score is bundled here.
+**Source basis:** [`../_requirements/09-academic-ppt-template-adaptation/requirements.md`](../_requirements/09-academic-ppt-template-adaptation/requirements.md) (challenge `ppt-710fbc72`) and its frozen-task/Harbor requirements. The official guide URL is recorded there; no case-specific source, template, starting deck, benchmark answer, or score is bundled here.
 
 ## Install
 
@@ -27,8 +27,9 @@ This is an illustrative utility invocation only. The filenames are placeholders 
 python /skills/weekly-skill/pptx_audit.py /input/example-template.pptx /input/example-starting-deck.pptx --out /app/work/example-audit.json
 ```
 
-The JSON report is structural evidence (masters/layouts/placeholders, slide order, geometry, theme/font hints, chart/image links, notes presence, and hashes). It does **not** assess science, render slides, catch visual text clipping, or certify export parity. Follow the per-slide render-and-inspect workflow in `SKILL.md`.
+The JSON report is structural evidence (masters/layouts/placeholders, slide order, geometry, theme/font hints, chart/image links, notes presence, and hashes). It does **not** assess science, render slides, catch visual text clipping, or certify export parity. Follow the per-slide render-and-inspect workflow in `SKILL.md`. The utility rejects `--out` paths that resolve to or identify the same file as an input, preventing accidental source overwrite.
 
 ## Version and change record
 
+- **0.1.1 — 2026-12-14:** Reorganized the workflow around the live case contract; clarified honest partial handling, per-slide rendering/inspection, and version/deviation records; removed a non-source-based global font-size threshold. No case assets or case outputs included.
 - **0.1.0 — 2026-12-13:** Initial package containing the operational Harbor workflow and read-only OOXML audit helper. No source case assets or case outputs included.

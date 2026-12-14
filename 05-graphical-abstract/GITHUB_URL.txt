@@ -1,2 +1,2 @@
-https://github.com/Yuuki-git/bohriumGame/tree/p2-v1l/05-graphical-abstract
+https://github.com/Yuuki-git/bohriumGame/tree/v2/05-graphical-abstract
 SKILL.md

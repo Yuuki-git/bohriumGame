@@ -430,6 +430,15 @@ def main() -> int:
     args = parser.parse_args()
     reports = []
     try:
+        destination = Path(args.out) if args.out else None
+        if destination is not None:
+            resolved_destination = destination.resolve()
+            for raw in args.files:
+                source = Path(raw)
+                same_path = resolved_destination == source.resolve()
+                same_file = destination.exists() and source.exists() and destination.samefile(source)
+                if same_path or same_file:
+                    raise ValueError(f"--out must not overwrite an input file: {source}")
         for raw in args.files:
             path = Path(raw)
             if not path.is_file():
@@ -439,8 +448,7 @@ def main() -> int:
             reports.append(audit(path))
         payload: Any = reports[0] if len(reports) == 1 else {"files": reports}
         encoded = json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
-        if args.out:
-            destination = Path(args.out)
+        if destination is not None:
             destination.parent.mkdir(parents=True, exist_ok=True)
             destination.write_text(encoded, encoding="utf-8")
         else:

@@ -15,6 +15,8 @@ Use only the supplied paper, data, figures, task instructions, and other materia
 
 This is an instructions-only Skill: no scripts, templates, or external dependencies are bundled or prescribed. Runtime editors, PDF/data parsers, fonts, renderers, and exporters must be verified in the actual supplied environment before use; do not invent their availability, versions, or installation commands. The `/input`, `/app/work`, `/app/output`, and `environment/resources.yaml` references below are runtime interfaces, not missing package resources.
 
+Submission limits are 50 UTF-8 text files, at most 500 KB per file and 2 MB total, without symlinks. These limits apply to the Skill package, not genuine runtime graphic outputs. The run budget is 64 requests, 900 seconds, and 16,384 tokens per response including reasoning. Reserve enough budget to attempt both preview formats and write the final contract; stop low-value refinement before exhausting it.
+
 ## Harbor runtime contract
 
 At the beginning of each run:
@@ -34,7 +36,7 @@ Before drawing, create a compact evidence ledger in `/app/work` with stable IDs.
 - every displayed value, unit, category, sample/condition, transformation, and visual variable; record the source field and exact mapping;
 - explicit task constraints and design choices separately, so a layout decision is not mistaken for source evidence.
 
-Build a claim-to-panel map before authoring. Every panel and prominent label must point to one or more ledger IDs. Every numerical or categorical encoding must point to an actual source value and a deterministic mapping rule. If the source provides no quantitative values, do not imply a quantitative color scale, size scale, or effect magnitude. Keep source evidence, author interpretation, and presentation inference visibly distinct. If sources conflict, preserve the conflict and mark it; do not silently adjudicate it.
+Build a claim-to-panel map before authoring. Every panel and prominent label must point to one or more ledger IDs. Every numerical or categorical encoding must point to an actual source value and a deterministic mapping rule. If the source provides no quantitative values, do not imply a quantitative color scale, size scale, or effect magnitude. Keep source evidence, author interpretation, and presentation inference visibly distinct. If sources conflict, preserve the conflict and mark it; do not silently adjudicate it. Preserve the source conditions and qualifiers alongside the claim they constrain (for example, tested sample, treatment, time point, model, or direction); do not let a broad panel heading imply a result beyond those conditions. For causal or spatial diagrams, use only relations supported by the source and distinguish co-occurrence, sequence, association, observed localization, and proposed mechanism; composition, proximity, or arrow direction must not imply unsupported geometry or causation. Label placements that are explanatory rather than source-derived as schematic, and as not to scale where relevant. Trace each conclusion to its supporting result, keeping author interpretation and broader implications qualified rather than presenting them as observed outcomes.
 
 ## One-page narrative and visual grammar
 
@@ -64,7 +66,7 @@ Export the final source with a verified available renderer to every format requi
 - the editable source parses/opens, semantic objects remain separate, and exported PDF/PNG/SVG are genuine renderings of that source;
 - fonts, resolution, color mode, and transparency only when the environment can actually verify them.
 
-After any material repair, rerender and repeat the whole-page inspection. Record checks as `passed`, `failed`, or `not_checked` with the observed evidence and reason. Do not claim that a renderer, font, editability, or export passed merely because a command returned zero.
+After any material repair, rerender and repeat the whole-page inspection. Record checks as `passed`, `failed`, or `not_checked` with the observed evidence and reason. Do not claim that a renderer, font, editability, or export passed merely because a command returned zero. Confirm that each preview was rendered from the final saved source, not a stale intermediate; record the source/export filenames and the actual render attempt or failure so provenance is traceable.
 
 ## Delivery and result.json
 

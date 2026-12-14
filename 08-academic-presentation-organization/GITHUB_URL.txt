@@ -1,2 +1,2 @@
-https://github.com/Yuuki-git/bohriumGame/tree/p2-v1l/08-academic-presentation-organization
+https://github.com/Yuuki-git/bohriumGame/tree/v2/08-academic-presentation-organization
 SKILL.md

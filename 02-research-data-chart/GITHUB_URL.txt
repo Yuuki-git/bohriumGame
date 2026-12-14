@@ -1,2 +1,2 @@
-https://github.com/Yuuki-git/bohriumGame/tree/p2-v1l/02-research-data-chart
+https://github.com/Yuuki-git/bohriumGame/tree/v2/02-research-data-chart
 SKILL.md
