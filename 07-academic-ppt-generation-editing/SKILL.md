@@ -1,0 +1,174 @@
+---
+name: academic-ppt-generation-editing
+description: Generate and iteratively edit source-grounded academic presentations from actual research materials while preserving the supplied template, editable objects, evidence mapping, speaker notes, version history, and verified exports. Use for the academic PPT generation/editing challenge; not for paper translation, statistical analysis, or generic decorative slides.
+---
+
+# Academic PPT Generation and Editing
+
+## Mission and boundaries
+
+Turn the live research materials into an editable academic presentation or perform the requested controlled edit of an existing presentation. Follow the frozen task's audience, purpose, duration, page limit, language, template, starting deck, and output requirements. The output must be a usable deck with a defensible narrative, not a text dump or a deck-shaped image.
+
+The supplied paper, data, figures, task instructions, template, and starting deck are the only authority for scientific content. Never invent numbers, curves, labels, citations, methods, conclusions, figures, software state, benchmark scores, or completion status. Do not silently strengthen a correlation into causation, turn a schematic into measured data, or replace a missing figure with a plausible one. This Skill organizes and edits presentation material; it does not perform literature review, statistical-method selection, scientific-figure redesign, or manuscript polishing.
+
+## Harbor runtime contract
+
+At the start of every run:
+
+1. Read the actual `/input/case.json`, the supplied task instructions (normally `/input/task.md`), and the complete `/input` inventory. Parse the exact `case_id`, the fixed audience/time/page constraints, required slide/notes/export formats, and the complete live `output_contract` including required field types and status values.
+2. Read the actual source paper/data/figures and any supplied template or starting deck. Inspect the source files themselves rather than trusting filenames, summaries, labels, OCR guesses, or a remembered case. Verify available PPTX editors, OOXML parsers, renderers, fonts, and exporters before using them; record actual tool and version evidence.
+3. Use `/app/work` for read-only input copies, extracted text, evidence ledgers, slide plans, audits, renders, diffs, and temporary files. Keep final genuine deck/export artifacts and the contract-conforming `result.json` under `/app/output`. Never overwrite supplied inputs.
+4. Do not generate a prepared answer for an official fixed case or claim a comparison/score not actually run. If a source, template, font, note writer, renderer, or required export is unavailable, keep the exact contract and report the resulting partial/blocked status honestly.
+
+## Evidence and narrative planning
+
+Build a stable evidence ledger before writing slide text. For each proposed claim, record its source file and exact locator (PDF page and printed page when different, section, paragraph, figure/table/panel, equation, or data field), original wording/number/unit, population/condition, qualifier, and evidence type (reported result, author interpretation, background, or presentation inference). Separate source facts from visual/wording choices.
+
+Extract a usable story such as `problem or gap → objective → approach → key evidence → conclusion and limitations`; do not simply copy the paper's section order. Plan the deck before editing it. For every slide, record:
+
+- slide number, narrative role, one primary claim, and the intended audience takeaway;
+- evidence IDs and exact figure/table/data objects that support the claim;
+- actual template layout/placeholder or starting-deck slide to use;
+- concise on-slide text, visual treatment, citation/source footer, and speaker-note intent;
+- target speaking time, transitions, required terminology/units, and unresolved uncertainty.
+
+Make one clear claim the title or lead sentence. Keep supporting text short enough to speak, retain scientific qualifiers, and move explanation into useful notes rather than shrinking the slide into unreadability. Bind every number, chart label, figure number, and conclusion in notes as well as on-slide text to the ledger. Do not add a claim just because a template has an empty box.
+
+## Preserve real templates and editability
+
+When a template or starting deck is supplied, inspect actual slide dimensions, masters, layouts, placeholders, theme fonts/colors, footers, page numbers, notes, native charts, images, and external relationships. For an edit task, copy and modify the real starting deck; do not create a generic deck and paste a screenshot of the template onto it. Choose layouts by their inspected names and placeholder types rather than assumed indices. Preserve master/layout links, theme hierarchy, non-target shapes, notes, and native editable objects.
+
+Prefer native title/body/text/table/chart/shape objects. Keep source-paper figures as image objects when they are supplied as raster/vector figures, but do not flatten complete slides. Do not redraw or alter data merely to make a chart fit. Preserve figure aspect ratio; contain or crop only when justified and never cut axes, legends, units, error bars, labels, or essential context. If a figure source is missing, do not fabricate it; use an explicitly permitted source-approved alternative or report the gap.
+
+Fit content by restructuring and removing nonessential repetition before changing the template's established hierarchy. Do not solve overflow by hiding caveats or reducing text to an unreadable size. Keep terminology, abbreviations, units, series colors, legend order, and figure/table numbering consistent across slides. If the case permits new slides, use an actual supplied layout; otherwise preserve the fixed page count.
+
+Write speaker notes that add interpretation, transitions, evidence context, and likely caveats instead of repeating the slide verbatim. Put notes in the native notes area when supported. If notes can only be delivered as a sidecar, say so explicitly in the result and follow the live contract; never claim notes are in the deck without reading them back.
+
+## Controlled iteration and validation
+
+Keep an untouched input copy and a per-pass change log. Each pass should identify the slide/object, change, reason, evidence or layout constraint, and whether the change is reversible. Do not make broad style changes that silently alter non-target slides. After a material change, rerender the entire deck and inspect the final version, not a stale preview.
+
+Because this challenge requires real rendered PDF/PNG previews for presentation artifacts, always attempt to export the final PPTX to a PDF and to one PNG per slide with a verified renderer. Inspect every slide for page count/order, clipping, overlap, off-canvas or hidden objects, blank pages, readable hierarchy, figure aspect ratio, chart axes/units/legends, citations, notes, fonts, image presence, and template consistency. Compare the final deck and both export sets for slide count, dimensions, content, figure placement, font substitution, and missing images. If a renderer, font, exporter, or export format is unavailable, record the exact failure and return an honest partial/blocked status under the live contract; never fabricate a PDF or PNG. Structural OOXML audits support but do not replace visual inspection or scientific evidence review. Record unverified checks as such.
+
+Before delivery run two directions of checks:
+
+- source→slide: every displayed/mentioned claim, number, figure, table, method, and conclusion has an evidence locator and preserves qualifiers;
+- slide→source/contract: every required task element, page/time limit, template rule, note requirement, and export format is satisfied or has an explicit blocker.
+
+Never call a deck “editable,” “rendered,” “font-embedded,” or “passed” without an actual inspection that establishes it. A successful command alone is not visual or scientific proof.
+
+## Deliverables and result.json
+
+Write only genuine final artifacts to `/app/output`, using the exact names and paths requested by the live contract. A normal run may include the editable `.pptx`, matching PDF and real PNG previews, slide-level evidence mapping, input/output audits, render/validation logs, and a version/change record. Keep drafts, source copies, intermediate images, and temporary audit files in `/app/work` unless the contract explicitly requests them.
+
+Construct `/app/output/result.json` from the actual `output_contract` on every run. Preserve all required keys, nested structures, types, and allowed statuses, and preserve the exact `case_id`; do not substitute a convenient schema or silently drop fields. Artifact paths must point to files that really exist under `/app/output`. Report missing input, unreadable content, scientific ambiguity, editor limitation, render/export failure, and successful checks separately. Do not create empty or renamed placeholders and do not invent scores, timing improvements, software versions, or benchmark results.
+
+## Runtime dependencies, templates, and resources
+
+This Skill package currently carries no helper scripts, fonts, PPTX templates, starting decks, sample case answers, or hard-coded third-party dependency. At runtime, the actual paper, data, figures, template, starting deck, and available editors/parsers/renderers are supplied or exposed by the Harbor environment. Read the complete `/input` inventory and the environment's actual `resources.yaml` or resource manifest when present; do not infer a path, install a package, or claim a version that was not observed.
+
+Before editing, record the real path, version, and relevant capability of each editor, OOXML parser, notes writer, renderer, font, and exporter actually used. If a required tool or font is absent, distinguish that limitation from missing scientific evidence and report a partial or blocked result. When a master/layout template or starting deck is supplied, inspect and modify that real file; do not substitute a package-local template or a generic deck. Preserve the supplied master/layout links and editable objects as required above.
+
+## Harbor budget and partial-result discipline
+
+The Harbor run is limited to **64 model requests**, **900 seconds**, and **16,384 tokens per response including reasoning**. Keep request and elapsed-time use bounded; avoid repeated extraction or rendering calls. If a budget limit, timeout, missing tool, missing font, unreadable source, or export failure prevents completion, save genuine partial artifacts and audit records as early as possible, then return the exact live contract with an honest partial or blocked status. Always preserve every field, nested structure, type, allowed status, and the exact live `case_id` from the runtime `output_contract`; never replace it with the illustrative schema below, a convenient schema, or a prepared answer.
+
+## Complete illustrative example — example only, not an official case
+
+The following **示例/非正式/非官方案例** exists only to make the invocation shape and evidence bookkeeping concrete. It is not one of the organizer's fixed cases, is not a prepared answer, is not an actual output contract, and must not be copied as an official result. The abstract paths and locators are interface examples; a real run must replace them with facts read from the supplied files.
+
+### Example input (not an official `/input/case.json`)
+
+```json
+{
+  "case_id": "example-not-an-official-case",
+  "task": {
+    "audience": "示例研究组",
+    "duration_minutes": 8,
+    "slide_limit": 5,
+    "language": "zh-CN",
+    "operation": "generate_from_sources",
+    "required_exports": ["pptx", "pdf", "png_per_slide"]
+  },
+  "sources": [
+    {
+      "id": "E1",
+      "kind": "paper",
+      "path": "/input/example-paper.pdf",
+      "locator": "p. 3, Results, paragraph 2",
+      "role": "one source claim; read the exact wording at runtime"
+    },
+    {
+      "id": "E2",
+      "kind": "figure",
+      "path": "/input/example-paper-fig2.png",
+      "locator": "Figure 2A-B and its caption",
+      "role": "source figure; preserve labels, units, legend, and caption"
+    }
+  ],
+  "template": {
+    "path": "/input/example-template.pptx",
+    "required_layout": "the layout name actually found during inspection"
+  },
+  "starting_deck": {
+    "path": "/input/example-starting-deck.pptx",
+    "edit_target": "slide 3 only"
+  },
+  "contract_note": "This example's output shape is illustrative only. The official run must read the complete live output_contract from the actual case.json."
+}
+```
+
+### Example call (not an official run)
+
+```text
+Run academic-ppt-generation-editing for the example input above. Read the actual paper, Figure 2, template, starting deck, task, and live contract; plan five evidence-bound slides; edit only the permitted target while preserving the supplied master and editable objects; put evidence context and caveats in native speaker notes; attempt a PDF and one PNG per slide from the final PPTX; inspect the exports; and report every missing or unverified item. If these example files are not actually available, do not fabricate their contents and return an honest partial result.
+```
+
+### Example output (explicitly illustrative; not a formal result)
+
+```json
+{
+  "case_id": "example-not-an-official-case",
+  "status": "partial",
+  "artifacts": {
+    "editable_pptx": null,
+    "pdf": null,
+    "png_per_slide": [],
+    "reason": "示例未执行；没有生成或声称存在任何实际文件"
+  },
+  "evidence_mapping": [
+    {
+      "slide": 1,
+      "primary_claim": "示例：仅允许填写从 E1 原文读取的一个主张",
+      "evidence_ids": ["E1"],
+      "source_locator": "/input/example-paper.pdf, p. 3, Results, paragraph 2",
+      "notes_intent": "解释来源语境、限定条件和听众过渡；不可把示例句当作论文事实"
+    },
+    {
+      "slide": 3,
+      "primary_claim": "示例：只引用 E2 的 Figure 2A-B，不重绘未知数据",
+      "evidence_ids": ["E2"],
+      "source_locator": "/input/example-paper-fig2.png, Figure 2A-B and caption",
+      "notes_intent": "保留图注、编号、单位和图例；记录任何无法读取之处"
+    }
+  ],
+  "notes": {
+    "storage": "示例未写入 deck 或 sidecar",
+    "readback": "not_run"
+  },
+  "change_log": [],
+  "uncertainty": [
+    "示例未执行 Harbor，未读取实际输入、模板或起始 deck",
+    "未核验编辑器、OOXML 解析器、字体或渲染器版本",
+    "未生成、检查或导出 PPTX、PDF 或逐页 PNG",
+    "此对象不是官方 output_contract，也不是任何固定案例的正式产物"
+  ],
+  "validation": {
+    "source_to_slide": "not_run",
+    "slide_to_source_or_contract": "not_run",
+    "visual_inspection": "not_run"
+  }
+}
+```
+
+For an official run, use the actual contract and actual artifacts instead of this example. The normal invocation is: read the live paper, task, template, starting deck, and contract; plan one evidence-bound claim per slide; preserve the real deck's masters and editability; add useful notes; attempt and inspect the required PPTX-to-PDF and per-slide-PNG exports; and return exact-contract artifacts with honest provenance and limitations.
