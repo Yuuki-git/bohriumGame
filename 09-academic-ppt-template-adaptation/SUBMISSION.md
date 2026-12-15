@@ -14,8 +14,8 @@
 
 ## 好效果：验证与效果证据
 
-当前仅完成提交准备级检查：安装的 Skill Creator `quick_validate.py` 验证通过；新版本不含 JSON 示例或固定 case/result schema（避免把示意结构误作 live contract）；README 中的占位审计命令已作语法检查；`pptx_audit.py` 的临时测试拒绝了同路径与硬链接碰撞，正常审计产出可解析报告，输入字节未改变且临时文件已清理；UTF-8 文本文件数/大小限制、无符号链接或缓存、`git diff --check -- 09-academic-ppt-template-adaptation` 均已检查（仅本题目录）。没有运行 Harbor 案例，没有对真实 PPTX 执行结构审计，没有生成或渲染真实 PPTX/PDF/PNG，也没有完成逐页视觉检查或最终产物核验。
+当前仅完成提交准备级检查：安装的 Skill Creator `quick_validate.py` 验证通过；新版本不含 JSON 示例或固定 case/result schema（避免把示意结构误作 live contract）；README 中的占位审计命令已作语法检查；`pptx_audit.py` 的临时测试成功写出新路径审计报告，并拒绝了同路径、输入硬链接及无关的既有报告路径，保留原文件字节且清理临时文件；UTF-8 文本文件数/大小限制、无符号链接或缓存、`git diff --check -- 09-academic-ppt-template-adaptation` 均已检查（仅本题目录）。没有运行 Harbor 案例，没有对真实 PPTX 执行结构审计，没有生成或渲染真实 PPTX/PDF/PNG，也没有完成逐页视觉检查或最终产物核验。
 
 没有进行基础 Agent 基线对照；目前没有已验证的质量提升、效率提升、节省时间或减少返工数据，也没有可据以声称的真实案例完成度。上述效果均未验证。
 
-本题目录根目录的 `GITHUB_URL.txt` 指向 `v4` 分支下的本题目录；公开可达性及附加分资格仍以免登录访问检查和平台评审为准，本文件不代表已获得该加分。
+本题目录根目录的 `GITHUB_URL.txt` 指向 `v5` 分支下的本题目录。本说明记录的是本地提交准备情况，不代表该分支已推送或链接已通过免登录检查；GitHub 附加分资格以实际公开可达性和平台评审为准。

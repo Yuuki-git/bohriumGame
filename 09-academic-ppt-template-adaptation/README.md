@@ -1,6 +1,6 @@
 # Academic PPT Template Adaptation Skill
 
-**Package version:** 0.1.4 (local authoring snapshot, 2026-12-15)
+**Package version:** 0.1.5 (local authoring snapshot, 2026-12-15)
 **Package contents:** `SKILL.md` and `pptx_audit.py`
 **Source basis:** [`../_requirements/09-academic-ppt-template-adaptation/requirements.md`](../_requirements/09-academic-ppt-template-adaptation/requirements.md) (challenge `ppt-710fbc72`) and its frozen-task/Harbor requirements. The official guide URL is recorded there; no case-specific source, template, starting deck, benchmark answer, or score is bundled here.
 
@@ -27,10 +27,11 @@ This is an illustrative utility invocation only. The filenames are placeholders 
 python /skills/weekly-skill/pptx_audit.py /input/example-template.pptx /input/example-starting-deck.pptx --out /app/work/example-audit.json
 ```
 
-The JSON report is structural evidence (masters/layouts/placeholders, slide order, geometry, theme/font hints, chart/image links, notes presence, and hashes). It does **not** assess science, render slides, catch visual text clipping, or certify export parity. Follow the per-slide render-and-inspect workflow in `SKILL.md`. The utility rejects `--out` paths that resolve to or identify the same file as an input, preventing accidental source overwrite.
+The JSON report is structural evidence (masters/layouts/placeholders, slide order, geometry, theme/font hints, chart/image links, notes presence, and hashes). It does **not** assess science, render slides, catch visual text clipping, or certify export parity. Follow the per-slide render-and-inspect workflow in `SKILL.md`. The utility refuses any existing `--out` path, including one that resolves to or identifies the same file as an input; choose a new output path rather than overwriting an existing report or source.
 
 ## Version and change record
 
+- **0.1.5 — 2026-12-15:** Make `pptx_audit.py --out` refuse existing paths; make deck-base editing conditional, trace content dispositions at useful granularity, and use hashes diagnostically rather than as an exhaustive checklist. Improve the hypothetical example and add early checkpoint guidance. No result schema or deliverable change.
 - **0.1.4 — 2026-12-15:** Added an auditable disposition record for meaningful starting-deck objects and before/after hashes for relevant master/layout/theme package parts, with explicit limits on what hashes establish and a distinction between task-grounded changes and unexplained drift. No result schema or new artifact requirement added.
 - **0.1.3 — 2026-12-15:** Clarified the distinction between the live JSON contract and required physical deliverables, resolved fallback artifact naming/location guidance, and expanded the hypothetical example categories without defining a fixed schema or claiming execution. No case assets or case outputs included.
 - **0.1.2 — 2026-12-15:** Rewrote the workflow as six ordered execution phases; made the starting-deck/template conflict decision explicit; consolidated repeated delivery and verification rules; removed the schematic case/output-schema example to avoid implying a fixed contract. No case assets or case outputs included.

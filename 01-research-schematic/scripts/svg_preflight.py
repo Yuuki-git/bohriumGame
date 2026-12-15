@@ -22,6 +22,14 @@ SVG = "http://www.w3.org/2000/svg"
 URL = re.compile(r"url\(\s*(?:([\"'])(.*?)\1|([^)]*?))\s*\)", re.I | re.S)
 IMPORT = re.compile(r"@import\s+([\"'])(.*?)\1", re.I | re.S)
 NUMBER = re.compile(r"([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)\s*([a-zA-Z%]*)")
+# viewBox uses four ASCII SVG numbers separated by comma-wsp, not Python floats.
+VIEWBOX_NUMBER = r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?"
+COMMA_WSP = r"(?:[ \t\r\n]+,?[ \t\r\n]*|,[ \t\r\n]*)"
+VIEWBOX = re.compile(
+    r"[ \t\r\n]*(" + VIEWBOX_NUMBER + r")"
+    + (COMMA_WSP + "(" + VIEWBOX_NUMBER + ")") * 3
+    + r"[ \t\r\n]*"
+)
 URL_ATTRIBUTES = {"style", "fill", "stroke", "filter", "clip-path", "mask", "marker", "marker-start", "marker-mid", "marker-end", "cursor", "color-profile"}
 VECTORS = {"path", "rect", "circle", "ellipse", "line", "polyline", "polygon"}
 
@@ -71,12 +79,13 @@ def audit_svg(data, expected_sha256=None):
 
     canvas = {key: root.get(key) for key in ("viewBox", "width", "height")}
     report["declared_canvas"] = canvas
+    match = VIEWBOX.fullmatch(canvas["viewBox"] or "")
     try:
-        box = [float(value) for value in re.split(r"[\s,]+", (canvas["viewBox"] or "").strip())]
+        box = [float(match.group(index)) for index in (1, 2, 3, 4)] if match else []
         if len(box) != 4 or not all(math.isfinite(value) for value in box) or box[2] <= 0 or box[3] <= 0:
             raise ValueError
-    except ValueError:
-        issue("errors", "viewbox", "Provide four finite viewBox numbers with positive width and height.")
+    except (OverflowError, ValueError):
+        issue("errors", "viewbox", "Provide four finite viewBox numbers with positive width and height, separated by SVG comma-wsp.")
     for key in ("width", "height"):
         value = canvas[key]
         match = NUMBER.fullmatch(value.strip()) if value else None

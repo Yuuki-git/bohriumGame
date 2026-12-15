@@ -426,7 +426,7 @@ def audit(path: Path) -> dict[str, Any]:
 def main() -> int:
     parser = argparse.ArgumentParser(description="Read-only structural audit of a PPTX/POTX template or deck")
     parser.add_argument("files", nargs="+", help="PowerPoint .pptx or .potx file paths")
-    parser.add_argument("--out", help="Optional JSON output file; otherwise print to stdout")
+    parser.add_argument("--out", help="Optional new JSON output file (must not exist); otherwise print to stdout")
     args = parser.parse_args()
     reports = []
     try:
@@ -439,6 +439,8 @@ def main() -> int:
                 same_file = destination.exists() and source.exists() and destination.samefile(source)
                 if same_path or same_file:
                     raise ValueError(f"--out must not overwrite an input file: {source}")
+            if destination.exists() or destination.is_symlink():
+                raise FileExistsError(f"--out already exists; choose a new path: {destination}")
         for raw in args.files:
             path = Path(raw)
             if not path.is_file():
@@ -450,7 +452,8 @@ def main() -> int:
         encoded = json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
         if destination is not None:
             destination.parent.mkdir(parents=True, exist_ok=True)
-            destination.write_text(encoded, encoding="utf-8")
+            with destination.open("x", encoding="utf-8") as stream:
+                stream.write(encoded)
         else:
             sys.stdout.write(encoded)
         return 0

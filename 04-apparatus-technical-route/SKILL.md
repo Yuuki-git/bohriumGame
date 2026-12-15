@@ -54,6 +54,8 @@ Apply these rules while extracting:
 - Use a short quotation or source locator as provenance, not as a substitute for understanding the evidence. Do not turn an interpretation into a direct quotation.
 - When files disagree, cite both records and represent the affected link/value as unresolved unless the task explicitly tells you which source controls.
 
+Before layout, make a source-coverage pass over each relevant source section, table, or figure, not only the task summary. For each candidate component, interface/connection, step or branch, flow, quantity/condition, or stage objective, record its precise locator and map it to IR IDs, mark it unresolved in `uncertainties`, or exclude it with a brief scope reason. Reconcile this ledger against the IR to catch relevant claims omitted during extraction; do not force unrelated source content into the diagram. This checks source-to-IR completeness and complements the later IR-to-diagram cross-check. Keep the ledger in `source_graph.json` or another permitted provenance artifact, without adding fields forbidden by the live contract.
+
 Before drawing, validate the representation: every entity and relation has evidence; every relation endpoint exists and its relation type and endpoint/port pairing match the evidence; there are no duplicate IDs; ordering, direction, count, and units match the source; and no layout-only connector could be mistaken for a factual edge. A valid endpoint ID alone does not establish a valid connection. If evidence is insufficient for a meaningful diagram, do not create a plausible-looking substitute: return a truthful insufficient-material or partial result and explain what is unresolved.
 
 ## Diagram and artifact production
@@ -78,10 +80,10 @@ Use tools actually exposed in the runtime. Before choosing extraction, drawing, 
 
 After generating outputs, verify the actual files and record the observed results:
 
-- Confirm that the SVG is parseable, has a valid viewBox, uses no missing external resources, and keeps content within the canvas. Check that labels remain text and semantic shapes/connectors are separately selectable/editable where the format and viewer permit; do not call a nominal SVG editable if it is just an embedded bitmap.
+- Confirm that the SVG is parseable, has a valid viewBox, uses no missing external resources, and keeps content within the canvas. Check SVG IDs for uniqueness and local fragment references (`url(#...)`, `href`/`xlink:href`) for existing targets, including markers, clip paths, and reused symbols; XML parsing alone cannot establish that these resolve. Check that labels remain text and semantic shapes/connectors are separately selectable/editable where the format and viewer permit; do not call a nominal SVG editable if it is just an embedded bitmap.
 - From the final saved SVG/source (not an earlier draft or separately redrawn image), attempt PNG and PDF exports when required. Render both with a real available renderer; record actual tool/version, output dimensions or page size, resolution when observable, and whether font substitution occurred. Do not equate a file's existence or nonzero size with a successful render.
 - Open or inspect the generated PNG/PDF preview with an available viewer/image tool. Check that text and arrowheads are legible, labels are not clipped or overlapping, the full diagram is visible, contrast is adequate, and no source-supported fact was lost in export. Fix layout defects in the editable source and re-render from that revised final source when possible; do not patch only the preview. If only one format can be rendered, report the other as unavailable or failed.
-- Validate the PDF's pages/blankness and the PNG's pixel dimensions with available tools. Report only checks actually performed; mark unperformed checks explicitly.
+- Validate the PDF's pages/blankness and the PNG's pixel dimensions with available tools. Verify any specified color mode/profile in the actual export, or mark that check unverified. Report only checks actually performed; mark unperformed checks explicitly.
 - Re-open the final `result.json` through an available JSON parser or equivalent validation method. Confirm it satisfies the live contract, preserves all original contract fields and values required to remain intact, contains the exact case ID, and points to files that truly exist. Paths in the result must match the delivered files. Cross-check the final diagram against the evidence graph and the graph against the final diagram: every claimed component, port, relation, branch/merge, flow, stage objective, and dependency is represented consistently, with no unsupported visual connector or omitted required claim.
 
 A source diagram without a verified raster/document preview is partial when the task or contract requires exports. Do not convert that limitation into a claim of success.
@@ -174,7 +176,7 @@ The following small group is documentation-only. It uses abstract names and plac
 
 ## Use and installation
 
-Version: 1.0.0. This Skill has no bundled scripts, external assets, or software dependencies. Install the Skill folder as `apparatus-and-technical-route` in the runtime's Skills directory; the challenge harness uses `/skills/weekly-skill`. Follow the host's normal Skill discovery/invocation rules. All evidence must come from the current run's supplied source materials; this Skill itself contains no case facts or precomputed answers.
+Version: 1.0.0. This text-only Skill bundles no scripts or assets. Producing and verifying SVG/PNG/PDF still requires suitable tools, renderers, fonts, and inspection capabilities in the runtime; check their availability as described above. Install the Skill folder as `apparatus-and-technical-route` in the runtime's Skills directory; the challenge harness uses `/skills/weekly-skill`. Follow the host's normal Skill discovery/invocation rules. All evidence must come from the current run's supplied source materials; this Skill itself contains no case facts or precomputed answers.
 
 **Example invocation (request wording only; not a case answer):**
 
