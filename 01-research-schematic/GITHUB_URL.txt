@@ -1,2 +1,2 @@
-https://github.com/Yuuki-git/bohriumGame/tree/v3/01-research-schematic
+https://github.com/Yuuki-git/bohriumGame/tree/v4/01-research-schematic
 SKILL.md

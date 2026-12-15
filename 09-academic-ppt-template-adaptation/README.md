@@ -1,6 +1,6 @@
 # Academic PPT Template Adaptation Skill
 
-**Package version:** 0.1.1 (local authoring snapshot, 2026-12-14)
+**Package version:** 0.1.4 (local authoring snapshot, 2026-12-15)
 **Package contents:** `SKILL.md` and `pptx_audit.py`
 **Source basis:** [`../_requirements/09-academic-ppt-template-adaptation/requirements.md`](../_requirements/09-academic-ppt-template-adaptation/requirements.md) (challenge `ppt-710fbc72`) and its frozen-task/Harbor requirements. The official guide URL is recorded there; no case-specific source, template, starting deck, benchmark answer, or score is bundled here.
 
@@ -31,5 +31,8 @@ The JSON report is structural evidence (masters/layouts/placeholders, slide orde
 
 ## Version and change record
 
+- **0.1.4 — 2026-12-15:** Added an auditable disposition record for meaningful starting-deck objects and before/after hashes for relevant master/layout/theme package parts, with explicit limits on what hashes establish and a distinction between task-grounded changes and unexplained drift. No result schema or new artifact requirement added.
+- **0.1.3 — 2026-12-15:** Clarified the distinction between the live JSON contract and required physical deliverables, resolved fallback artifact naming/location guidance, and expanded the hypothetical example categories without defining a fixed schema or claiming execution. No case assets or case outputs included.
+- **0.1.2 — 2026-12-15:** Rewrote the workflow as six ordered execution phases; made the starting-deck/template conflict decision explicit; consolidated repeated delivery and verification rules; removed the schematic case/output-schema example to avoid implying a fixed contract. No case assets or case outputs included.
 - **0.1.1 — 2026-12-14:** Reorganized the workflow around the live case contract; clarified honest partial handling, per-slide rendering/inspection, and version/deviation records; removed a non-source-based global font-size threshold. No case assets or case outputs included.
 - **0.1.0 — 2026-12-13:** Initial package containing the operational Harbor workflow and read-only OOXML audit helper. No source case assets or case outputs included.

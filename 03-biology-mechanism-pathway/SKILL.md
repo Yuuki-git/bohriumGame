@@ -20,6 +20,8 @@ At the start of each run, inspect the actual files; never reuse a previous case'
 3. Read the actual task instructions and all material relevant to the requested figure. Record material that is absent, unreadable, contradictory, or outside the task's evidence scope. Do not execute scripts supplied as source material merely to inspect them.
 4. Use `/app/work` for intermediate files and `/app/output` for final deliverables. Create directories only as needed. Keep working incrementally and save a valid, honest partial result early if a complete export may not be possible.
 
+Prioritize the requested figures and edits: after reading the relevant supplied evidence, build a compact graph/provenance record and a first editable source, then improve and render it. Records may share one file; they are not a substitute for the figure. Optional accession lookup, exhaustive literature review, extra native formats, or separate reports must not consume the work needed for source editing, requested exports, and `result.json`. Keep missing attributes local: an unverified accession, assay detail, or compartment does not by itself invalidate an otherwise supported entity or relation. An early partial result is a checkpoint, not completion: finish all independently supportable requested figures, edits, and required exports before finalizing, and disclose each specific gap or unmet requirement.
+
 Use tools actually available in the current runtime. Prefer a source format that can be edited without proprietary software, such as a layered SVG with descriptive group IDs and editable text. Use an installed diagram editor or renderer only when its presence is verified. Do not download software or add dependencies unless the task/runtime explicitly allows it. If a requested format cannot be genuinely rendered, report that limitation; do not rename a source file, make a placeholder, or describe an unrendered file as an export or preview.
 
 ## Evidence-first workflow
@@ -80,15 +82,17 @@ Keep semantic categories (e.g. activation versus inhibition) visually distinguis
 
 Choose a simple, readable topology-first layout: compartment boundaries and membrane topology first, then supported upstream/downstream order, branches, and feedback. Keep entity labels distinct, use consistent connector semantics, and ensure arrowheads are visible. Use a restrained, color-vision-conscious palette; never rely on color alone for relation type or evidence. Include a legend for every non-obvious line, shape, color, size, uncertainty mark, and data mapping used. Do not add visual effects that imply strength or certainty absent from the evidence.
 
+For an edit request, inspect the supplied editable source as well as the paper/data, retain the original, and apply the requested changes to a working copy. Preserve unaffected objects, IDs, layers, labels, and layout rather than replacing the entire figure with a newly drawn summary. Record each meaningful addition, removal, or correction with its source and reason; check that required unchanged content survived. If only a raster source is supplied or a format cannot be edited, identify any reconstruction or source-format limitation explicitly rather than calling it a source-preserving edit.
+
 Produce an editable source whose displayed objects correspond to the graph inventory. When authoring SVG, use valid SVG, stable IDs, logical named `<g>` layers for compartments/entities/relations/legend, editable text labels, and explicit marker definitions for arrow types. Keep a mapping from each SVG object ID to its graph ID(s) and evidence record(s), in the SVG metadata or a companion provenance file. Avoid flattening the only editable source to a bitmap. When practical, verify editability by changing a label or relation in the source and confirming it remains an independent editable object; undo or use a disposable copy for this check. Where a verified installed tool supports it and it benefits the user, also provide its editable native source (for example, draw.io XML); do not make native-source availability a prerequisite if a valid editable SVG can be delivered.
 
-Export actual previews/deliverables from the final editable source. After the source is finalized, explicitly attempt genuine rendering to both PNG and PDF, even when a renderer or a requested format may be unavailable; if the runtime cannot perform an attempt, record that it was blocked and why. Use the available renderer and record its actual identity/version and settings if discoverable. Check the produced files, not just the command's intent: verify they exist, are non-empty, and have plausible format signatures; open or inspect both renderings where possible, and confirm they match the final source in content, labels, symbols, arrowheads, fonts, clipping, page size, and readability. A copied SVG renamed `.png`/`.pdf`, a screenshot of an editor, or an empty placeholder is not a valid export. If the source changes after rendering, rerender both formats from that final version before claiming validation. If either rendering attempt fails or is blocked, retain the editable source and useful evidence artifacts, record the actual error or blocker and the missing format, and report the result truthfully as partial/blocked/failed using the contract's allowed vocabulary; never imply that an unrendered file is a successful export.
+Export actual previews/deliverables from the final editable source. After the source is finalized, explicitly attempt genuine rendering to both PNG and PDF, even when a renderer or a requested format may be unavailable; if the runtime cannot perform an attempt, record that it was blocked and why. Use the available renderer and record its actual identity/version and settings if discoverable. Check the produced files, not just the command's intent: verify they exist and can be decoded, check PNG pixel dimensions and PDF page count/bounds, and inspect both renderings for nonblank content and agreement with the final source in labels, symbols, arrowheads, fonts, clipping, and readability. Check actual dimensions and any stated resolution against the requested size constraints; valid signatures and nonzero byte counts alone do not prove usable exports. Mark any check that could not be performed as unverified, not passed. A copied SVG renamed `.png`/`.pdf`, a screenshot of an editor, or an empty placeholder is not a valid export. If the source changes after rendering, rerender both formats from that final version before claiming validation. If a rendering attempt fails or is blocked, retain the editable source and useful evidence artifacts and record the actual error or blocker and the missing format. Determine overall completion from the task and live contract: a missing required format means incomplete delivery, but failure of an optional extra format alone does not. Use the contract's allowed status vocabulary; never imply that an unrendered file is a successful export.
 
 ### 6. Validate before finalizing
 
 Run an evidence-to-graph check and a graph-to-image check:
 
-- every displayed biological entity and relation has a stable ID and a traceable source or an explicit uncertainty/interpretation label;
+- every displayed biological entity and relation has a stable ID and a traceable source; any ambiguity or task-permitted interpretation is explicitly labeled, not used as a substitute for evidence;
 - every relation endpoint exists; direction, interaction type, sign, event order, and compartment are consistent with its evidence;
 - no unsupported node, arrow, causal claim, localization, species, number, or data transform has entered the diagram;
 - all required branches/feedback and task-specified content are covered, or omissions are disclosed;
@@ -110,7 +114,7 @@ Write final real artifacts under `/app/output`; keep temporary graph tables and 
 
 Read the live `output_contract` from `/input/case.json` on every run. Construct `/app/output/result.json` to satisfy that exact contract; do not use a remembered contract, change its field names, omit required fields, or add fields forbidden by the contract. Preserve the original `case_id` and the complete `output_contract` value verbatim in `result.json` under those exact field names as Harbor case metadata, alongside the contract-conforming result fields; do not rewrite or reconstruct either value. Put generated result values in the locations specified by the live contract. If the live contract explicitly conflicts with Harbor's required metadata fields, do not silently mutate the schema or drop the metadata: report the conflict in a contract-allowed status/detail field and return the most truthful result possible without claiming full conformance. Put all required artifacts, status, evidence, and uncertainty into the contract's designated fields. If the contract has no field for detailed provenance, write the detail to companion output artifacts and reference them only where the schema allows. Ensure artifact paths in JSON point to actual files under `/app/output`.
 
-Distinguish missing input/material, unreadable material, scientific ambiguity/conflict, partial completion, and tool/export failure. Use the contract's allowed status vocabulary; never claim success for a partial or failed export. Where a requested answer cannot be established, say so and preserve the uncertainty rather than guessing. Validate `result.json` as JSON and check its required fields/types against the live contract before finishing. Do not report scores or platform evaluation results unless the platform actually supplied them.
+Distinguish missing input/material, unreadable material, scientific ambiguity/conflict, partial completion, and tool/export failure. Use the contract's allowed status vocabulary and assess completion against the task requirements, not the presence of uncertainty alone. A source-supported diagram with explicitly unresolved attributes can be complete when that fulfills the task; an unmet required claim or artifact means incomplete delivery. Never claim that a partial or failed export succeeded. Where a requested answer cannot be established, say so and preserve the uncertainty rather than guessing. Validate JSON syntax, the live contract's required fields/types/enums/nesting and permitted extras, equality of `case_id` and `output_contract` to the parsed input values, and existence of every claimed artifact before finishing. Do not report scores or platform evaluation results unless the platform actually supplied them.
 
 ## Identifier and Harbor runtime
 
@@ -125,6 +129,26 @@ No separate package or personal file is required by this Skill. Invoke the worko
 
 ### Non-formal illustrative example (not a formal test case, fixed case answer, or output contract)
 
-- **Abstract input:** A supplied source reports that abstract Entity A is associated with abstract Entity B, but does not establish direction, localization, or a quantitative value. The task requests an editable diagram and PNG/PDF previews.
+- **Abstract input:** Supplied note `EX-S1`, sentence 1, says “Entity A is associated with Entity B.” It does not establish direction, localization, or a quantitative value. The task requests an editable diagram and PNG/PDF previews.
 - **Call:** Run `biological_mechanism_pathway` on the live case; read its actual `/input/case.json`, task instructions, and relevant source material, then build the traceable editable source and make the required genuine render attempts.
 - **Illustrative output (shape only):** Record an association between A and B with evidence status `reported` and the source locator retained; set uncertainty to “direction and compartment not stated,” use neutral styling rather than an invented activation arrow or data encoding, and list only files that were actually produced. If PNG or PDF rendering is unavailable or fails, preserve the editable source, record the concrete blocker/error and missing format, and report a truthful partial/blocked result instead of claiming a successful export.
+
+This JSON is only the example's graph fragment, not `result.json`, a live output contract, or proof of rendering:
+
+```json
+{
+  "example_only": true,
+  "sources": [{"id": "EX-S1", "locator": "sentence 1"}],
+  "entities": [
+    {"id": "A", "source_label": "Entity A", "compartment": null},
+    {"id": "B", "source_label": "Entity B", "compartment": null}
+  ],
+  "relations": [{
+    "id": "R1", "source": "A", "target": "B", "type": "association",
+    "directed": false, "evidence_status": "reported",
+    "source_id": "EX-S1", "locator": "sentence 1"
+  }],
+  "uncertainty": ["Direction, compartments, and quantitative values not stated."],
+  "quantitative_mapping": []
+}
+```

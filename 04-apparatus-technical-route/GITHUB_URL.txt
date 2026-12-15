@@ -1,2 +1,2 @@
-https://github.com/Yuuki-git/bohriumGame/tree/v3/04-apparatus-technical-route
+https://github.com/Yuuki-git/bohriumGame/tree/v4/04-apparatus-technical-route
 SKILL.md

@@ -1,158 +1,79 @@
 ---
 name: academic-ppt-template-adaptation
-description: Adapt source-grounded academic material in an existing PowerPoint template or starting deck. Use when real masters, layouts, placeholders, editability, notes, chart fidelity, and rendered slide-by-slide review must be preserved; not for creating an unrelated deck from scratch.
+description: Adapt source-grounded academic material in an existing PowerPoint template or starting deck. Use when real masters, layouts, placeholders, editability, notes, chart fidelity, and final rendered slide-by-slide review must be preserved; not for an unrelated deck from scratch.
 ---
 
 # Academic PPT Template Adaptation
 
-## Purpose and boundaries
+## Goal and authority
 
-Adapt the actual supplied academic content to the actual supplied PowerPoint template and, when present, starting deck. Deliver an editable PPTX and only the exports and records required by the live task. Preserve template design and existing content where applicable; do not replace a real template with a generic theme or rasterize whole slides to make them look right.
+Produce the case-required editable PowerPoint by adapting the real sources to the supplied template and, when present, the starting deck. Preserve meaningful native content and template design; never rasterize whole slides or substitute a generic theme to disguise a failed adaptation.
 
-The frozen case, task, and full `output_contract` govern case-specific content, page/time/audience limits, filenames, fields, and output formats. The technical workflow below supports those requirements; suggested planning records and tool choices are not a second output schema. Never invent science, citations, figures, template properties, software availability, run results, scores, or artifacts.
+Read `/input/case.json` and `/input/task.md` first. The complete live task and `output_contract` govern content, audience, timing, page limits, and the exact `result.json` structure (keys, types, statuses, and nesting), as well as any artifact paths they explicitly specify. Preserve the exact `case_id` and every contract field, including nested fields; never add arbitrary JSON keys. Separately, the challenge requires actual physical deliverables under `/app/output`: `result.json`, an editable final deck, genuine final-source PDF and per-slide PNG previews, a page-level evidence map, and truthful render/version/change records plus template and font information. These required files do not become optional just because the JSON contract has no field to enumerate them. Use contract-specified artifact paths where present; otherwise save the required files under `/app/output` with stable, case-appropriate filenames. Reference an artifact in `result.json` only through a field the live contract provides. If a real conflict prevents satisfying both a delivery requirement and the contract, preserve the contract and report the limitation through an allowed field/status or permitted companion documentation.
 
-## Run the task
+Work in `/app/work`; write only genuine final deliverables to `/app/output`. Never overwrite supplied inputs. Do not invent scientific claims, citations, template properties, software availability, run results, or artifacts. The live task and complete contract take precedence over examples in this Skill.
 
-### 1. Read the live task and sources first
+## Execution workflow
 
-In Harbor, read `/input/case.json` and `/input/task.md` before drafting result content. Record the exact `case_id` and read the complete `output_contract`, retaining every field, nested object, name, and constraint. Inspect all referenced sources, template, starting deck, and resources. Resolve paths from that real input bundle; do not substitute example assets or infer missing task facts.
+### 1. Establish the evidence and constraints
 
-Use `/app/work` for working copies, inventories, plans, audits, intermediate files, and renders. Write final artifacts and the required result file to `/app/output` only. Never overwrite an input. Maintain a compact read-only inventory with path, type, byte size, and SHA-256 when feasible. Extract claims and data from the supplied sources and record usable anchors (file, page, section, figure/table, or DOI). Check quoted text, values, units, sample sizes, labels, figure/table numbering, and citations against those sources. Mark interpretation and unresolved uncertainty distinctly. If a source is available, do not substitute its abstract, a search snippet, or an OCR guess for the source itself; inspect the original rendered page when extraction is incomplete.
+1. Read the full case, task, output contract, and every referenced source/resource. Record the exact `case_id`, audience, duration, slide/page limit, required sections, source rules, uncertainty rules, and any required content categories named by the case.
+2. Inspect the supplied source itself when available; do not substitute an abstract, search snippet, or OCR guess for an accessible original. Make a compact source ledger in `/app/work` with input identifiers/paths, hashes when feasible, claim or figure/table, and usable locator (page, section, figure/table, or DOI). Check wording, values, units, sample sizes, labels, numbering, and citations against that source. Mark interpretation and unresolved gaps separately.
+3. Preserve the original files. Keep intermediate copies, extracted assets, inventories, plans, audits, and renders in `/app/work`.
 
-### 2. Inspect the actual template and starting deck
+### 2. Inspect the template and resolve any starting-deck conflict
 
-Use the bundled read-only OOXML utility on every supplied template and starting deck before editing. Use real input paths and a writable work path, for example:
+1. Run the bundled read-only audit on every supplied `.pptx`/`.potx` template and deck. Use real input paths and a work-file destination; omit the second input when no starting deck exists:
 
-```text
-python /skills/weekly-skill/pptx_audit.py /input/path/to/template.pptx /input/path/to/starting-deck.pptx --out /app/work/input-audit.json
-```
+   ```text
+   python /skills/weekly-skill/pptx_audit.py /input/template.pptx /input/starting-deck.pptx --out /app/work/input-audit.json
+   ```
 
-Omit the starting-deck argument if none was supplied. If the installed Skill is elsewhere, call its installed utility. Review the JSON and, using a verified available renderer where possible, inspect the source template/deck visually. Establish from the actual files:
+   For another install location, use the installed utility. Review the report and visually inspect the actual template/deck with a renderer that is verified available in the runtime.
+2. Build an inventory of slide size/orientation, masters and their layouts, layout names, placeholder types/indices and geometry, theme colors and Latin/East Asian font hints, slide order, notes, and existing editable shapes/charts/images and relationships. Record what is present, missing, or uncertain.
+3. For a supplied starting deck, create a source-object disposition audit for every meaningful native content object in scope, including editable text/shapes, charts, images/media, and content-bearing notes. Use a stable source locator (slide part/index and shape name/ID/type where available), one disposition (`mapped`, `retained`, `merged`, `replaced`, or `omitted`), the destination/counterpart when applicable, and a concise reason for each. Use `mapped` for an object transferred to a different slide or template slot, `retained` when the source object remains in use, `merged` when its content is combined with identified object(s), `replaced` when it is superseded by an identified replacement, and `omitted` when it is not carried forward. State the basis for excluding any objects as non-meaningful; do not silently skip source content. Keep working detail in `/app/work` and include the disposition record in the existing required physical change/verification record under `/app/output`; this does not add fields to `result.json` or create a new artifact requirement.
+4. When both a starting deck and template are supplied, use the starting deck as the editable content base when the task asks to adapt it, and use the supplied template as the design source. Compare slide dimensions, master/layout structure, placeholder type/index and geometry, theme/font hints, and relevant relationships before mapping. Rebind or reuse a layout only after verifying the match; do not match by filename or numeric placeholder index alone, force an incompatible merge, discard native objects, or silently fall back to a generic theme.
+5. If structures differ, map only layouts/placeholders whose semantic role and rendered geometry are verified. Preserve the starting deck and its native content wherever safe. If no safe mapping satisfies a required template constraint, do only independent work the task permits and report the affected deliverable partial/blocked; do not claim template inheritance. If there is no starting deck, create from the supplied template only when the task permits it, using an inspected layout.
+6. Before editing, after identifying the parts used by the selected mapping, record SHA-256 hashes and package-part paths for the supplied template's relevant master, layout, and theme parts, plus relationship parts needed to establish their links; also record starting-deck master/layout/theme parts intentionally retained as a baseline. After the final material edit, record the corresponding final-deck part paths and hashes, mapping source parts to final parts by inspected role/relationships rather than filename alone. Investigate added, removed, or changed parts and record whether each is an intentional, task-grounded addition/change or unexplained drift; do not call a difference legitimate merely because an editor produced it. Include the baseline/final part paths and hashes, plus the difference assessment, in the existing required physical change/verification record under `/app/output`; keep working detail in `/app/work`. If a part has no verified counterpart or cannot be hashed, state that limitation. Hashes support comparison of the recorded package members only; they do not prove complete OOXML validity, inheritance, editability, or rendered fidelity. Use existing read-only tools or standard-library ZIP/hash access; do not install dependencies.
+7. Treat `pptx_audit.py` as a structural aid, not proof of visual quality, complete OOXML validity, editability, external-link usability, font availability, inherited placeholder geometry, or export parity. Its output never replaces a separate package-open/relationship check, verified editor inspection, or final render review.
 
-- slide dimensions and orientation; master count and each master's layouts;
-- exact layout names and their placeholder types/indices;
-- each starting slide's layout, placeholders, text, explicit geometry, theme/font hints, and notes;
-- theme colors and Latin/East Asian font hints;
-- existing editable text/shapes/charts, images, links, and content that must remain.
+### 3. Plan the slide story and evidence map
 
-The utility is a structural map, not visual or scientific proof. It does not establish rendered legibility, clipping, visual balance, semantic correctness, or all inherited placeholder geometry. Do not claim details that neither the package nor a rendered view verifies. Keep a per-slide mapping in `/app/work` from purpose and source-backed claim to the actual layout/placeholder, planned visual, citation treatment, and any continuity or uncertainty notes.
+Before editing, make a compact per-slide plan in `/app/work` linking each slide's purpose and source-backed claim to its source locator, figure/table/citation, intended template layout and placeholder, visual treatment, and notes/continuity/uncertainty. Cover every content category explicitly required by the live case; do not infer unspecified categories. Fit the audience, duration, required sections, and page limit. Prefer claim-led titles and concise evidence, but retain material caveats, units, citations, and uncertainty. The final evidence map must cover every delivered slide/page. Deliver it as a physical file under `/app/output`, using a path explicitly specified by the live task/contract when present and otherwise a stable, case-appropriate filename; reference it in `result.json` only if an existing contract field permits that reference.
 
-Treat template-versus-starting-deck compatibility as an explicit decision, not an assumption. When both are supplied, use the starting deck as the conservative editable content base and the supplied template as the design source when the frozen task requires adaptation. Compare slide size/orientation, master and layout identity, placeholder types/indices and geometry, theme/font metadata, and relevant relationships. For verified matches, retain or safely rebind each starting slide to the corresponding inspected template layout without changing source meaning. For incompatible masters, layouts, or placeholders, never copy by numeric index, force an unverified merge, discard native objects, or silently fall back to a generic theme. Map only exact or otherwise verified matches; if no safe mapping exists, preserve the starting-deck relationship only when the live task permits it and report the unmatched template requirement as partial, or stop/block the affected output when template inheritance is required. If no starting deck is supplied and the task permits template-only authoring, use only an inspected layout from the supplied template.
+### 4. Edit conservatively and record changes
 
-Treat `pptx_audit.py` as a helper audit, not full package/visual/external-link verification. Its clean report is read-only structural evidence and basic ZIP/member/reference evidence; it does not validate the whole OOXML package, resolve or prove that external links are usable, establish font availability or fallback, or prove rendered visuals, editability, or export parity. Full verification still requires separate package-open and relationship checks, an external/broken-link check appropriate to the final package, rendering the final PPTX, inspecting every final page/slide, and comparing final and source package properties. Do not turn a clean helper report into a completion claim.
+1. Select an actually available PowerPoint-compatible editor/library and record its name, version, and relevant commands. Do not install dependencies. `python-pptx` is optional only when already installed; before relying on its round-trip, test a staging copy for preservation of required masters/layout links, placeholders, notes, charts, and relationships. Use another verified method or stop the affected part if the method loses required structure.
+2. Edit a working copy of the starting deck. Fill real placeholders and retain editable text, shapes, charts, media, notes, and alt text where present and in scope. For new slides, select by inspected layout name and verified placeholder map, not assumed order. Preserve template typography hierarchy, colors, margins, spacing, logos, footers, and page-number conventions.
+3. Keep figures at source aspect ratio and fit by containment. Crop only when justified and after checking axes, labels, legends, uncertainty marks, and context. Never stretch figures or change chart values, units, ranges, axes, series/legend order, reference lines, or source citations without an explicit, documented basis. Use only supplied assets/links; do not redraw or invent a missing figure.
+4. Apply repeated layout, citation, terminology, font, color, and scale fixes systematically across the deck. Keep comparable data scales honest and align slide content, speaker notes, and source references. Do not impose an unsupported universal font-size threshold; fix overflow through concise wording, layout, and spacing while keeping content legible.
+5. Maintain a concise change log for each pass: slide/object changed, reason, and source/template basis. Record deviations and distinguish observed facts from unresolved issues.
 
-If the task requires a template or starting deck and it is missing, unreadable, or unusable, do not make a generic substitute or claim template compliance. Complete only work that remains valid without it, if useful, and report the concrete blocker and uncertainty in the exact result contract.
+### 5. Validate and inspect the final deck
 
-### 3. Plan and edit conservatively
+1. Open/audit the final PPTX after the last material edit. Compare it with the source deck/template for expected slide order/count, dimensions, master/layout links, placeholder mapping, notes, editable objects, media relationships, and unexpected external or broken links. Reconcile the recorded master/layout/theme package-part hashes and investigate added, removed, or changed parts as intentional task-grounded differences or unexplained drift. Investigate differences; a clean helper-audit report alone does not establish completion.
+2. Render the final PPTX—not an intermediate deck—to a real PDF and a PNG preview for every slide. Record the actual renderer/version, command, exit status, warnings, and output paths. Check that PPTX slide count/order matches the PDF pages and PNG previews. A successful command is not evidence that the outputs look right.
+3. Inspect every final slide at presentation size and zoom in as needed. Check clipping, overlap, off-canvas/blank/duplicate/hidden/illegible content; titles, alignment, margins, footers, page numbers and deck-wide consistency; source fidelity for claims, equations, citations and numbering; chart marks/axes/labels/ranges/units/legends; and image presence/crop/aspect/quality. Verify observed font fallback only when it can actually be seen; do not claim embedding or availability without evidence.
+4. Re-render the entire deck and repeat all-slide inspection after each material repair. Compare speaker notes in the PPTX when they exist or are required. A normal slide-only PDF does not include notes; report that limitation rather than claiming notes/PDF parity.
+5. If an export fails, do not create or report a placeholder preview. Try another already-available compatible renderer only when appropriate. If a required renderer, editor, font, template mapping, or source is unavailable, record the exact observed blocker and continue only with work that remains valid under the task.
 
-Fit the source-backed story to the live audience, duration, page count, and required sections. Prefer clear claim-led titles, concise evidence, and source-linked visuals. If content does not fit, first edit for concision without changing meaning, reorganize evidence within the allowed page count, or use an appropriate supplied layout. Do not solve overflow by deleting caveats, citations, units, or evidence, or by making text unreadable.
+### 6. Deliver using the live contract
 
-When a starting deck is supplied, copy and edit that deck rather than creating a generic deck and pasting slides into the template. Keep the original untouched. Use a verified available PowerPoint-compatible editor/library and record its actual version and relevant commands. Before relying on a round-trip editor, verify on the working copy that it preserves the required masters, layout links, placeholders, notes, charts, and relationships. Prefer filling the actual placeholders and retaining native editable objects. For new slides, select a layout by its inspected name and placeholder map, not assumed order. Preserve theme hierarchy, typography, colors, footer/page-number conventions, logos, margins, and spacing. Preserve notes and alt text where they exist and are in scope. If the available method cannot safely preserve a required object or relationship, use another verified method or stop that part and disclose the limitation; never silently replace editable content with images.
+- Create `/app/output/result.json` with exactly the live contract structure and exact `case_id`; preserve every field and allowed status/value convention. Do not rename, omit, or add fields. Keep only genuine final artifacts in `/app/output`.
+- Deliver the editable PPTX, actual final-source PDF, one PNG preview per slide, page-level evidence map, and truthful render/version/change records with template and font information as physical files under `/app/output`. Use artifact paths specified by the live task/contract when present; otherwise use stable, case-appropriate filenames. These files remain required even when `output_contract` has no field to enumerate them. List artifact paths in `result.json` only through existing contract fields, and use permitted companion documentation for required details the contract cannot carry. List only files that exist and were inspected; if a genuine conflict prevents a required delivery, preserve the contract and report the limitation through an allowed field/status or permitted companion documentation.
+- Record the real editor, renderer, versions, commands, timestamps, exit status/warnings, and per-pass change reasons. Separate verified results from uncertainty; never fabricate completion, software state, template compliance, scores, comparisons, or time/quality gains.
+- When any required part cannot be verified or delivered, use the contract's allowed partial/blocked status and explain exactly what remains unverified. Do not claim success because a file exists or a structural audit passed.
 
-### 4. Preserve evidence, figures, and whole-deck consistency
+## Example trio (hypothetical, non-official, and not executed)
 
-Keep each figure at its source aspect ratio and fit by containment in its intended area. Crop only when justified by the source and after confirming that axes, labels, legends, uncertainty marks, and essential context remain visible. Never stretch an image or chart. Preserve source chart values, units, ranges, axis labels, reference lines, series/legend order, and citations; do not recalculate or normalize data without an explicit documented basis. Use supplied source assets and resolve links only from the supplied bundle. Do not redraw or invent an unavailable figure; identify the gap and use an alternative only when the source/task permits it.
+The placeholders below are not case data. This illustration is not an input schema, fixed result schema, or `output_contract`; the live case determines actual sources, constraints, fields, filenames, paths, and deliverables. No artifacts were generated.
 
-Across slides, check consistent terminology, abbreviations, fonts and hierarchy, colors, units, scales where scientifically comparable, legend meanings/order, citation style, and figure/table numbering. Do not imply comparisons across different scales or cohorts. Record figure sources and any transformations (including crop or downscale) in the evidence/change record. Keep slide content, notes, and source references aligned.
+- **Example input:** Source paper `[PAPER_ID]` at `[PAPER_PATH]`; supplied template `[TEMPLATE_ID]` at `[TEMPLATE_PATH]`; optional starting deck `[DECK_ID]` at `[STARTING_DECK_PATH]`; audience `[LIVE_AUDIENCE]`, time `[LIVE_DURATION]`, page limit `[LIVE_PAGE_LIMIT]`, and source/uncertainty rules `[LIVE_RULES]`. These bracketed values are placeholders only.
+- **Example invocation:** “Read the live `/input/case.json` and `/input/task.md`. Adapt source paper `[PAPER_ID]` to template `[TEMPLATE_ID]`, using starting deck `[DECK_ID]` only if supplied and required; follow the live audience, page constraints, source rules, and `output_contract`.”
+- **Illustrative output categories (not an execution result):** A source map linking each planned slide/page to a source claim/locator and verified template layout; the contract-shaped `result.json`; physical editable-deck and final-render deliverables (PDF and one PNG preview per slide); a page-level evidence map; render/version/change records and template/font information; and observed uncertainties or blockers. No case-specific values, output artifact paths, contract fields, run status, or generated files are asserted here. A live task supplies the actual values and controls the exact JSON structure.
 
-### 5. Render and inspect every slide
+## Utility and runtime limits
 
-Use an actually available, verified renderer to export the edited PPTX to a real PDF and per-slide PNG previews for inspection. Deliver the formats and paths required by the live contract. Render from the same final PPTX; record the real renderer/version, command, exit status, and warnings. A successful command alone does not prove that the export is correct. If an export fails, do not create or report a placeholder as a real preview. Try another already-available compatible path only when appropriate; otherwise report the failure honestly.
+`pptx_audit.py` is a Python 3.10+ standard-library, read-only helper for `.pptx`/`.potx`. It reports hashes, slide order/size, masters/layouts/placeholders, theme/font hints, slide text and explicit geometry, chart/image relationships, notes presence, basic missing-part/external-reference findings, and off-canvas geometry. It does not render slides, verify science, detect rendered overflow, or prove complete editability/export parity. Its `--out` destination must not be the same file as any input.
 
-Inspect every slide in the final render, not a sample. Compare the slide count/order with the task and the PDF/PNG count. Check at presentation size and zoom in as needed for:
-
-- clipping, overlap, off-canvas, blank, duplicated, hidden, or illegible content;
-- title/body/caption hierarchy, alignment, margins, footers, page numbers, colors, and deck-wide consistency;
-- source fidelity for claims, equations, citations, labels, and figure/table numbers;
-- chart axes, marks, labels, ranges, units, legends, source, and readability;
-- image presence, crop, aspect ratio, quality, and missing/substituted assets;
-- actual font fallback when it can be observed; do not claim embedding or availability without evidence.
-
-After every material repair, rerender the entire deck and repeat the full inspection on the final export. Also re-audit the final PPTX. Verify that it opens as a valid OOXML package and compare slide order/count, dimensions, master/layout links, placeholders, notes, editable objects, media relationships, and unexpected external/broken links with the source deck/template. Structural checks do not replace visual inspection or establish full editability by themselves.
-
-Retain and compare speaker notes in the PPTX when the source has notes or the task requests them. A normal slide-only PDF does not contain notes; report that limitation rather than claiming notes/PDF parity. If visual inspection or a required export cannot be completed, report the work as partial/blocked using the live contract's allowed status/value conventions and state exactly what evidence is missing.
-
-### 6. Record versions, deviations, and evidence
-
-Keep a truthful run record with the exact `case_id`, reference to the complete live output contract, input identifiers/hashes and source anchors, actual template/deck layout map, output paths/hashes, and slide-level evidence mapping when required. Record the actual editor, libraries, renderer, versions, commands, timestamps, and validation outcomes. Add a concise change log per edit pass (slides/objects changed, reason, and source basis). Record any deviation from the task or supplied template and why; separate verified facts from unresolved issues. Do not fabricate scores, comparisons, time savings, font state, successful exports, or quality claims.
-
-## Result and partial completion
-
-Produce the exact result structure required by the live `output_contract`, including the exact `case_id`. Do not reduce, rename, or omit contract fields or invent a universal `result.json` schema. If a requirement cannot be met, retain the field and use the contract's allowed way to describe the blocker/partial outcome; include the observed reason and uncertainty. Do not list nonexistent artifacts, create empty placeholders, or claim completion merely because a file or audit was generated. Keep working files and pre-final artifacts in `/app/work`; place only genuine final artifacts and required result records in `/app/output`. Keep the original supplied starting deck untouched.
-
-### Default challenge delivery obligations
-
-For this challenge, treat the following as default delivery obligations unless the live case or its complete `output_contract` explicitly changes them:
-
-- Write a genuine `/app/output/result.json` (the challenge brief's expected result path). Populate it with the exact contract fields, types, status values, and path rules, plus the exact `case_id`; do not substitute a prose report or a second schema. If the live contract explicitly permits a different path or cannot carry a required artifact, obey that permitted path/structure and report the limitation through its existing allowed field or status rather than adding arbitrary keys.
-- Deliver genuine final-source PDF and per-slide PNG previews as default challenge artifacts, using only the formats, artifact fields, and paths permitted by the live contract. Render them from the final PPTX after the last material repair, not an intermediate deck, screenshot, blank placeholder, or fabricated file. Report only paths that exist and were inspected; if a required preview cannot be represented or produced, preserve the contract and report the observed limitation.
-- Deliver page-level evidence mapping for every final slide/page, connecting its source-backed claims, figures/tables, citations or locators, and relevant layout/placeholder use. Put the mapping in a contract-permitted field or artifact path. If the permitted structure has no way to carry it, retain the contract fields and report the limitation instead of inventing an `evidence_mapping` key or another universal schema.
-- Deliver truthful render, version, and change records: actual editor/library and renderer names and versions, commands, timestamps, exit status and warnings, relevant input/output hashes, and a concise per-pass slide/object change log with reason and source basis. Keep these records in the contract-permitted result/artifacts and distinguish verified facts from unresolved issues.
-- Deliver template and font information: the inspected template/starting-deck master, layout, placeholder, theme, and font-hint inventory, plus only verified facts about available, missing, substituted, or fallback fonts. Do not claim font embedding, availability, or template inheritance without evidence. Surface this information through the permitted contract fields/artifacts; if they cannot carry it, report the limitation without adding arbitrary fields.
-
-The live `output_contract` remains authoritative for the exact result shape, artifact names, paths, and status conventions. These obligations do not authorize extra keys, invented output files, or unrequested formats. A successful structural audit is not itself a delivered preview, evidence mapping, render/version/change record, or template/font verification.
-
-For this challenge, observe the package/runtime limits: at most 50 UTF-8 text files, 500 KB per text file, 2 MB total text, and no symlinks. Runtime execution is bounded by 64 model requests, 900 seconds, and 16,384 tokens per response (including reasoning); respect any stricter live runtime limit. Do not create or submit PDF/DOCX/PPTX as Skill-package files; such formats are runtime deliverables only when the live task requests them.
-
-## Illustrative example — schematic, non-formal, not executed
-
-This example is only a sketch. It is not an official/frozen case, a Harbor `case.json` schema, a fixed `output_contract`, a real run, or a prepared answer. All identifiers, values, and paths are placeholders. Nothing here has been executed or rendered, and it does not define a `result.json` shape.
-
-### Example input (schematic only)
-
-```json
-{
-  "case_id": "case-id-placeholder",
-  "audience": "audience-placeholder",
-  "duration": "duration-placeholder",
-  "page_limit": "page-count-placeholder",
-  "template": {
-    "id": "template-id-placeholder",
-    "path": "/input/templates/template-id-placeholder.pptx"
-  },
-  "starting_deck": {
-    "id": "starting-deck-id-placeholder",
-    "path": "/input/starting-decks/starting-deck-id-placeholder.pptx"
-  },
-  "source": {
-    "id": "source-id-placeholder",
-    "path": "/input/sources/source-id-placeholder.pdf",
-    "locator_example": "source-id-placeholder.pdf; pp. page-range-placeholder; Fig. figure-number-placeholder"
-  },
-  "task_constraints": [
-    "Copy audience, timing, page, source, and uncertainty rules from the actual frozen task; do not infer them."
-  ]
-}
-```
-
-The actual case/task and referenced files remain authoritative. In particular, an actual run must read and preserve the complete `output_contract` from the real case; this sketch omits it and is not a substitute.
-
-### Example request/call (illustrative only)
-
-A request to this Skill could say: “Using the actual frozen case and its referenced files, adapt the source-grounded content to the supplied template and starting deck. Preserve the real audience, duration, page limit, source rules, uncertainty rules, and complete output contract. Inspect and map the actual layouts before editing, then render and inspect every slide. Report unmet requirements and uncertainty from observed evidence.”
-
-A structural audit could use actual paths as follows; this placeholder command has not been run and does not render slides:
-
-```text
-python /skills/weekly-skill/pptx_audit.py /input/templates/template-id-placeholder.pptx /input/starting-decks/starting-deck-id-placeholder.pptx --out /app/work/template-starting-deck-audit.json
-```
-
-### Example output status (illustrative, not a run result)
-
-- Execution: not performed.
-- Rendering: not performed; no PPTX/PDF/PNG was created by this example.
-- Structural audit: not run; placeholder assets were not inspected.
-- Source evidence: the locator is a placeholder and has not been verified.
-- Uncertainty: actual case, output contract, sources, template, starting deck, renderer, and visual result are unknown. No content, quality, editability, or export-parity claim follows.
-
-This status is explanatory prose, not a required output schema, case, or fixed contract.
-
-## Bundled structural audit utility
-
-`pptx_audit.py` is a read-only, standard-library utility for `.pptx`/`.potx` files. It reports hashes, slide order/size, masters/layouts, placeholders, theme font/color hints, slide text/geometry, chart/image relationships, notes presence, and structural findings. Example invocation only:
-
-```text
-python /skills/weekly-skill/pptx_audit.py /input/example-template.pptx /input/example-deck.pptx --out /app/work/example-audit.json
-```
-
-It does not render a deck, validate source science, detect visual text overflow, or certify editability/export parity. Use the full workflow above regardless of its findings.
+Follow the actual runtime budget and any stricter case limit. The challenge package limit is 50 UTF-8 text files, 500 KB per text file, 2 MB total text, and no symlinks. Runtime budget is at most 64 model requests, 900 seconds, and 16,384 tokens per response, including reasoning. Do not include case answers, hidden tests, credentials, or binary PDF/DOCX/PPTX files in the Skill package; those formats are runtime deliverables only when the live task requests them.

@@ -1,2 +1,2 @@
-https://github.com/Yuuki-git/bohriumGame/tree/v3/06-paper-to-academic-ppt
+https://github.com/Yuuki-git/bohriumGame/tree/v4/06-paper-to-academic-ppt
 SKILL.md

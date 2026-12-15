@@ -31,13 +31,15 @@ For Harbor, stay within the supplied limits: at most 50 UTF-8 text files, 500 KB
 
 Open the source files, not just abstracts, summaries, filenames, or extracted snippets when fuller material is available. Identify each item’s type, authorship, date/version if present, relevant location (page, section, figure/table/panel, supplement, or slide), and any access or rendering limitations. For papers, distinguish the authors’ reported results from their interpretation. For data, inspect labels, units, denominators, controls, and relevant methods before restating results. Use a source figure/table only when its meaning and context can be read; do not reconstruct missing values or imply that an unreadable image was inspected.
 
-Create a compact working evidence ledger before drafting. For each candidate point, capture:
+Create a compact claim-to-slide ledger before drafting. For each candidate point likely to appear in the main talk, a backup, or Q&A, capture:
 
-- proposed claim in plain language;
+- proposed claim in plain language and its audience relevance;
 - exact source file and locator, plus a short quote or faithful paraphrase where useful;
 - evidence kind (for example, direct result, author interpretation, background source, or presentation-level inference);
 - support/limitations and any uncertainty that changes the claim;
-- likely audience relevance and intended slide.
+- intended slide or Q&A use.
+
+Reuse this ledger as the slide plan and final evidence map when the output contract permits; do not create separate records that repeat the same claim, source, and caveat. Retain rejected candidate points only when their omission materially affects the talk or explains a consequential choice.
 
 Keep sources distinct. A review’s statement is not a primary result; a correlation is not a causal mechanism; a proposed model is not demonstrated; an absent result is not evidence of absence. Do not add external citations unless the task requests them and they are actually retrieved and verified. Never invent references, page numbers, quotations, data, figures, sample sizes, statistical results, or causal language.
 
@@ -45,7 +47,7 @@ Keep sources distinct. A review’s statement is not a primary result; a correla
 
 State the talk goal as an observable audience outcome (what listeners should understand, evaluate, or decide), using the case’s purpose rather than imposing a generic “summarize the paper” goal. Describe the audience’s relevant prior knowledge and likely concerns from supplied context. If these are not specified, label any working audience model as an assumption, not a fact.
 
-Translate the actual speaking time and slide/page limit into a feasible plan. Reserve time for transitions and questions only when the format calls for it. Estimate a realistic speaking pace and allow more time for dense methods, complex figures, and equations; check that slide-level allocations fit usable speaking time and main-talk slides fit the page limit. If they conflict, first trim or merge lower-priority material; if resolving the conflict would materially change the goal, seek clarification when available; otherwise disclose any unresolved infeasibility. Do not hide it by cramming slides or claiming a feasible plan. Do not promise a fixed slide count when the source/task sets none. Separate main-talk slides from optional backup slides, and keep backups outside a stated main-talk page limit unless the contract says otherwise. Record the timing/page assumptions and any unresolved conflict. Make the talk goal, audience model and its assumptions, and narrative sequence visible in a contract-compatible plan, evidence map, or QA/provenance artifact, so these decisions can be reviewed alongside the deck; do not add a standalone schema unless the contract requires one.
+Translate the stated speaking time and slide/page limit into a feasible, compact plan: record the talk goal, audience/prior-knowledge model (label assumptions), usable speaking minutes after any required Q&A or transitions, main-slide count versus limit, and per-slide purpose, claim, evidence locator, and time allocation whose total fits. Allow more time for dense methods, complex figures, and equations. If the plan does not fit, trim or merge lower-priority material before adding slides; seek clarification only when the conflict would materially change the goal and clarification is available, otherwise disclose the unresolved infeasibility. Do not promise a fixed count when none is set or claim feasibility after cramming. Keep optional backups outside a stated main-talk limit unless the contract says otherwise. Put this plan in a contract-compatible plan, evidence map, or QA/provenance artifact, reusing the same ledger rather than duplicating records; do not add a standalone schema unless the contract requires one. Under tight time/request caps, first produce a minimally complete, source-grounded version of every contract-required artifact, then perform required render/QA checks, and only then spend remaining budget on visual polish or optional backups; optional refinement must not displace a required output.
 
 ### 3. Choose a narrative, not a paper outline
 
