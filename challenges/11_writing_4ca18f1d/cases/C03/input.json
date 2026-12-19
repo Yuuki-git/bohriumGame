@@ -1,0 +1,36 @@
+{
+  "schema_version": "writing25-input@1.0",
+  "case_id": "C03",
+  "title": "证据与维护能力｜来源核查与更新验证",
+  "mode": "maintain",
+  "visibility": "public",
+  "domain": "材料科学",
+  "subfield": "多孔材料的气体吸附与孔结构表征",
+  "skill_type": "domain_or_general",
+  "scope": [
+    "孔尺度与孔径分布",
+    "孔容与表面积",
+    "吸附表征曲线"
+  ],
+  "target_term_count": 7,
+  "quantity_policy": "目标为范围控制，不得为凑数编造；允许不足并说明原因。",
+  "network_policy": "offline_materials_only",
+  "source_index": "materials/sources.json",
+  "instructions": "../../common/task-instruction.txt",
+  "output_requirements": "../../common/output-requirements.md",
+  "output_directory": "outputs/C03",
+  "existing_library": "materials/existing-library.json",
+  "evidence_file": "materials/existing-evidence.json",
+  "change_requests": "materials/change-requests.json",
+  "run_profile": {
+    "kind": "reference_fixture",
+    "network": false,
+    "max_agent_steps": 40,
+    "max_wall_minutes": 20,
+    "model": "记录实际运行模型与版本，不预设",
+    "human_revision": "自动原始输出另存；人工修订记录单独提交"
+  },
+  "submission_binding": "这是材料领域的公开参考样例。正式参赛按申报领域提前冻结同结构公开任务；不得临时换成未申报领域。",
+  "material_version": "1.0.0",
+  "case_material_nature": "主办方自编业务情景，配真实文献的有限摘录"
+}

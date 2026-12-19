@@ -1,0 +1,10 @@
+STATUS: local conservative helper; unverified against runtime
+Challenge guide/meta read: yes
+Actual 12-reference list: not present in the authoring workspace
+Runtime case_id/output_contract: not supplied; helper preserves both fields verbatim if present in supplied JSON
+Official ARM schema and native trace format: not supplied
+Final GB/T 7714 output: withheld; no output schema/contract or validated formatter available
+Deduplication: proposals only; no automatic merge
+Tests: synthetic-only, conspicuously labeled; no real references used
+Native trace: intentionally absent; none fabricated
+Network/external search/Git: not used

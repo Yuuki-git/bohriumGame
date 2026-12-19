@@ -1,0 +1,35 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "retrieval-loop-trace.schema",
+  "title": "Blank retrieval-loop trace shape",
+  "description": "Structural aid only. It validates no source truth, tool execution, or evidence quality.",
+  "type": "object",
+  "required": ["run_id", "case_id", "plan_versions", "branches", "events", "budget", "last_validated_checkpoint", "handoff"],
+  "properties": {
+    "run_id": {"type": "string", "minLength": 1},
+    "case_id": {"type": ["string", "number", "integer", "null"]},
+    "plan_versions": {"type": "array", "items": {"type": "object", "required": ["plan_version", "parent_version", "reason", "branches"], "properties": {"plan_version": {"type": "string"}, "parent_version": {"type": ["string", "null"]}, "reason": {"type": ["string", "null"]}, "branches": {"type": "array", "items": {"type": "string"}}}, "additionalProperties": true}},
+    "branches": {"type": "array", "items": {"type": "object", "required": ["branch_id", "status", "source", "planned_tool", "planned_parameters", "completion_check", "max_attempts"], "properties": {"branch_id": {"type": "string"}, "status": {"enum": ["planned", "input_inspection", "invoked", "evaluated", "failed", "unavailable", "not_attempted", "invalid"]}, "source": {"type": ["string", "null"]}, "planned_tool": {"type": ["string", "null"]}, "planned_parameters": {"type": "object"}, "completion_check": {"type": "string"}, "max_attempts": {"type": "integer", "minimum": 0}}, "additionalProperties": true}},
+    "events": {"type": "array", "items": {"$ref": "#/$defs/event"}},
+    "budget": {"type": "object", "required": ["calls_limit", "revisions_limit", "retry_limit_per_request"], "properties": {"calls_limit": {"type": "integer", "minimum": 0}, "revisions_limit": {"type": "integer", "minimum": 0}, "retry_limit_per_request": {"type": "integer", "minimum": 0}, "time_limit_seconds": {"type": ["integer", "null"], "minimum": 0}}, "additionalProperties": true},
+    "last_validated_checkpoint": {"type": ["object", "null"], "properties": {"checkpoint_id": {"type": "string"}, "partial_path": {"type": ["string", "null"]}, "sha256": {"type": ["string", "null"]}}, "additionalProperties": true},
+    "handoff": {"type": ["object", "null"], "properties": {"status": {"enum": ["pending", "answered", "not_requested"]}, "question": {"type": ["string", "null"]}, "evidence_refs": {"type": "array", "items": {"type": "string"}}, "human_response_ref": {"type": ["string", "null"]}}, "additionalProperties": true}
+  },
+  "$defs": {
+    "event": {
+      "type": "object",
+      "required": ["event_id", "event_type", "observed_at", "plan_version", "branch_id", "evidence_refs", "details"],
+      "properties": {
+        "event_id": {"type": "string", "minLength": 1},
+        "event_type": {"enum": ["plan_created", "tool_call_started", "tool_response", "tool_error", "input_inspection", "evaluation", "decision", "checkpoint", "backtrack", "human_handoff", "human_response", "result_update"]},
+        "observed_at": {"type": "string", "description": "Observed timestamp or literal unknown; never infer."},
+        "plan_version": {"type": ["string", "null"]},
+        "branch_id": {"type": ["string", "null"]},
+        "evidence_refs": {"type": "array", "items": {"type": "string"}},
+        "details": {"type": "object", "description": "Actual parameters, result/error, evidence-linked assessment, decision, retry basis, checkpoint or handoff details."}
+      },
+      "additionalProperties": false
+    }
+  },
+  "additionalProperties": false
+}

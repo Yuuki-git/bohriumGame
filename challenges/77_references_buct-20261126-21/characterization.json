@@ -1,0 +1,15 @@
+{
+  "schema_version": "local-characterization/1.0",
+  "challenge_id": "buct-20261126-21",
+  "status": "blocked_authoring_time_missing_case_topic_and_sources",
+  "guide_meta_read": true,
+  "actual_topic_available": false,
+  "actual_database_queries_executed": false,
+  "actual_papers_available": false,
+  "inclusion_exclusion_findings": null,
+  "target_count_is_not_case_evidence": true,
+  "offline_tests": {"status": "passed", "count": 8, "scope": "synthetic-only validator fixtures"},
+  "official_arm_compatibility": "unverified",
+  "score": null,
+  "native_trace": "not_available_not_fabricated"
+}

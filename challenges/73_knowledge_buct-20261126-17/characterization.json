@@ -1,0 +1,66 @@
+{
+  "schema_version": "local-characterization/1.0",
+  "challenge_id": "buct-20261126-17",
+  "status": "blocked_no_case_graph_or_source_material",
+  "task_source": {
+    "guide": "_guides/buct-20261126-17/guide.md",
+    "metadata": "_guides/buct-20261126-17/meta.json",
+    "guide_read_in_full": true,
+    "metadata_read_in_full": true
+  },
+  "authoring_source_provenance": [
+    {"path": "_guides/buct-20261126-17/guide.md", "bytes": 464, "sha256": "e47624bc053cc4f7875d6bffddb180e751cee82748be9afd1dc0c958e0c5743c"},
+    {"path": "_guides/buct-20261126-17/meta.json", "bytes": 1635, "sha256": "acc79468b077bef523f57d8675794f5f36c4d2af73b284164714d7b9024dc73b"}
+  ],
+  "authoring_workspace_inventory": {
+    "case_runtime_present": false,
+    "case_id_observed": false,
+    "output_contract_observed": false,
+    "observed_graph_present": false,
+    "new_source_text_present": false,
+    "proposed_nodes_or_edges_present": false,
+    "case_inventory_status": "not_performed_no_runtime_input_root_supplied",
+    "case_provenance_status": "not_available_no_case_or_source_files_supplied",
+    "graph_counts": null,
+    "source_evidence": null
+  },
+  "available_task_details": {
+    "content": "给定一张已有图谱与一段新材料，找出可新增的节点与边，并标出与现有图谱冲突的条目，给出冲突原因。",
+    "difficulty": 4,
+    "datasets": [],
+    "figures": [],
+    "scoring_strategy": "llm_judge_topic_markdown",
+    "expected_artifacts": [
+      "arm_manifest.json",
+      "README.md",
+      "src/reproduce.py",
+      "execution/run.log",
+      "execution/results/",
+      "characterization.json",
+      "trace/trace.jsonl"
+    ]
+  },
+  "implemented_local_helper": {
+    "status": "implemented_but_not_run_on_case_inputs",
+    "purpose": "validate explicitly proposed records against supplied observed node and edge records only",
+    "network_used": false,
+    "test_fixtures": "offline synthetic only; never benchmark evidence or a case answer",
+    "no_auto_merge": true,
+    "graph_mutated": false
+  },
+  "offline_test_run": {"command": "PYTHONDONTWRITEBYTECODE=1 python -u -B -m unittest discover -s tests -v", "status": "passed", "tests_passed": 12, "scope": "synthetic fixtures only; no official runtime or scorer"},
+  "blocked_findings": [
+    "No graph records were supplied, so additions, duplicates, aliases, or graph conflicts cannot be determined.",
+    "No new text was supplied, so no exact sentence evidence can be extracted or verified.",
+    "No actual case runtime was supplied, so case_id and the full output_contract cannot be reported here.",
+    "No ARM schema was supplied in the authoring workspace; the local manifest does not claim ARM compatibility.",
+    "No native runtime trace exists; no trace file is fabricated."
+  ],
+  "native_trace": {
+    "status": "not_generated",
+    "reason": "No actual case runtime session was supplied or executed."
+  },
+  "case_result": null,
+  "judged_or_scored": false,
+  "score": null
+}

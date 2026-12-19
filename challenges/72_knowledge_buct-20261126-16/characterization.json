@@ -1,0 +1,33 @@
+{
+  "schema_version": "local-characterization/1.0",
+  "challenge_id": "buct-20261126-16",
+  "status": "blocked_no_case_source",
+  "authoring_time_status": "no_case_extraction_performed",
+  "blockers": [
+    "No case-specific source text was supplied in the authoring workspace.",
+    "No case/runtime input or resource manifest was supplied.",
+    "No official ARM schema was supplied.",
+    "No native trace format or genuine native trace session was supplied."
+  ],
+  "task_description_available": true,
+  "case_source_inventory": null,
+  "runtime_input_inventory": null,
+  "extraction_status": "not_run_no_case_text",
+  "triples_extracted": null,
+  "case_output_status": "not_generated",
+  "score": null,
+  "score_claim": null,
+  "local_helper_status": "mechanical_validator_only_no_extraction",
+  "tests": {
+    "status": "passed",
+    "command": "PYTHONDONTWRITEBYTECODE=1 python -u -B D:/GAME/21_skill3/challenges/72_knowledge_buct-20261126-16/tests/test_validate_triples.py",
+    "passed": 11,
+    "failed": 0,
+    "data_scope": "synthetic_strings_only"
+  },
+  "platform_compatibility": "not_claimed",
+  "native_trace": {
+    "status": "not_available_not_fabricated",
+    "path": null
+  }
+}

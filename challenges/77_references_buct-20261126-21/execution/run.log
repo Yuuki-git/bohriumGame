@@ -1,0 +1,9 @@
+AUTHORING-TIME BLOCKER — NOT A CASE EXECUTION LOG
+
+Challenge: buct-20261126-21
+No case topic, database scope, date range, source corpus, or case runtime input was supplied.
+No search was executed; no papers or screening decisions are claimed.
+The five-paper target appears only in the public task description.
+No official ARM run, score, or native trace is claimed.
+
+Local synthetic validation only: 8 tests passed using the required `PYTHONDONTWRITEBYTECODE=1 python -u -B` invocation. CLI help and package JSON syntax checks passed. These are not case-search results.

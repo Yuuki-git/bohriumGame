@@ -1,0 +1,143 @@
+# Blank case-work template only. Copy into /app/work/<case>/ and fill from actual evidence.
+# Null/empty means unassessed; it is not a default or an assertion that a run occurred.
+record_version: 1
+case:
+  case_id: null
+  task_source: null
+  scope_label: null
+  output_contract_preserved: null
+  parse_status: not_assessed
+  case_status: not_assessed
+
+paper_and_source_inventory:
+  paper:
+    status: missing
+    title_or_identifier: null
+    version_or_date: null
+    anchors: []
+    evidence_paths: []
+  supplementary_material:
+    status: missing
+    version_or_date: null
+    anchors: []
+    evidence_paths: []
+  repository:
+    status: missing
+    url_or_local_path: null
+    commit_or_tag: null
+    working_tree_state: null
+    license_status: unknown
+    author_code_identity: unknown
+    evidence_paths: []
+  data:
+    status: missing
+    version_and_split: null
+    origin_or_access_status: null
+    checksum: null
+    license_status: unknown
+    evidence_paths: []
+
+environment:
+  paper_reported:
+    status: missing
+    evidence_paths: []
+  actual_observed:
+    status: missing
+    os: null
+    interpreter: null
+    hardware: null
+    accelerator_driver: null
+    numerical_backend: null
+    environment_settings: []
+    evidence_paths: []
+  dependencies:
+    # Keep declared constraints separate from versions observed in the executed environment.
+    - name: null
+      declared_version: null
+      installed_version: null
+      version_source: null
+      status: missing
+
+parameters:
+  # Allowed provenance: paper_explicit, code_inferred, participant_set, unavailable, conflict.
+  - name: null
+    value: null
+    unit_or_type: null
+    provenance: unavailable
+    source_anchor: null
+    rationale_or_conflict: null
+    affects_comparability: null
+
+candidates:
+  # The two entries are empty slots, not method names or claims that execution happened.
+  - id: null
+    origin: null
+    source_commit_or_hash: null
+    source_status: missing
+    effective_parameters: []
+    exact_command: null
+    working_directory: null
+    inputs_and_checksums: []
+    seed_and_determinism: null
+    run_status: not_run
+    exit_code: null
+    start_end_time: null
+    stdout_path: null
+    stderr_path: null
+    raw_metrics: []
+    runtime_evidence: []
+  - id: null
+    origin: null
+    source_commit_or_hash: null
+    source_status: missing
+    effective_parameters: []
+    exact_command: null
+    working_directory: null
+    inputs_and_checksums: []
+    seed_and_determinism: null
+    run_status: not_run
+    exit_code: null
+    start_end_time: null
+    stdout_path: null
+    stderr_path: null
+    raw_metrics: []
+    runtime_evidence: []
+
+tolerance_plan:
+  declared_before_both_runs: null
+  declared_at: null
+  immutable_record_path_or_hash: null
+  selection_source: null
+  rationale: null
+  metrics: []
+  status: not_assessed
+
+comparisons:
+  - metric_id: null
+    reference_value: null
+    reference_anchor: null
+    unit: null
+    aggregation_and_split: null
+    tolerance_abs: null
+    tolerance_rel: null
+    candidate_observations: []
+    comparison_status: not_assessed
+    arithmetic_rule: null
+    evidence_paths: []
+
+attribution_ledger:
+  - observed_difference: null
+    category: unresolved
+    supporting_evidence: []
+    contrary_evidence: []
+    confidence: unresolved
+    discriminating_check: null
+
+conclusion:
+  scoped_run_grade: not_assessed
+  research_reproduction_boundary: not_established
+  organizer_synthetic_test: null
+  unsupported_claims_explicitly_excluded: []
+  uncertainties: []
+  change_record: []
+  verification_ledger: []

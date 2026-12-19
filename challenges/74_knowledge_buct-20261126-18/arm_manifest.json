@@ -1,0 +1,77 @@
+{
+  "manifest_kind": "local_inventory_not_official_arm",
+  "schema_version": "local-inventory/1.0",
+  "challenge_id": "buct-20261126-18",
+  "authoring_time_status": "blocked_no_case_graph",
+  "case_id": null,
+  "case_graph_status": "not_supplied",
+  "runtime_manifest_status": "not_supplied",
+  "official_arm_schema_status": "not_supplied",
+  "platform_compatibility": "not_claimed; actual runtime schema and official ARM contract unavailable",
+  "task_targets_only": {
+    "nodes": 8,
+    "edges": 10,
+    "answerable_questions": 6,
+    "unanswerable_questions": 2,
+    "status": "counts_from_task_description_only_not_case_data"
+  },
+  "metadata_expected_artifacts": [
+    "arm_manifest.json",
+    "README.md",
+    "src/reproduce.py",
+    "execution/run.log",
+    "execution/results/",
+    "characterization.json",
+    "trace/trace.jsonl"
+  ],
+  "local_artifacts": [
+    "arm_manifest.json",
+    "README.md",
+    "src/reproduce.py",
+    "tests/test_reproduce.py",
+    "templates/runtime_input.template.json",
+    "templates/question_path_ledger.template.json",
+    "characterization.json",
+    "execution/run.log",
+    "execution/results/README.md",
+    "trace/README.md"
+  ],
+  "metadata_artifact_disposition": {
+    "arm_manifest.json": "present as explicitly local inventory; not an official ARM manifest",
+    "README.md": "present",
+    "src/reproduce.py": "present as a local graph validation/path-candidate helper; not an official reproducer and not run on a case",
+    "execution/run.log": "authoring-time blocker and synthetic-test notice only; not a benchmark execution log",
+    "execution/results/": "notice only; no case result or answer generated",
+    "characterization.json": "present with blocked/no-case status",
+    "trace/trace.jsonl": "intentionally absent; no native trace schema or genuine session was supplied"
+  },
+  "local_helper": {
+    "purpose": "validate a caller-mapped local graph wrapper, enumerate bounded simple directed paths, and emit only path-supported question candidates",
+    "accepts_case_id": true,
+    "preserves_case_id_verbatim_when_present": true,
+    "preserves_output_contract_verbatim_when_present": true,
+    "interprets_output_contract": false,
+    "generates_negative_questions": false,
+    "calls_network": false,
+    "writes_native_trace": false
+  },
+  "hard_safety_bounds": {
+    "max_hops": 64,
+    "max_paths": 10000,
+    "output_create_only": true,
+    "reparse_components_rejected": true
+  },
+  "runtime_status": "not_run_no_case_graph",
+  "runtime_input": null,
+  "generated_case_outputs": [],
+  "official_arm_manifest": {
+    "status": "not_produced",
+    "reason": "No official ARM schema or case runtime manifest was supplied. This file is a local inventory only."
+  },
+  "native_trace": {
+    "metadata_requested_path": "trace/trace.jsonl",
+    "status": "not_available_not_fabricated",
+    "path": null,
+    "reason": "No native trace format or genuine runtime session was supplied."
+  }
+}

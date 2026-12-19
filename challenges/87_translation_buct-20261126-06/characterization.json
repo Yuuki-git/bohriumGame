@@ -1,0 +1,20 @@
+{
+  "challenge_id": "buct-20261126-06",
+  "status": "blocked_authoring_time_no_source_passage_or_case_input",
+  "guide_and_meta_read": true,
+  "fixed_glossary": {
+    "attention": "注意力",
+    "token": "词元",
+    "benchmark": "基准"
+  },
+  "source_passage_received": false,
+  "case_input_received": false,
+  "case_id_received": false,
+  "output_contract_received": false,
+  "translations_received": false,
+  "semantic_review_performed": false,
+  "official_case_execution_performed": false,
+  "synthetic_only_tests": true,
+  "score": null,
+  "native_trace": "not_available_not_fabricated"
+}

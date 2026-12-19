@@ -1,0 +1,14 @@
+{
+  "schema_version": "local-translation-review-input/1.0",
+  "case_id": null,
+  "output_contract": null,
+  "source_text": "",
+  "chinese_translation": "",
+  "back_translation": "",
+  "glossary": {
+    "attention": "注意力",
+    "token": "词元",
+    "benchmark": "基准"
+  },
+  "review_records": []
+}

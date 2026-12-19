@@ -1,0 +1,11 @@
+AUTHORING-TIME BLOCKER NOTICE — NOT A BENCHMARK EXECUTION LOG
+
+Challenge: buct-20261126-18
+Status: blocked; no actual case graph, runtime input/manifest, official ARM schema, or native trace format/session was present in the authoring workspace.
+No case graph was inspected. No case questions, paths, answers, unanswerable findings, score, or benchmark result are claimed.
+The stated 8-node/10-edge/6-answerable/2-unanswerable quantities are task targets only, not case data.
+No official ARM manifest or native trace is fabricated. trace/trace.jsonl is intentionally absent.
+
+Offline helper tests: 19 passed, 0 failed; synthetic graph only, no case graph or benchmark result.
+Command executed: PYTHONDONTWRITEBYTECODE=1 python -u -B D:/GAME/21_skill3/challenges/74_knowledge_buct-20261126-18/tests/test_reproduce.py
+These are package unit tests, not a case execution or benchmark result.

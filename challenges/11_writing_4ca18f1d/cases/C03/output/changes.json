@@ -1,0 +1,30 @@
+{
+  "case_id": "C03",
+  "changes": [],
+  "case_status": "not_run_blocked_missing_materials",
+  "official_case_input": {
+    "path": "official_materials/dataset-v1/resources/cases/C03/input.json",
+    "package_path": "cases/C03/input.json",
+    "sha256": "bf4bcdb224265cfe36817faae45e5f751d77c808696c9157937941e882cc27a1",
+    "dataset_id": "paper2arm-task-challenge-4ca18f1d-03d28a89",
+    "dataset_version": "1",
+    "public_manifest_sha256": "d02a85d02c3bd5cecb028abb3bca26e9f29e6ad2089574af3d3ea6f4b46c32ac",
+    "verified": true,
+    "case_mode": "maintain",
+    "output_directory": "outputs/C03"
+  },
+  "note": "No case-level review or change was performed because the necessary source materials are absent.",
+  "original_version": {
+    "status": "missing",
+    "assets": [
+      "materials/existing-library.json",
+      "materials/existing-evidence.json",
+      "materials/sources.json",
+      "materials/change-requests.json",
+      "materials/source-cards/"
+    ]
+  },
+  "revised_version": {
+    "status": "not_generated"
+  }
+}

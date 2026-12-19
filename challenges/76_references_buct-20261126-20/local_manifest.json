@@ -1,0 +1,34 @@
+{
+  "manifest_kind": "local_package_inventory_not_arm_manifest",
+  "package_id": "76_references_buct-20261126-20",
+  "challenge_id": "buct-20261126-20",
+  "guide": "../../_guides/buct-20261126-20/guide.md",
+  "metadata": "../../_guides/buct-20261126-20/meta.json",
+  "files": [
+    "README.md",
+    "PACKAGE_STATUS.txt",
+    "local_manifest.json",
+    "characterization.json",
+    "src/reconcile_references.py",
+    "tests/test_reconcile_references.py",
+    "templates/input.template.json",
+    "templates/result.template.json",
+    "execution/run.log",
+    "execution/results/README.md",
+    "trace/README.md"
+  ],
+  "local_artifact_disposition": {
+    "execution/run.log": "authoring-time blocker notice only; not a case execution log",
+    "execution/results/README.md": "explains why no case result is present",
+    "trace/README.md": "explains why native trace is absent; trace.jsonl intentionally not fabricated"
+  },
+  "not_present_and_not_fabricated": [
+    "actual manuscript markers",
+    "actual bibliography records",
+    "official ARM schema or runtime manifest",
+    "native execution trace",
+    "actual case result table"
+  ],
+  "network_used": false,
+  "git_used": false
+}

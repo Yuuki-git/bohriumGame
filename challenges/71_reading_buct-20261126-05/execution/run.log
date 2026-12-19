@@ -1,0 +1,9 @@
+LOCAL DRAFT VALIDATION — NOT AN OFFICIAL BENCHMARK RUNTIME
+
+Challenge: buct-20261126-05
+Invocation: PYTHONDONTWRITEBYTECODE=1 python -u -B src/reproduce.py --write-results
+Local checklist status: passed
+Source: _guides/buct-20261126-05/guide.md and meta.json
+Official runtime case: not claimed
+Official judgment or score: not claimed
+Native trace: not generated; trace/trace.jsonl intentionally absent

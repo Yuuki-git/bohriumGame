@@ -1,0 +1,26 @@
+{
+  "ruleset_id": "synthetic-example-only-v1",
+  "field_aliases": {
+    "entity": ["entity", "analyte", "substance", "compound", "material"],
+    "measure": ["measure", "metric", "endpoint", "outcome", "parameter"],
+    "value": ["value", "numeric value", "numeric_value", "reported value"],
+    "unit": ["unit", "units", "value unit"],
+    "missing_reason": ["missing reason", "missing_reason"]
+  },
+  "synonym_rules": [
+    {"rule_id": "SYN-FIELD-MEASURE-01", "field": "measure", "alias": "mass", "canonical": "sample_mass"}
+  ],
+  "number_formats": {
+    "dot_decimal": {"decimal_separator": ".", "grouping_separator": ","},
+    "comma_decimal": {"decimal_separator": ",", "grouping_separator": "."}
+  },
+  "default_number_format_id": null,
+  "missing_markers": [
+    {"marker": "", "meaning": "blank_in_input"}
+  ],
+  "unit_rules": [
+    {"rule_id": "SYN-U-G-MG-01", "measure": "sample_mass", "source_units": ["g"], "target_unit": "mg", "factor": "1000", "offset": "0", "formula": "target = source × factor + offset"},
+    {"rule_id": "SYN-U-MG-MG-01", "measure": "sample_mass", "source_units": ["mg"], "target_unit": "mg", "factor": "1", "offset": "0", "formula": "target = source × factor + offset"}
+  ],
+  "accepted_record_origins": ["paper_extraction", "organizer_augmentation", "unknown"]
+}

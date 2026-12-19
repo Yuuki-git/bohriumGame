@@ -1,0 +1,60 @@
+{
+  "manifest_kind": "local_inventory_not_official_arm",
+  "schema_version": "local-inventory/1.0",
+  "challenge_id": "buct-20261126-16",
+  "authoring_time_status": "blocked_no_case_source",
+  "case_source_status": "not_supplied",
+  "runtime_manifest_status": "not_supplied",
+  "official_arm_schema_status": "not_supplied",
+  "platform_compatibility": "not_claimed; official schema and runtime contract unavailable",
+  "metadata_expected_artifacts": [
+    "arm_manifest.json",
+    "README.md",
+    "src/reproduce.py",
+    "execution/run.log",
+    "execution/results/",
+    "characterization.json",
+    "trace/trace.jsonl"
+  ],
+  "local_artifacts": [
+    "arm_manifest.json",
+    "README.md",
+    "src/validate_triples.py",
+    "tests/test_validate_triples.py",
+    "templates/runtime_input.template.json",
+    "templates/triple.template.json",
+    "characterization.json",
+    "execution/run.log",
+    "execution/results/README.md",
+    "trace/README.md"
+  ],
+  "metadata_artifact_disposition": {
+    "arm_manifest.json": "present as explicitly local inventory; not an official ARM manifest",
+    "README.md": "present",
+    "src/reproduce.py": "not provided; no case runtime contract or source was supplied; local policy helper is src/validate_triples.py and does not extract triples",
+    "execution/run.log": "present as an authoring-time blocker and synthetic-test notice only",
+    "execution/results/": "directory contains README only; no case result was generated",
+    "characterization.json": "present with blocked/no-case status",
+    "trace/trace.jsonl": "intentionally absent; no native format or genuine session was available"
+  },
+  "local_helper": {
+    "purpose": "validate proposed triples against exact source text and local span/evidence rules",
+    "extracts_triples": false,
+    "calls_network": false,
+    "interprets_output_contract": false,
+    "writes_native_trace": false
+  },
+  "runtime_status": "not_run_no_case_input",
+  "runtime_input": null,
+  "generated_case_outputs": [],
+  "official_arm_manifest": {
+    "status": "not_produced",
+    "reason": "No official ARM schema or case runtime manifest was supplied. This file is a local inventory only."
+  },
+  "native_trace": {
+    "metadata_requested_path": "trace/trace.jsonl",
+    "status": "not_available_not_fabricated",
+    "path": null,
+    "reason": "No native trace format or genuine runtime session was supplied."
+  }
+}

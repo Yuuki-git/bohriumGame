@@ -1,0 +1,8 @@
+AUTHORING-TIME BLOCKED STATUS — NOT A PAPER EXECUTION LOG
+
+Challenge: buct-20261126-03
+Status: blocked; no actual paper PDF/case bundle or case/runtime manifest was present in the authoring workspace.
+No PDF was processed. No formula text, equation number, page count, symbol meaning, result, score, or official execution record is claimed.
+The parser and command availability were inventoried for package planning only; the reproduction pipeline was not run against a paper.
+Offline synthetic tests ran with `python -u -B tests/test_reproduce.py`: 10 passed; no paper PDF or benchmark answer was used.
+A genuine native agent/harness trace was not supplied or generated; trace/trace.jsonl is intentionally absent.

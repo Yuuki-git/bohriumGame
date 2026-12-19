@@ -1,0 +1,28 @@
+{
+  "package_input_version": "1.0",
+  "case_id": "C02",
+  "case_name": "进阶案例：从原始材料新建术语表",
+  "task_definition_status": "derived_from_official_guide; case_bundle_missing",
+  "task": {
+    "domain": "Porous materials: gas adsorption and pore-structure characterization",
+    "scope": "Build candidates only from supplied, actually read source contexts for the six guide-declared concept themes. No bilingual answer list or source text is present in this workspace package.",
+    "objective": "Establish supported Chinese-English expressions, definitions, usage boundaries, and source/evidence links; leave unsupported items pending and report actual coverage.",
+    "guide_target_context": "The guide states six concept themes and a local real-literature bundle, but the bundle itself is absent here. No term or citation may be inferred from that description.",
+    "network_policy": "offline_only"
+  },
+  "inputs": [
+    {"asset": "brief.json", "expected_per_guide": true, "availability": "missing", "read_status": "missing", "note": "Not present in this workspace package."},
+    {"asset": "sources.json", "expected_per_guide": true, "availability": "missing", "read_status": "missing", "note": "Not present in this workspace package."},
+    {"asset": "source-cards/", "expected_per_guide": true, "availability": "missing", "read_status": "missing", "note": "No source cards or excerpts were available; no case-data search was performed."}
+  ],
+  "network_used": false,
+  "platform_output_contract": {"status": "not_supplied_in_workspace", "value": null},
+  "output_contract": {
+    "contract_id": "terminology-offline-case-v1",
+    "case_output_dir": "output/",
+    "required_files": ["terms.json", "pending.json", "sources.json", "evidence.json", "changes.json", "run-log.json", "summary.md"],
+    "preserve_platform_contract_verbatim_when_provided": true,
+    "record_blockers_without_inventing_terms_or_sources": true
+  },
+  "execution_status": "blocked_missing_materials"
+}

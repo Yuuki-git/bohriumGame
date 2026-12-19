@@ -1,0 +1,1 @@
+No reproduction result is present because no actual case PDF was available at authoring time. `src/reproduce.py --pdf <actual-paper.pdf>` writes its source-anchored local parser candidates here only after a real invocation. Do not treat this notice as extracted paper content or benchmark completion.

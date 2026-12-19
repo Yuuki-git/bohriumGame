@@ -1,0 +1,12 @@
+LOCAL TRANSLATION REPRODUCTION — NOT AN OFFICIAL BENCHMARK/ARM RUN
+challenge_id=buct-20261126-04
+run_id=12b58fef3e714705a2a2f513e96d5c86
+started_utc=2026-12-17T12:11:18Z
+command=["python", "src/reproduce.py"]
+result=execution/results/translation.json
+validation=passed
+case_status=local_draft_only
+score=not_evaluated
+native_trace=not_generated
+trace_file=trace/trace.jsonl (local runner events only; not a native/official trace)
+publication_note=absolute local executable/workspace paths redacted; local event semantics otherwise preserved

@@ -1,0 +1,19 @@
+{
+  "count_unit": "source occurrences/rows unless a field explicitly defines a later record-level unit",
+  "identified": null,
+  "imported": null,
+  "import_failures": null,
+  "retained_after_dedup": null,
+  "confirmed_duplicate_rows": null,
+  "quarantined_rows": null,
+  "ta_started": null,
+  "ta_not_started": null,
+  "final_include": null,
+  "final_exclude": null,
+  "final_unclear": null,
+  "conflict_pending": null,
+  "review_incomplete": null,
+  "per_source": [],
+  "unknown_reasons": {},
+  "count_notes": "Blank scaffold only. Use null for unknown, explain it, and do not coerce unknown to zero. Populate counts from observed ledgers and preserve each count's unit."
+}

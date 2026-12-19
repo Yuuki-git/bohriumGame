@@ -1,0 +1,1 @@
+case_id,run_id,source_id,publisher_or_repository,title,authors,publication_date,identifier_type,identifier,version,license_or_access_notice,origin_kind,origin_locator,retrieved_at_utc,retrieval_method,tool_version,retained_file,media_type,byte_count,sha256,record_or_page_locator,query_or_filter,page_cursor_or_next_link,response_status,full_file_retained,limitations

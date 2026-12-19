@@ -1,0 +1,11 @@
+AUTHORING-TIME BLOCKER NOTICE — NOT A BENCHMARK EXECUTION LOG
+
+Challenge: buct-20261126-16
+Status: blocked; no case-specific source text or case/runtime manifest was present in the authoring workspace.
+No triples or case evidence were extracted. No score or benchmark result is claimed.
+No official ARM schema or native trace format/session was supplied. trace/trace.jsonl is intentionally absent.
+This file records package authoring status only. It is not a platform run log or a native trace.
+
+Offline helper tests: 11 passed, 0 failed; synthetic strings only.
+Command executed with `PYTHONDONTWRITEBYTECODE=1`: python -u -B D:/GAME/21_skill3/challenges/72_knowledge_buct-20261126-16/tests/test_validate_triples.py
+These are package unit tests, not a case execution or benchmark result.

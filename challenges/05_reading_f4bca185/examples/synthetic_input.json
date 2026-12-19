@@ -1,0 +1,31 @@
+{
+  "schema_version": "paper-records-v1",
+  "records": [
+    {
+      "row_id": "SYN-PAPER-001",
+      "record_origin": "paper_extraction",
+      "source": {
+        "source_id": "SYNTHETIC-PAPER-A",
+        "citation": "Synthetic demonstration only; not a real paper",
+        "locator": {"page": 2, "table": "Synthetic Table 1", "row": "S1"},
+        "quote": "SYNTHETIC ONLY: displayed mass is 1.250 g."
+      },
+      "context": {"experiment_id": "SYNTH-EXP-1", "sample_id": "SYNTH-SAMPLE-1", "replicate_id": "SYNTH-REP-1", "condition": {"temperature": "synthetic-20"}},
+      "number_format_id": "dot_decimal",
+      "fields": {"Analyte": "Synthetic material A", "Endpoint": "mass", "Value": "1.250", "Unit": "g"}
+    },
+    {
+      "row_id": "SYN-ORG-001",
+      "record_origin": "organizer_augmentation",
+      "source": {
+        "source_id": "SYNTHETIC-PAPER-A",
+        "citation": "Synthetic demonstration only; not a real paper",
+        "locator": {"page": 2, "table": "Synthetic Table 1", "row": "S1"},
+        "quote": "SYNTHETIC ONLY: organizer-added format variant; not author data."
+      },
+      "context": {"experiment_id": "SYNTH-EXP-1", "sample_id": "SYNTH-SAMPLE-1", "replicate_id": "SYNTH-REP-1", "condition": {"temperature": "synthetic-20"}},
+      "number_format_id": "dot_decimal",
+      "fields": {"Analyte": "Synthetic material A", "Endpoint": "mass", "Value": "1250", "Unit": "mg"}
+    }
+  ]
+}

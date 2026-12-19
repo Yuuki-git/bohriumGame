@@ -1,0 +1,1 @@
+`local_draft_result.json` is a local draft and transparent deterministic checklist result based only on the source sentence supplied in the local guide and metadata. It is not an official runtime result, benchmark judgment, or score. The checklist's finite lexical and structural rules are disclosed in the JSON and `src/reproduce.py`.

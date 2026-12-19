@@ -1,0 +1,17 @@
+# Intentionally blank template: not a search trace or case result.
+run_id: ""
+case_id: null
+plan_versions: []
+branches: []
+events: []
+budget:
+  calls_limit: null
+  revisions_limit: null
+  retry_limit_per_request: 1
+  time_limit_seconds: null
+last_validated_checkpoint: null
+handoff:
+  status: not_requested
+  question: null
+  evidence_refs: []
+  human_response_ref: null

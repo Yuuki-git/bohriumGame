@@ -1,0 +1,16 @@
+BUCT-07 local package checks
+Date: 2026-12-19
+Scope: Synthetic tests and structural checks only; no actual study source/result facts were available or used.
+
+Commands and outcomes:
+
+1. `PYTHONDONTWRITEBYTECODE=1 python -u -B /d/GAME/21_skill3/challenges/88_methods_buct-20261126-07/tests/test_validate_methods.py`
+   - PASS: 9 synthetic tests.
+2. `PYTHONDONTWRITEBYTECODE=1 python -u -B /d/GAME/21_skill3/challenges/88_methods_buct-20261126-07/validate_methods.py --input /d/GAME/21_skill3/challenges/88_methods_buct-20261126-07/templates/methods_input.template.json`
+   - PASS: CLI exit 0 for a valid but blank input; overall, design, statistics, and ethics states are all `BLOCKED`, with no validation errors.
+3. `PYTHONDONTWRITEBYTECODE=1 python -u -B -c "import json,pathlib; root=pathlib.Path(r'D:\\GAME\\21_skill3\\challenges\\88_methods_buct-20261126-07'); files=list(root.rglob('*.json')); [json.loads(path.read_text(encoding='utf-8')) for path in files]; print('JSON_OK', len(files), 'files')"`
+   - PASS: `JSON_OK 5 files`.
+4. Package inventory check
+   - PASS: no symlinks, `__pycache__` directories, or `.pyc` files.
+
+No network or Git operations were used. No Methods prose, real result file, native ARM manifest, or native trace was produced.

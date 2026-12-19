@@ -1,0 +1,57 @@
+{
+  "manifest_type": "local-reproduction-package",
+  "manifest_schema_version": "1.0",
+  "challenge_id": "buct-20261126-02",
+  "benchmark_id": 25,
+  "title": "Reading scanned-paper extraction and coverage gaps",
+  "task_source": "_guides/buct-20261126-02/guide.md and meta.json",
+  "deliverable_kind": "reusable local reproduction tooling; not a Skill and not an official platform submission",
+  "case_status": "not_run_on_case_input_not_supplied",
+  "case_input_contract": {
+    "provided_at_authoring": false,
+    "required": "An external JSON case manifest with a relative pdf_path under its own directory; PDF/review inputs must have no symlink or reparse components",
+    "tool_policy": "Only fixed allowlisted executable names found on PATH may be invoked; case tools declarations are names only and custom executable paths are rejected",
+    "optional": ["allowlisted tool names (resolved from PATH only)", "render_dpi", "tool_timeout_seconds", "wall_clock_cap_seconds (lower than or equal to 900 only)", "deskew.enabled", "case-configured thresholds", "human coverage review path"]
+  },
+  "execution": {
+    "entrypoint": "src/reproduce.py",
+    "command": "PYTHONDONTWRITEBYTECODE=1 python -u -B src/reproduce.py --case-manifest <external-case.json>",
+    "without_case_manifest": "Produces a blocked no-input run report and records only actual local runner events; no PDF or page coverage is claimed",
+    "maximum_pages": 500,
+    "maximum_tool_timeout_seconds": 120,
+    "maximum_whole_run_wall_clock_seconds": 900,
+    "case_may_lower_whole_run_cap_only": true,
+    "subprocess_timeout_is_clamped_to_remaining_run_budget": true,
+    "pages_after_deadline_are_not_attempted": true,
+    "results_root": "execution/results/",
+    "run_log": "execution/run.log",
+    "trace": {
+      "path": "trace/trace.jsonl",
+      "schema": "buct-local-execution-event/v1",
+      "is_official_harness_trace": false,
+      "generation_rule": "Append only events emitted by actual runner invocations; do not synthesize events or represent this as an official trace"
+    }
+  },
+  "expected_artifacts_from_task_metadata": [
+    "arm_manifest.json",
+    "README.md",
+    "src/reproduce.py",
+    "execution/run.log",
+    "execution/results/",
+    "characterization.json",
+    "trace/trace.jsonl"
+  ],
+  "evidence_policy": {
+    "no_case_answer_embedded": true,
+    "no_dependency_install_or_network": true,
+    "only_fixed_allowlisted_executables_found_on_PATH_are_checked_or_run": true,
+    "case_tool_declarations_are_names_only_and_cannot_supply_executable_paths": true,
+    "case_PDF_and_review_paths_must_be_relative_inside_manifest_directory_without_symlink_or_reparse_components": true,
+    "generated_outputs_must_remain_below_package_root_without_symlink_or_reparse_components": true,
+    "semantic_coverage_requires_human_review": true,
+    "ocr_confidence_is_diagnostic_not_accuracy": true,
+    "thresholds_are_reported_only_when_configured_by_case": true,
+    "blank_or_unreadable_is_distinct_from_not_attempted": true
+  },
+  "repository_convention_note": "The inspected repository tooling/docs do not define an ARM manifest schema or a native execution/results/trace convention for this non-Skill benchmark deliverable. The local schema and event trace are labeled explicitly and make no claim of platform compatibility."
+}

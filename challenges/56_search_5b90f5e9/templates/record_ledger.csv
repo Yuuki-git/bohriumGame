@@ -1,0 +1,1 @@
+record_id,source_id,source_record_id,source_row_locator,export_path,export_sha256,raw_title,raw_abstract,raw_doi,raw_pmid,raw_authors,raw_year,raw_document_type,version_group_id,version_relation,dedup_group_id,canonical_record_id,dedup_status,dedup_rule,evidence_locator,operator_id,decision_time_utc,metadata_conflict_notes

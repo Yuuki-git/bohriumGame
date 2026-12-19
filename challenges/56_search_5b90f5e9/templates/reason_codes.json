@@ -1,0 +1,36 @@
+{
+  "dictionary_status": "generic_unmapped_starter",
+  "notice": "Every starter code is disabled. Map, define, and approve only codes supported by the actual frozen protocol; do not use these defaults as case criteria.",
+  "codes": [
+    {
+      "code": "exclude_population_or_material",
+      "enabled": false,
+      "criterion_ref": "",
+      "definition": ""
+    },
+    {
+      "code": "exclude_concept_or_intervention",
+      "enabled": false,
+      "criterion_ref": "",
+      "definition": ""
+    },
+    {
+      "code": "exclude_context_or_design",
+      "enabled": false,
+      "criterion_ref": "",
+      "definition": ""
+    },
+    {
+      "code": "exclude_publication_type_or_language",
+      "enabled": false,
+      "criterion_ref": "",
+      "definition": ""
+    },
+    {
+      "code": "unclear_title_abstract_insufficient",
+      "enabled": false,
+      "criterion_ref": "",
+      "definition": ""
+    }
+  ]
+}

@@ -1,0 +1,40 @@
+{
+  "characterization_version": "local-benchmark-characterization-v1",
+  "challenge_id": "buct-20261126-07",
+  "status": "BLOCKED",
+  "task_kind": "Methods evidence mapping and completeness validation; no Methods prose generated",
+  "source_review": {
+    "guide_read_completely": true,
+    "meta_read_completely": true,
+    "guide_path": "../../_guides/buct-20261126-07/guide.md",
+    "meta_path": "../../_guides/buct-20261126-07/meta.json",
+    "actual_result_description_supplied": false,
+    "actual_methods_or_protocol_source_supplied": false
+  },
+  "observed_task_prompt": {
+    "text": "Given a result description (including 3 comparator groups, 2 statistical tests, sample size 120), write a Methods section with experimental design, statistical methods, and an ethics statement, without repeating result numbers.",
+    "interpretation": "This is a task instruction only. The referenced result description itself is not present, so its counts do not establish study methods or ethics."
+  },
+  "unavailable_contract_material": {
+    "case_id": null,
+    "full_output_contract": null,
+    "official_arm_schema": null,
+    "native_trace_schema": null,
+    "note": "meta.json contains an expected_artifacts list, not the official ARM schema, full output contract, or native trace schema."
+  },
+  "unsupported_inferences_blocked": [
+    "Do not infer study design, allocation, procedures, endpoint, or analysis population from a result summary or group count.",
+    "Do not infer or name statistical tests from a count of tests, significance result, or sample size.",
+    "Do not infer ethics review, approval/exemption, consent, or participant protections from results or sample counts.",
+    "A count-only source is insufficient for any field other than target_sample_size; results_only sources are ineligible for every Methods field."
+  ],
+  "available_local_work": {
+    "validator": "validate_methods.py",
+    "evidence_input_template": "templates/methods_input.template.json",
+    "test_scope": "Synthetic unit and CLI tests only; no actual study facts or result description are embedded.",
+    "status_semantics": ["BLOCKED", "PARTIAL", "COMPLETE"],
+    "section_states_are_independent": ["design", "statistics", "ethics"]
+  },
+  "official_execution_ready": false,
+  "reason_not_ready": "No actual source/result description and no official ARM/output-contract/native-trace specification were supplied."
+}

@@ -1,0 +1,34 @@
+{
+  "challenge_id": "buct-20261126-04",
+  "deliverable_kind": "local translation reproduction package; not a Skill or official platform submission",
+  "generated_outputs": [
+    "execution/results/translation.json",
+    "execution/run.log",
+    "characterization.json",
+    "trace/trace.jsonl"
+  ],
+  "judged_or_scored": false,
+  "manifest_kind": "local_reproduction_manifest",
+  "official_runtime_case": false,
+  "platform_arm_schema_status": "no_official_schema_found_in_inspected_local_repository_docs_or_tooling",
+  "platform_native_compatibility": "unverified_and_not_claimed",
+  "requested_artifacts_from_metadata": [
+    "arm_manifest.json",
+    "README.md",
+    "src/reproduce.py",
+    "execution/run.log",
+    "execution/results/",
+    "characterization.json",
+    "trace/trace.jsonl"
+  ],
+  "runtime_input": "public challenge sentence embedded verbatim in source and result",
+  "runtime_status": "local_helper_invoked",
+  "schema_version": "local-manifest/1.0",
+  "score": null,
+  "self_hash_policy": "excluded_by_design",
+  "task_source": [
+    "_guides/buct-20261126-04/guide.md",
+    "_guides/buct-20261126-04/meta.json"
+  ],
+  "trace_status": "local_events_only_not_an_official_or_native_harness_trace"
+}

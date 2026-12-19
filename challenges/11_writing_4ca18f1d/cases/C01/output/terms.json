@@ -1,0 +1,46 @@
+{
+  "case_id": "C01",
+  "library_version": null,
+  "terms": [],
+  "case_status": "blocked_missing_materials",
+  "record_type": "empty_template_not_scientific_result",
+  "official_case_input": {
+    "path": "official_materials/dataset-v1/resources/cases/C01/input.json",
+    "package_path": "cases/C01/input.json",
+    "sha256": "e9890664b4cee350723237aded0e21d6fbc60ae23609d34fc6a7f723138fcd5a",
+    "dataset_id": "paper2arm-task-challenge-4ca18f1d-03d28a89",
+    "dataset_version": "1",
+    "public_manifest_sha256": "d02a85d02c3bd5cecb028abb3bca26e9f29e6ad2089574af3d3ea6f4b46c32ac",
+    "verified": true,
+    "case_mode": "audit",
+    "output_directory": "outputs/C01"
+  },
+  "case_blockers": [
+    {
+      "asset": "materials/existing-library.json",
+      "status": "missing",
+      "reason": "Referenced by the official input/guide, but absent from the downloaded public-manifest resources."
+    },
+    {
+      "asset": "materials/existing-evidence.json",
+      "status": "missing",
+      "reason": "Referenced by the official input/guide, but absent from the downloaded public-manifest resources."
+    },
+    {
+      "asset": "materials/sources.json",
+      "status": "missing",
+      "reason": "Referenced by the official input/guide, but absent from the downloaded public-manifest resources."
+    },
+    {
+      "asset": "materials/provenance.json",
+      "status": "missing",
+      "reason": "Referenced by the official input/guide, but absent from the downloaded public-manifest resources."
+    },
+    {
+      "asset": "materials/source-cards/",
+      "status": "missing",
+      "reason": "Referenced by the official input/guide, but absent from the downloaded public-manifest resources."
+    }
+  ],
+  "note": "Official case configuration was downloaded and hash-verified. Required source/glossary materials are still missing; no terminology result was generated."
+}

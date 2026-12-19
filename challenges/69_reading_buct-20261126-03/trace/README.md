@@ -1,0 +1,1 @@
+`trace/trace.jsonl` is intentionally absent. No genuine native agent/harness session trace was supplied or generated. The local parser log is not a native trace, and this package does not synthesize trace events. Add a trace only if it is captured by the actual benchmark runner/session and its provenance is retained.

@@ -1,0 +1,6 @@
+Local synthetic test run only
+Command: PYTHONDONTWRITEBYTECODE=1 python -u -B -m unittest discover -s tests -v
+Result: PASS (8 tests)
+Scope: normalization bounds, explicit type evidence, distinct field states, conservative duplicate proposals/no merge, runtime envelope preservation, empty-list safety.
+Input references: synthetic test literals only; no task references supplied or processed.
+Official runtime contract/native trace: unavailable; no native trace emitted.

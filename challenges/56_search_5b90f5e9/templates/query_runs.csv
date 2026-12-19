@@ -1,0 +1,1 @@
+query_id,source_id,source_name,platform,interface,field_scope,exact_query,limits,planned_date_utc,started_at_utc,completed_at_utc,result_count,outcome,export_path,export_sha256,notes

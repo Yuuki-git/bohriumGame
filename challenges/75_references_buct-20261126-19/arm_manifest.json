@@ -1,0 +1,33 @@
+{
+  "manifest_status": "LOCAL / UNVERIFIED",
+  "artifact_kind": "local helper manifest; not an official ARM manifest",
+  "challenge_id": "buct-20261126-19",
+  "source_basis": [
+    "_guides/buct-20261126-19/guide.md, read locally",
+    "_guides/buct-20261126-19/meta.json, read locally"
+  ],
+  "availability": {
+    "actual_12_reference_list": false,
+    "runtime_case_id": false,
+    "runtime_output_contract": false,
+    "official_arm_schema": false,
+    "native_trace_format": false
+  },
+  "provided_local_artifacts": [
+    "README.md",
+    "src/reproduce.py",
+    "tests/test_reproduce.py",
+    "templates/input.template.json",
+    "templates/reference-entry.template.json",
+    "templates/local-analysis-output.template.json",
+    "characterization.json",
+    "PACKAGE_STATUS.txt",
+    "execution/run.log"
+  ],
+  "intentionally_not_provided": [
+    "formatted GB/T 7714 result",
+    "duplicate groups or merged records for the absent input list",
+    "official ARM output or schema claim",
+    "native trace or fabricated runtime execution record"
+  ]
+}

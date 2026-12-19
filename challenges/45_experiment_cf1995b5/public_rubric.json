@@ -1,0 +1,63 @@
+{
+  "rubric_version": "public-guide-as-read",
+  "source": "_guides/challenge-cf1995b5/guide.md, scoring dimensions section (guide lines 46-60)",
+  "scored_total": 100,
+  "categories": [
+    {
+      "name": "Actual effect",
+      "points": 40,
+      "subcriteria": [
+        {"name": "Task completion", "points": 15},
+        {"name": "Result correctness", "points": 15},
+        {"name": "Result completeness", "points": 5},
+        {"name": "Result verifiability", "points": 5}
+      ]
+    },
+    {
+      "name": "Use gain",
+      "points": 25,
+      "subcriteria": [
+        {"name": "Quality gain", "points": 15},
+        {"name": "Efficiency gain", "points": 5},
+        {"name": "Verifiability of gain", "points": 5}
+      ]
+    },
+    {
+      "name": "Innovation gain",
+      "points": 15,
+      "subcriteria": [
+        {"name": "New capability", "points": 5},
+        {"name": "Method improvement", "points": 5},
+        {"name": "Evidence of innovation", "points": 5}
+      ]
+    },
+    {
+      "name": "Reliable experience",
+      "points": 10,
+      "subcriteria": [
+        {"name": "Invocation/usability", "points": 3},
+        {"name": "Runtime stability", "points": 4},
+        {"name": "Exception handling", "points": 3}
+      ]
+    },
+    {
+      "name": "Ecosystem contribution",
+      "points": 10,
+      "subcriteria": [
+        {"name": "Documentation completeness", "points": 3},
+        {"name": "Reusable resources", "points": 4},
+        {"name": "Sharing value", "points": 3}
+      ]
+    }
+  ],
+  "optional_bonus": {
+    "name": "Public GitHub work link",
+    "maximum_points": 5,
+    "separate_from_scored_total": true
+  },
+  "hard_thresholds": {
+    "exposed_in_available_public_guide_or_metadata": false,
+    "handling": "Do not infer, change, or claim satisfaction; preserve any live evaluator thresholds if explicitly supplied at runtime."
+  },
+  "use_note": "This reproduces only the available public point structure. It is not an evaluator result, hidden rubric, threshold declaration, or score claim."
+}

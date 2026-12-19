@@ -1,0 +1,85 @@
+{
+  "case_id": "C03",
+  "case_execution_status": "not_run_blocked_missing_materials",
+  "case_run_attempted": false,
+  "official_case_input_read_and_hash_verified": true,
+  "authoring_preflight_inputs_read": [
+    {
+      "path": "official_materials/dataset-v1/resources/cases/C03/input.json",
+      "package_path": "cases/C03/input.json",
+      "sha256": "bf4bcdb224265cfe36817faae45e5f751d77c808696c9157937941e882cc27a1",
+      "dataset_id": "paper2arm-task-challenge-4ca18f1d-03d28a89",
+      "dataset_version": "1",
+      "public_manifest_sha256": "d02a85d02c3bd5cecb028abb3bca26e9f29e6ad2089574af3d3ea6f4b46c32ac",
+      "verified": true,
+      "case_mode": "maintain",
+      "output_directory": "outputs/C03"
+    },
+    {
+      "path": "official_materials/dataset-v1/resources/common/task-instruction.txt",
+      "sha256": "6889f759a55f63db0ed5cb0334c5d909ecc087e1905b473e24b54aac6596deb1",
+      "purpose": "official common task/output/scoring material"
+    },
+    {
+      "path": "official_materials/dataset-v1/resources/common/output-requirements.md",
+      "sha256": "1221b142a91061610f169bcc055036ad4659afc41c4ada23643b3c3b9e69d23b",
+      "purpose": "official common task/output/scoring material"
+    },
+    {
+      "path": "official_materials/dataset-v1/resources/common/scoring-overview.md",
+      "sha256": "5627d3429fc1f5cd0bc75d43a38aa542dc6d5bd7e4bfe58472cf23bdca9b8f8a",
+      "purpose": "official common task/output/scoring material"
+    }
+  ],
+  "missing_inputs": [
+    "materials/existing-library.json",
+    "materials/existing-evidence.json",
+    "materials/sources.json",
+    "materials/change-requests.json",
+    "materials/source-cards/"
+  ],
+  "case_inputs_read": [],
+  "model": null,
+  "tools_used_for_case": [],
+  "mode": "maintain",
+  "network_used": false,
+  "official_dataset_downloaded_via_network": true,
+  "start_time": null,
+  "end_time": null,
+  "duration_seconds": null,
+  "manual_changes": [],
+  "case_outputs_are_templates": true,
+  "dataset_bundle_status": "partial_public_bundle; case configuration/common resources verified but referenced material assets absent",
+  "package_validation": {
+    "self_test": "passed_in_memory_synthetic_cases_only",
+    "package_structure_and_manifest": "passed",
+    "official_public_manifest_and_six_listed_resources": "passed_hash_verification",
+    "local_harbor_preflight": "passed_no_github_check",
+    "local_harbor_preflight_file_count": 49,
+    "local_harbor_preflight_errors": [],
+    "local_harbor_preflight_warnings": [],
+    "academic_concept_review": "blocked_missing_sources",
+    "scope": "package validation and source-bundle integrity only; not a C01/C02/C03 case execution"
+  },
+  "known_limits": [
+    "No source cards, literature source index, existing glossary, C02 brief, or C03 change request material was downloaded.",
+    "No case run, term extraction, source reading, academic concept review, or gain comparison was performed."
+  ],
+  "note": "Only case configuration and common public instructions were inventoried. Case-specific material processing was not attempted.",
+  "official_dataset_file_index_inspection": {
+    "checked_with": [
+      "playground data get",
+      "bohr wenyon dataset versions",
+      "bohr wenyon dataset files --version 1"
+    ],
+    "dataset_id": "paper2arm-task-challenge-4ca18f1d-03d28a89",
+    "only_listed_version": 1,
+    "version_count": 1,
+    "file_dataset_lifecycle_state": "ready",
+    "file_dataset_parse_state": "partial",
+    "listed_file_count_including_public_manifest": 7,
+    "public_manifest_resource_count_excluding_manifest": 6,
+    "referenced_case_material_paths_listed": false,
+    "result": "The pinned official dataset version has no alternate version or additional files to download; organizer correction/supplement is required."
+  }
+}

@@ -1,0 +1,5 @@
+# Local LaTeX reference diagnostic helper — BUCT-25
+
+No case LaTeX snippet or runtime contract is available. This package provides a read-only static checker for an explicitly supplied `source_latex` string, identifying literal labels, references, duplicates, undefined references, unmatched environments, and suspicious `&` outside recognized math environments. It never rewrites source, renumbers equations, compiles TeX, or claims a case answer. Comment and custom-environment semantics make some diagnostics heuristic and require human review.
+
+Run with `PYTHONDONTWRITEBYTECODE=1 python -u -B src/reproduce.py --input <actual-local.json> [--output <new-report.json>]`. Input may carry `case_id` and `output_contract`, which are passed through unchanged. Output is create-only; the parent must exist, and symlink/reparse paths are rejected. No actual repair, compile run, official score, ARM compatibility, or native trace is claimed.

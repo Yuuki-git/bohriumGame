@@ -1,0 +1,40 @@
+{
+  "characterization_type": "local_package_and_limitation_record_not_benchmark_result",
+  "challenge_id": "buct-20261126-20",
+  "task_summary": "Reconcile actual in-text citation markers with actual bibliography entries for uncited items, repeated uses, and numbering discrepancies.",
+  "source_inventory": {
+    "challenge_guide_read_in_full": true,
+    "challenge_meta_read_in_full": true,
+    "actual_manuscript_markers_available": false,
+    "actual_bibliography_available": false,
+    "runtime_manifest_available": false,
+    "official_arm_schema_available": false,
+    "native_trace_available": false
+  },
+  "implementation": {
+    "language": "Python standard library only",
+    "accepts_caller_supplied_occurrences_and_entries": true,
+    "preserves_occurrence_order_and_duplicates": true,
+    "identifier_matching": "exact string equality only",
+    "complete_partial_truncated_inventory_states": true,
+    "strict_numeric_bracket_parser": "exact bracketed integer or comma-separated integer list; no range expansion",
+    "unparsed_span_behavior": "preserve as unresolved and downgrade effective completeness",
+    "uncited_label_requires": "both declared inventories complete and every marker parseable",
+    "numbering_mismatch_behavior": "manual review proposals only; no target mapping inferred and no renumbering",
+    "runtime_context_passthrough": ["case_id", "output_contract"]
+  },
+  "validation_scope": {
+    "tests": "synthetic fixtures only",
+    "synthetic_test_count": 11,
+    "synthetic_tests_passed": true,
+    "test_command": "PYTHONDONTWRITEBYTECODE=1 python -u -B -m unittest discover -s tests -v",
+    "package_json_syntax_valid": true,
+    "symlinks_found": false,
+    "python_cache_files_found": false,
+    "actual_case_run": false,
+    "official_runtime_conformance": "not assessable without the official ARM schema/manifest",
+    "trace_validation": "not applicable; no trace was created"
+  },
+  "network_used": false,
+  "git_used": false
+}

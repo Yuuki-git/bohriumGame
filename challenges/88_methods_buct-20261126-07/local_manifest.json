@@ -1,0 +1,60 @@
+{
+  "package_kind": "local_non_skill_benchmark_support",
+  "package_status": "BLOCKED_FOR_OFFICIAL_EXECUTION",
+  "challenge_id": "buct-20261126-07",
+  "case_id": null,
+  "output_contract": null,
+  "guide_title": "方法撰写｜从结果反推方法段",
+  "guide_track": "new_discovered",
+  "guide_origin": "benchmark",
+  "benchmark_id_from_meta": 25,
+  "source_files_read_in_full": [
+    "../../_guides/buct-20261126-07/guide.md",
+    "../../_guides/buct-20261126-07/meta.json"
+  ],
+  "guide_prompt_task_facts_only": {
+    "requests_sections": ["experimental design", "statistical methods", "ethics statement"],
+    "mentions_in_prompt": {
+      "comparator_groups": 3,
+      "statistical_tests": 2,
+      "sample_size": 120
+    },
+    "these_counts_are_study_source_facts": false
+  },
+  "official_expected_artifacts_from_meta": [
+    "arm_manifest.json",
+    "README.md",
+    "src/reproduce.py",
+    "execution/run.log",
+    "execution/results/",
+    "characterization.json",
+    "trace/trace.jsonl"
+  ],
+  "missing_official_inputs": [
+    "actual source/result description",
+    "case_id",
+    "full output_contract",
+    "official ARM schema",
+    "native trace schema",
+    "study design, group allocation, endpoint, and analysis facts",
+    "named statistical tests and analysis plan",
+    "ethics approval/exemption and consent status"
+  ],
+  "local_package_artifacts": [
+    "README.md",
+    "validate_methods.py",
+    "templates/methods_input.template.json",
+    "templates/source.template.json",
+    "templates/claim.template.json",
+    "tests/test_validate_methods.py",
+    "characterization.json",
+    "execution/run.log",
+    "execution/results/README.md",
+    "trace/README.md"
+  ],
+  "native_arm_manifest_created": false,
+  "native_trace_created": false,
+  "methods_draft_created": false,
+  "network_used": false,
+  "git_used": false
+}

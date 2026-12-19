@@ -1,0 +1,1 @@
+AUTHORING-TIME BLOCKER — no actual English passage, case input, source text, translations, or runtime output_contract was supplied. No case result, semantic difference, correction, score, or official run output is available. No result file is fabricated; synthetic-only helper tests are not case results.

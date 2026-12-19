@@ -1,0 +1,5 @@
+BLOCKED — NOT A COMPLETE TERMINOLOGY DATA DELIVERABLE
+
+The pinned official Wenyon dataset version 1 was downloaded via Playground. Its public manifest hash matches the pinned challenge metadata, and all six resources listed in that manifest passed size/SHA-256 verification. The download includes the three official C01/C02/C03 input configurations and common task/output/scoring documents. It does **not** include the referenced C01 old glossary/evidence/provenance/source cards, C02 brief/source index/source cards, or C03 old glossary/evidence/source index/change requests/source cards. These missing paths are recorded in `cases/C0X/material-status.json`; the official inputs and public bundle are preserved under `official_materials/`.
+
+Local validation: the in-memory synthetic checker passed; the package structure/manifest check passed; the pinned public manifest and all six listed resources passed SHA-256/size checks; and Harbor package preflight passed with 49 UTF-8 text files, no errors or warnings. These checks do not perform C01/C02/C03 case execution or academic concept review.

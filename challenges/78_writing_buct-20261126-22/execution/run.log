@@ -1,0 +1,8 @@
+AUTHORING-TIME BLOCKER — NOT A CASE EXECUTION LOG
+
+Challenge: buct-20261126-22
+No source abstract or case runtime input was supplied.
+No rewrite, before/after comparison, or five edit explanations are claimed.
+No official ARM run, score, or native trace is claimed.
+
+Local validation only: 7 synthetic tests passed using `PYTHONDONTWRITEBYTECODE=1 python -u -B`; CLI help and JSON syntax checks passed. These checks did not process any case abstract.

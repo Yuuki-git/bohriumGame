@@ -1,0 +1,38 @@
+{
+  "candidate_translation_zh": "我们报告了一项为期12-week的随机试验，共有240名参与者接受5 mg/day的化合物X治疗。主要终点LDL-C降低幅度在治疗组为18.4%，安慰剂组为6.1%（p<0.001）。治疗组中有9.2%发生不良事件。",
+  "challenge_id": "buct-20261126-04",
+  "fidelity": {
+    "all_exact_numeric_strings_present_once": true,
+    "exact_numeric_strings": [
+      "12-week",
+      "240",
+      "5 mg/day",
+      "18.4%",
+      "6.1%",
+      "p<0.001",
+      "9.2%"
+    ],
+    "no_external_sources_used": true,
+    "scope_note": "原文只报告治疗组不良事件比例为9.2%，没有给出安慰剂组不良事件比例；译文未补入安慰剂组不良事件数据。"
+  },
+  "judged_or_scored": false,
+  "official_runtime_case": false,
+  "provenance_notice": "This is a local draft answer grounded only in the sentence supplied in the public guide/meta; it is not a separate official runtime case or a judged/scored result.",
+  "record_kind": "local_draft_translation",
+  "schema_version": "local-translation-result/1.0",
+  "score": null,
+  "source": {
+    "provenance": [
+      "_guides/buct-20261126-04/guide.md",
+      "_guides/buct-20261126-04/meta.json"
+    ],
+    "status": "copied_verbatim_from_public_challenge_guide_and_metadata",
+    "text": "We report a 12-week randomized trial of 240 participants receiving 5 mg/day of compound X. The primary endpoint, LDL-C reduction, reached 18.4% versus 6.1% in placebo (p<0.001). Adverse events occurred in 9.2% of the treatment arm."
+  },
+  "terminology": {
+    "LDL-C": "LDL-C",
+    "adverse events": "不良事件",
+    "compound X": "化合物X",
+    "placebo": "安慰剂"
+  }
+}

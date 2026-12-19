@@ -24,6 +24,10 @@ Each challenge folder contains:
 | 09 | 写作09｜方法与实验章节写作 (Methods & Experiments Sections) | `methods-experiments-writer` | [09_写作09_方法与实验章节写作/submission](./09_%E5%86%99%E4%BD%9C09_%E6%96%B9%E6%B3%95%E4%B8%8E%E5%AE%9E%E9%AA%8C%E7%AB%A0%E8%8A%82%E5%86%99%E4%BD%9C/submission) | [SKILL.md](./09_%E5%86%99%E4%BD%9C09_%E6%96%B9%E6%B3%95%E4%B8%8E%E5%AE%9E%E9%AA%8C%E7%AB%A0%E8%8A%82%E5%86%99%E4%BD%9C/submission/SKILL.md) | [test_skill.py](./09_%E5%86%99%E4%BD%9C09_%E6%96%B9%E6%B3%95%E4%B8%8E%E5%AE%9E%E9%AA%8C%E7%AB%A0%E8%8A%82%E5%86%99%E4%BD%9C/tests/test_skill.py) |
 | 10 | 写作13｜LaTeX 写作与编译 (LaTeX Writing & Compilation) | `latex-writing-compilation` | [10_写作13_LaTeX写作与编译/submission](./10_%E5%86%99%E4%BD%9C13_LaTeX%E5%86%99%E4%BD%9C%E4%B8%8E%E7%BC%96%E8%AF%91/submission) | [SKILL.md](./10_%E5%86%99%E4%BD%9C13_LaTeX%E5%86%99%E4%BD%9C%E4%B8%8E%E7%BC%96%E8%AF%91/submission/SKILL.md) | [test_skill.py](./10_%E5%86%99%E4%BD%9C13_LaTeX%E5%86%99%E4%BD%9C%E4%B8%8E%E7%BC%96%E8%AF%91/tests/test_skill.py) |
 
+## Additional challenge-package collection
+
+The [`challenges/`](./challenges/) directory contains the 88 challenge folders copied from a separate local workspace at the owner's request. See its [index](./challenges/README.md) for scope and provenance caveats. These folders are local artifacts with mixed readiness; a local helper or synthetic test pass is not an official case run, platform-compatible submission, or score. Individual packages document their blockers and validation limits.
+
 ## Running Automated Verification Locally
 
 ```bash

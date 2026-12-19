@@ -1,0 +1,15 @@
+{
+  "claim_id": "TODO: stable claim identifier",
+  "section": "design",
+  "field": "study_design",
+  "statement": "TODO: one Methods sentence only; leave TODO until directly supported",
+  "evidence": [
+    {
+      "source_id": "TODO: supplied source_id",
+      "start": 0,
+      "end": 0,
+      "quote": "TODO: exact source substring",
+      "relation": "direct"
+    }
+  ]
+}

@@ -1,0 +1,43 @@
+{
+  "schema": "local-reproduction-characterization/v1",
+  "challenge_id": "buct-20261126-02",
+  "benchmark_id": 25,
+  "task_description": "A scanned paper is described as having no text layer, skew, and header interference. The task asks for title, abstract, five section bodies, reference entries, found/missing coverage, exact page gaps, and the actual fallback/degradation path.",
+  "authoring_workspace_observation": {
+    "case_pdf_present": false,
+    "case_manifest_present": false,
+    "runtime_manifest_present": false,
+    "case_page_count": null,
+    "paper_content_observed": false,
+    "result": "No case-level extraction or coverage metrics can be reported from the authoring workspace."
+  },
+  "package_scope": [
+    "Accept an externally supplied PDF through an external case manifest.",
+    "Verify PDF signature, record file size and SHA-256, and verify page count using an available supported tool.",
+    "Test page-level text availability; render, OCR and deskew only through fixed allowlisted executable names resolved from PATH, optionally restricted by case-declared tool names.",
+    "Enforce a hard 900-second whole-run monotonic deadline, allow case manifests to lower it only, clamp every subprocess timeout to remaining budget, and report later pages as not_attempted after expiry.",
+    "Constrain the PDF and coverage-review files to relative paths below the case-manifest directory; reject traversal and symlink/reparse components.",
+    "Record per-page attempts, tool versions, actual outputs, errors, and configured thresholds only when present in case input.",
+    "Report page extraction gaps separately from semantic title/abstract/section/reference coverage.",
+    "Require human review for semantic segmentation and transcription validation."
+  ],
+  "observed_case_metrics": null,
+  "coverage": {
+    "found_count": null,
+    "missing_count": null,
+    "exact_page_gaps": null,
+    "reason": "No PDF was supplied, so no page inventory or content review occurred."
+  },
+  "fallback_path_observed_during_authoring": [
+    "No case manifest was supplied.",
+    "The runner recorded a blocked no-input invocation.",
+    "No PDF page count, text-layer status, OCR result, deskew result, semantic extraction, or paper coverage was observed."
+  ],
+  "score": null,
+  "limitations": [
+    "This package does not embed a case answer or synthetic whole-paper output.",
+    "Tesseract confidence is a tool-reported diagnostic and not calibrated transcription accuracy.",
+    "OCR-empty pages remain unresolved blank-or-unreadable unless classified by a reviewer; pages not attempted are reported separately.",
+    "The package does not claim an official native platform trace or score."
+  ]
+}

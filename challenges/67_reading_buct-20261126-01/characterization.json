@@ -1,0 +1,39 @@
+{
+  "authoring_environment_observed": {
+    "available_cli_tools_observed_but_not_used": {
+      "pdfinfo": "available; version 25.02.0; not used by pipeline",
+      "pdftotext": "available; version was not used by pipeline"
+    },
+    "pdf_parser_available": {
+      "capabilities": {
+        "dict_text_blocks": true,
+        "ocr_used": false,
+        "page_labels": true,
+        "table_detection": true
+      },
+      "import_name": "pymupdf",
+      "module_version": "1.28.2",
+      "name": "PyMuPDF",
+      "version": "1.28.2"
+    },
+    "python_version": "3.10.8",
+    "platform": "Windows-10-10.0.26300-SP0"
+  },
+  "blockers": [
+    "No actual paper PDF/case bundle is present in the authoring workspace.",
+    "No runtime manifest or platform ARM manifest schema is present in the inspected local tooling/docs.",
+    "No real execution or native agent trace has been performed/recorded."
+  ],
+  "challenge_id": "buct-20261126-01",
+  "runtime_extraction_status": "not_run",
+  "runtime_input_inventory": null,
+  "schema_version": "local-characterization/1.0",
+  "score": null,
+  "score_claim": null,
+  "status": "blocked_authoring_time",
+  "trace": {
+    "path": null,
+    "reason": "No genuine native session trace was supplied; this package never fabricates one.",
+    "status": "missing"
+  }
+}

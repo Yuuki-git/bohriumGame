@@ -1,0 +1,24 @@
+{
+  "challenge_id": "buct-20261126-04",
+  "judged_or_scored": false,
+  "local_event_log": {
+    "official": false,
+    "path": "trace/trace.jsonl",
+    "schema": "local-translation-run/v1"
+  },
+  "native_trace": {
+    "reason": "No official harness session was run.",
+    "status": "not_generated"
+  },
+  "official_runtime_case": false,
+  "placebo_adverse_event_rate": "not_reported_in_source_not_added",
+  "runtime_execution": "local_helper_invocation_only",
+  "schema_version": "local-characterization/1.0",
+  "score": null,
+  "source": {
+    "external_sources_used": false,
+    "text_available_in_public_guide_and_meta": true
+  },
+  "status": "local_draft_prepared_not_official",
+  "translation_validation": "passed_exact_numeric_strings_and_local_scope_rules"
+}

@@ -1,0 +1,18 @@
+{
+  "ruleset_id": "generic-paper-records-v1",
+  "field_aliases": {
+    "entity": ["entity", "analyte", "substance", "compound", "material"],
+    "measure": ["measure", "metric", "endpoint", "outcome", "parameter"],
+    "value": ["value", "numeric value", "numeric_value", "reported value"],
+    "unit": ["unit", "units", "value unit"],
+    "missing_reason": ["missing reason", "missing_reason"]
+  },
+  "synonym_rules": [],
+  "number_formats": {},
+  "default_number_format_id": null,
+  "missing_markers": [
+    {"marker": "", "meaning": "blank_in_input"}
+  ],
+  "unit_rules": [],
+  "accepted_record_origins": ["paper_extraction", "organizer_augmentation", "unknown"]
+}

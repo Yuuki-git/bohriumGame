@@ -1,0 +1,43 @@
+{
+  "schema_version": "local-characterization/1.0",
+  "challenge_id": "buct-20261126-18",
+  "status": "blocked_no_case_graph",
+  "authoring_time_status": "no_case_graph_or_question_authoring_performed",
+  "blockers": [
+    "No actual case graph was supplied; no nodes or edges are available to inspect.",
+    "No case-specific runtime input or resource manifest was supplied.",
+    "No official ARM schema was supplied.",
+    "No native trace format or genuine trace session was supplied."
+  ],
+  "task_description_available": true,
+  "task_targets_only": {
+    "nodes": 8,
+    "edges": 10,
+    "answerable_questions": 6,
+    "unanswerable_questions": 2,
+    "status": "not_case_evidence"
+  },
+  "case_graph_inventory": null,
+  "runtime_input_inventory": null,
+  "question_authoring_status": "not_run_no_case_graph",
+  "answerable_questions_written": null,
+  "unanswerable_questions_written": null,
+  "case_paths_or_answers_asserted": false,
+  "case_output_status": "not_generated",
+  "score": null,
+  "score_claim": null,
+  "local_helper_status": "bounded_path_candidate_helper_only_no_case_analysis",
+  "negative_conclusion_policy": "No absent-path inference is permitted without an explicit caller-declared closed-world completeness condition and a bound covering all simple paths; the helper cannot verify completeness.",
+  "tests": {
+    "status": "passed",
+    "command": "PYTHONDONTWRITEBYTECODE=1 python -u -B D:/GAME/21_skill3/challenges/74_knowledge_buct-20261126-18/tests/test_reproduce.py",
+    "passed": 19,
+    "failed": 0,
+    "data_scope": "synthetic_graph_only"
+  },
+  "platform_compatibility": "not_claimed",
+  "native_trace": {
+    "status": "not_available_not_fabricated",
+    "path": null
+  }
+}

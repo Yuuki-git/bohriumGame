@@ -1,0 +1,90 @@
+{
+  "manifest_type": "local-reconciliation-package",
+  "manifest_schema_version": "local-manifest/1.0",
+  "challenge_id": "buct-20261126-17",
+  "benchmark_id": 25,
+  "title": "知识图谱｜图谱补全与冲突标注",
+  "deliverable_kind": "conservative local validator; not an official ARM package or platform submission",
+  "task_source": [
+    "_guides/buct-20261126-17/guide.md",
+    "_guides/buct-20261126-17/meta.json"
+  ],
+  "authoring_source_inventory": {
+    "scope": "challenge guide and metadata read for this package; no case inputs were present",
+    "records": [
+      {"path": "_guides/buct-20261126-17/guide.md", "bytes": 464, "sha256": "e47624bc053cc4f7875d6bffddb180e751cee82748be9afd1dc0c958e0c5743c"},
+      {"path": "_guides/buct-20261126-17/meta.json", "bytes": 1635, "sha256": "acc79468b077bef523f57d8675794f5f36c4d2af73b284164714d7b9024dc73b"}
+    ]
+  },
+  "task_requirements_from_metadata": {
+    "expected_artifacts": [
+      "arm_manifest.json",
+      "README.md",
+      "src/reproduce.py",
+      "execution/run.log",
+      "execution/results/",
+      "characterization.json",
+      "trace/trace.jsonl"
+    ],
+    "fallback_strategy": "arm_v1_1_generic",
+    "grading_strategy": "llm_judge_topic_markdown",
+    "score_range": [0, 100]
+  },
+  "official_schema_status": {
+    "arm_schema": "not_supplied_in_authoring_workspace; local manifest is not asserted compatible",
+    "native_trace": "not_generated; no actual case runtime/session was supplied",
+    "platform_compatibility": "unverified_and_not_claimed"
+  },
+  "authoring_status": {
+    "case_runtime_supplied": false,
+    "actual_case_id_available": false,
+    "actual_output_contract_available": false,
+    "observed_graph_supplied": false,
+    "new_source_text_supplied": false,
+    "proposed_items_supplied": false,
+    "case_result_generated": false,
+    "judged_or_scored": false,
+    "score": null
+  },
+  "runtime_interface": {
+    "entrypoint": "src/reproduce.py",
+    "implementation": "src/reconcile.py",
+    "requires_actual_case_json_with_case_id_and_output_contract": true,
+    "requires_explicit_observed_graph_records": true,
+    "requires_actual_source_text_and_proposal_ledger": true,
+    "input_inventory": "hashes every regular file under the declared read-only input root; rejects symlink/reparse components",
+    "output": "one new JSON file at an explicit path outside the read-only input root; existing outputs are never overwritten",
+    "network": "none",
+    "graph_mutation": "never"
+  },
+  "offline_test_run": {"command": "PYTHONDONTWRITEBYTECODE=1 python -u -B -m unittest discover -s tests -v", "status": "passed", "tests_passed": 12, "fixtures": "synthetic only; not benchmark inputs"},
+  "package_files": {
+    "synthetic_only_tests": ["tests/test_reconcile.py", "tests/test_runtime_io.py"],
+    "blank_templates": [
+      "templates/reconciliation-ledger.template.json",
+      "templates/node-proposal.template.json",
+      "templates/edge-proposal.template.json"
+    ],
+    "case_result": null,
+    "execution_log": "execution/run.log authoring-time blocker notice only; no runtime log",
+    "native_trace_file": null
+  },
+  "expected_artifact_status": {
+    "arm_manifest.json": "provided_as_local_manifest_only",
+    "README.md": "provided",
+    "src/reproduce.py": "provided_as_local_helper_entrypoint",
+    "execution/run.log": "present_authoring_time_blocker_notice_only_not_a_runtime_log",
+    "execution/results/": "no_case_result_generated; explanatory README only",
+    "characterization.json": "blocked_no_case_graph_or_source_material",
+    "trace/trace.jsonl": "not_generated_no_native_runtime_trace"
+  },
+  "safety_policy": {
+    "literal_string_matching_only": true,
+    "no_auto_merge": true,
+    "no_graph_mutation": true,
+    "exact_source_span_evidence_required_for_classification": true,
+    "functional_conflict_requires_explicit_observed_edge_flag": true,
+    "input_tree_inventory_and_sha256": true,
+    "output_path_must_be_new_and_outside_input_root": true
+  }
+}

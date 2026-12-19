@@ -1,0 +1,9 @@
+{
+  "manifest_kind": "local_nonofficial_benchmark_inventory",
+  "challenge_id": "buct-20261126-23",
+  "status": "blocked_no_source_sentence_or_runtime_contract",
+  "official_arm_schema": "not_found_in_local_workspace",
+  "native_trace": "not_generated_no_native_session_or_schema",
+  "score": null,
+  "case_answer_claimed": false
+}

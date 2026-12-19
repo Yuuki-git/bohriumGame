@@ -1,0 +1,11 @@
+{
+  "schema_version": "local-characterization/1.0",
+  "challenge_id": "buct-20261126-23",
+  "status": "blocked_authoring_time_no_source_sentence",
+  "guide_and_meta_read": true,
+  "source_sentence_available": false,
+  "case_rewrite_performed": false,
+  "official_arm_compatibility": "unverified",
+  "score": null,
+  "native_trace": "not_available_not_fabricated"
+}

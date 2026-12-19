@@ -1,0 +1,111 @@
+{
+  "schema_version": "local-official-bundle-status/1.0",
+  "case_id": "C03",
+  "official_case_input": {
+    "path": "official_materials/dataset-v1/resources/cases/C03/input.json",
+    "package_path": "cases/C03/input.json",
+    "sha256": "bf4bcdb224265cfe36817faae45e5f751d77c808696c9157937941e882cc27a1",
+    "dataset_id": "paper2arm-task-challenge-4ca18f1d-03d28a89",
+    "dataset_version": "1",
+    "public_manifest_sha256": "d02a85d02c3bd5cecb028abb3bca26e9f29e6ad2089574af3d3ea6f4b46c32ac",
+    "verified": true,
+    "case_mode": "maintain",
+    "output_directory": "outputs/C03"
+  },
+  "dataset": {
+    "dataset_id": "paper2arm-task-challenge-4ca18f1d-03d28a89",
+    "version": "1",
+    "public_manifest_sha256": "d02a85d02c3bd5cecb028abb3bca26e9f29e6ad2089574af3d3ea6f4b46c32ac",
+    "manifest_resources_present_and_hash_verified": 6,
+    "complete_case_materials": false,
+    "status": "pinned_public_resources_downloaded_but_referenced_materials_missing"
+  },
+  "missing_case_materials": [
+    {
+      "path": "materials/existing-library.json",
+      "status": "missing_from_downloaded_public_manifest_bundle",
+      "exists": false
+    },
+    {
+      "path": "materials/existing-evidence.json",
+      "status": "missing_from_downloaded_public_manifest_bundle",
+      "exists": false
+    },
+    {
+      "path": "materials/sources.json",
+      "status": "missing_from_downloaded_public_manifest_bundle",
+      "exists": false
+    },
+    {
+      "path": "materials/change-requests.json",
+      "status": "missing_from_downloaded_public_manifest_bundle",
+      "exists": false
+    },
+    {
+      "path": "materials/source-cards/",
+      "status": "missing_from_downloaded_public_manifest_bundle",
+      "exists": false
+    }
+  ],
+  "case_execution_status": "blocked_missing_referenced_materials",
+  "case_run_attempted": false,
+  "network_used_for_dataset_download": true,
+  "network_used_for_case_execution": false,
+  "terms_or_evidence_fabricated": false,
+  "native_trace_available": false,
+  "official_manifest_resources_verified": [
+    {
+      "path": "official_materials/dataset-v1/resources/cases/C01/input.json",
+      "bytes": 1473,
+      "sha256": "e9890664b4cee350723237aded0e21d6fbc60ae23609d34fc6a7f723138fcd5a",
+      "status": "present_hash_verified"
+    },
+    {
+      "path": "official_materials/dataset-v1/resources/cases/C02/input.json",
+      "bytes": 1417,
+      "sha256": "1f0edc8eb90c68ed8f4c8d203fd4f67b8603975606e77035d7264f2b2004818d",
+      "status": "present_hash_verified"
+    },
+    {
+      "path": "official_materials/dataset-v1/resources/cases/C03/input.json",
+      "bytes": 1519,
+      "sha256": "bf4bcdb224265cfe36817faae45e5f751d77c808696c9157937941e882cc27a1",
+      "status": "present_hash_verified"
+    },
+    {
+      "path": "official_materials/dataset-v1/resources/common/task-instruction.txt",
+      "bytes": 1536,
+      "sha256": "6889f759a55f63db0ed5cb0334c5d909ecc087e1905b473e24b54aac6596deb1",
+      "status": "present_hash_verified"
+    },
+    {
+      "path": "official_materials/dataset-v1/resources/common/output-requirements.md",
+      "bytes": 1752,
+      "sha256": "1221b142a91061610f169bcc055036ad4659afc41c4ada23643b3c3b9e69d23b",
+      "status": "present_hash_verified"
+    },
+    {
+      "path": "official_materials/dataset-v1/resources/common/scoring-overview.md",
+      "bytes": 959,
+      "sha256": "5627d3429fc1f5cd0bc75d43a38aa542dc6d5bd7e4bfe58472cf23bdca9b8f8a",
+      "status": "present_hash_verified"
+    }
+  ],
+  "local_package_output_dir": "cases/C03/output",
+  "official_dataset_file_index_inspection": {
+    "checked_with": [
+      "playground data get",
+      "bohr wenyon dataset versions",
+      "bohr wenyon dataset files --version 1"
+    ],
+    "dataset_id": "paper2arm-task-challenge-4ca18f1d-03d28a89",
+    "only_listed_version": 1,
+    "version_count": 1,
+    "file_dataset_lifecycle_state": "ready",
+    "file_dataset_parse_state": "partial",
+    "listed_file_count_including_public_manifest": 7,
+    "public_manifest_resource_count_excluding_manifest": 6,
+    "referenced_case_material_paths_listed": false,
+    "result": "The pinned official dataset version has no alternate version or additional files to download; organizer correction/supplement is required."
+  }
+}

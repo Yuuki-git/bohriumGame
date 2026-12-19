@@ -1,0 +1,20 @@
+{
+  "template_notice": "BLANK HANDOFF TEMPLATE ONLY — not a plugin API schema and contains no collaboration record.",
+  "task_reference": "",
+  "handoff_reference": "",
+  "revision_of_handoff_reference": "",
+  "review_round": "",
+  "sender_alias": "",
+  "recipient_alias": "",
+  "created_at_with_timezone": "",
+  "authorization_or_consent_reference": "",
+  "source_manifest_reference": "",
+  "items": [],
+  "open_questions": [],
+  "attachments_or_locations": [],
+  "recipient_acknowledgement": {
+    "received_at_with_timezone": "",
+    "recipient_alias": "",
+    "checked_items_or_gaps": ""
+  }
+}

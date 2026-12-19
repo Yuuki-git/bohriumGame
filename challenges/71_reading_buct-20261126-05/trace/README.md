@@ -1,0 +1,1 @@
+`trace/trace.jsonl` is intentionally absent. The task metadata requests it, but there is no genuine native agent/harness trace or official trace schema available for this local exercise. Do not synthesize a native or official trace from the local helper output or run log.

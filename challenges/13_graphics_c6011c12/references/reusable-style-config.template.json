@@ -1,0 +1,57 @@
+{
+  "_template_notice": "Template only, not a case result. Replace every angle-bracket value only with evidence from the current runtime inputs. Keep unresolved mappings explicitly unresolved; never treat placeholders as facts.",
+  "schema_version": "1.0",
+  "case_id": "<copy exact case_id from /input/case.json>",
+  "asset_to_stage": [
+    {
+      "asset_id": "<exact asset ID or input path>",
+      "object_id": "<case-defined identity; do not infer>",
+      "scientific_role": "<case-defined role>",
+      "stage_id": "<figure/panel/stage ID>",
+      "source_ref": "<input file or reference ID>",
+      "mapping_status": "unresolved",
+      "confidence": "unresolved",
+      "allowed_transformations": "<explicitly allowed changes, or [] when none are allowed>"
+    }
+  ],
+  "style_lock": {
+    "style_id": "<case-scoped style ID>",
+    "version": "<version or revision>",
+    "evidence_sources": ["<reference figure, written instruction, or approved prior style config>"],
+    "palette": [
+      {
+        "token": "<semantic role>",
+        "value": "<exact value or explicitly marked approximation>",
+        "source": "<evidence reference>",
+        "confidence": "unresolved"
+      }
+    ],
+    "typography": {
+      "family": "<specified font or documented substitute>",
+      "hierarchy": "<case/style-derived label hierarchy>",
+      "label_policy": "<preserve required wording and case exactly>"
+    },
+    "rendering": {
+      "stroke_and_line_rules": "<derive from approved reference>",
+      "fill_shading_detail": "<derive from approved reference>",
+      "icon_object_rules": "<canonical depiction for each mapped object>"
+    },
+    "layout": {
+      "dimensions_aspect_ratio": "<contract/source value>",
+      "panel_order_orientation": "<preserve from case>",
+      "grid_margins_connectors": "<derive from case and approved reference>"
+    },
+    "science_invariants": {
+      "object_counts": "<copy exact per-figure counts from the case>",
+      "relationships_directionality": "<copy exact relationships and directions>",
+      "labels_text": "<copy mandatory text exactly>",
+      "allowed_variation": "<explicitly permitted variation only>"
+    },
+    "tool_provenance": {
+      "tool_name": "<exact name from runtime resources; never guess>",
+      "operation": "<generation or edit operation actually used>",
+      "output_formats": "<formats actually returned and contract requires>"
+    },
+    "approval_and_revisions": "<who/what confirmed the lock, or unresolved; record any authorized revision>"
+  }
+}

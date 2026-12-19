@@ -1,0 +1,18 @@
+{
+  "head": "",
+  "relation": null,
+  "tail": "",
+  "evidence": "",
+  "head_span": {
+    "start": null,
+    "end": null
+  },
+  "tail_span": {
+    "start": null,
+    "end": null
+  },
+  "evidence_span": {
+    "start": null,
+    "end": null
+  }
+}

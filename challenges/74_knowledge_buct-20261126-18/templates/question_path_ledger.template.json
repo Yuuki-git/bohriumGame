@@ -1,0 +1,22 @@
+{
+  "ledger_status": "blank_no_case_graph",
+  "case_id": null,
+  "output_contract": null,
+  "target_counts_only": {
+    "answerable_questions": 6,
+    "unanswerable_questions": 2
+  },
+  "answerable_slots": [
+    {"slot": "A01", "question": "", "answer": null, "support_path": {"node_ids": [], "edge_ids": []}, "status": "unfilled_no_case_graph"},
+    {"slot": "A02", "question": "", "answer": null, "support_path": {"node_ids": [], "edge_ids": []}, "status": "unfilled_no_case_graph"},
+    {"slot": "A03", "question": "", "answer": null, "support_path": {"node_ids": [], "edge_ids": []}, "status": "unfilled_no_case_graph"},
+    {"slot": "A04", "question": "", "answer": null, "support_path": {"node_ids": [], "edge_ids": []}, "status": "unfilled_no_case_graph"},
+    {"slot": "A05", "question": "", "answer": null, "support_path": {"node_ids": [], "edge_ids": []}, "status": "unfilled_no_case_graph"},
+    {"slot": "A06", "question": "", "answer": null, "support_path": {"node_ids": [], "edge_ids": []}, "status": "unfilled_no_case_graph"}
+  ],
+  "unanswerable_slots": [
+    {"slot": "U01", "question": "", "closed_world_completeness_condition": "", "absence_evidence": "", "status": "blocked_no_case_graph_or_completeness_evidence"},
+    {"slot": "U02", "question": "", "closed_world_completeness_condition": "", "absence_evidence": "", "status": "blocked_no_case_graph_or_completeness_evidence"}
+  ],
+  "note": "A01-A06 and U01-U02 are ledger-only slot labels, not graph IDs or authored questions. Empty fields intentionally contain no case answers or paths."
+}

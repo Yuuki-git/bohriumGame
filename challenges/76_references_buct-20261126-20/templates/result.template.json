@@ -1,0 +1,24 @@
+{
+  "template_only": true,
+  "inventory": {
+    "declared_marker_status": "",
+    "declared_bibliography_status": "",
+    "effective_status": "not_run",
+    "complete_inventory": null,
+    "marker_occurrence_count": null,
+    "parsed_citation_use_count": null,
+    "bibliography_entry_count": null,
+    "unparsed_marker_count": null
+  },
+  "marker_occurrences": [],
+  "citation_uses_in_input_order": [],
+  "bibliography_entries_in_input_order": [],
+  "repeated_uses": [],
+  "uncited_entries": [],
+  "uncited_candidates_not_proven": [],
+  "numbering_mismatch_proposals": [],
+  "unresolved_citation_ids": [],
+  "unresolved_markers": [],
+  "duplicate_bibliography_ids": [],
+  "automatic_renumbering_applied": false
+}

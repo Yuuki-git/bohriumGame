@@ -1,0 +1,113 @@
+{
+  "report_schema": "buct-paper-reproduction-report/v1",
+  "run_id": "cc6d17230b164dc9874ec0764138e675",
+  "created_at": "2026-12-17T11:59:39.402Z",
+  "case_status": "blocked_no_case_manifest",
+  "input": {
+    "status": "not_provided",
+    "case_manifest": null,
+    "pdf": null
+  },
+  "page_count": null,
+  "text_layer_status": "not_assessed_no_input",
+  "tool_inventory": {
+    "pdfinfo": {
+      "executable": "D:\\texlive\\2026\\bin\\windows\\pdfinfo.EXE",
+      "source": "PATH",
+      "version": null,
+      "version_error": null
+    },
+    "pdftotext": {
+      "executable": "C:\\Program Files\\Git\\mingw64\\bin\\pdftotext.EXE",
+      "source": "PATH",
+      "version": null,
+      "version_error": null
+    },
+    "pdftoppm": {
+      "executable": "D:\\texlive\\2026\\bin\\windows\\pdftoppm.EXE",
+      "source": "PATH",
+      "version": null,
+      "version_error": null
+    },
+    "tesseract": {
+      "executable": null,
+      "source": null,
+      "version": null,
+      "version_error": null
+    },
+    "unpaper": {
+      "executable": null,
+      "source": null,
+      "version": null,
+      "version_error": null
+    },
+    "mutool": {
+      "executable": null,
+      "source": null,
+      "version": null,
+      "version_error": null
+    }
+  },
+  "pages": [],
+  "coverage": {
+    "human_review_required": true,
+    "items": [
+      {
+        "kind": "title",
+        "requested_count": 1,
+        "found_count": null,
+        "missing_count": null,
+        "unreadable_count": null,
+        "not_attempted_count": null,
+        "status": "not_assessed"
+      },
+      {
+        "kind": "abstract",
+        "requested_count": 1,
+        "found_count": null,
+        "missing_count": null,
+        "unreadable_count": null,
+        "not_attempted_count": null,
+        "status": "not_assessed"
+      },
+      {
+        "kind": "section_body",
+        "requested_count": 5,
+        "found_count": null,
+        "missing_count": null,
+        "unreadable_count": null,
+        "not_attempted_count": null,
+        "status": "not_assessed"
+      },
+      {
+        "kind": "reference_entry",
+        "requested_count": null,
+        "found_count": null,
+        "missing_count": null,
+        "unreadable_count": null,
+        "not_attempted_count": null,
+        "status": "not_assessed"
+      }
+    ],
+    "status": "not_assessed_no_human_review"
+  },
+  "page_gaps": null,
+  "page_gaps_note": "unknown: no per-page inventory was completed",
+  "wall_clock_budget": {
+    "configured_cap_seconds": 900.0,
+    "hard_max_seconds": 900.0,
+    "deadline_reached": false
+  },
+  "fallback_path_used": [
+    "no case manifest supplied; no case PDF processing performed"
+  ],
+  "human_review_limitations": [
+    "OCR confidence is a tool-reported diagnostic, not a probability of correct transcription.",
+    "The runner does not identify title, abstract, section boundaries, or references from raw page text.",
+    "Human-supplied semantic text and coverage labels are not independently verified against the scanned page.",
+    "Skew, header interference, tables, equations, and reference formatting can cause OCR omissions or merges; visually review page images and output text.",
+    "An OCR-empty page is unresolved blank-or-unreadable unless a reviewer classifies it; a page with no attempted OCR remains not_attempted."
+  ],
+  "errors": [],
+  "run_output_directory": "execution/results/runs/cc6d17230b164dc9874ec0764138e675"
+}

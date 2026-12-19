@@ -1,0 +1,96 @@
+{
+  "ledger_version": "1.0",
+  "case_id": null,
+  "status": {
+    "parse_status": "unknown",
+    "case_status": "unknown"
+  },
+  "objective": {
+    "research_objective": null,
+    "task_mode": null,
+    "primary_hypothesis": null,
+    "null_or_decision_rule": null,
+    "primary_endpoint": null,
+    "target_contrast": null
+  },
+  "evidence": {
+    "scientific_sources": [],
+    "organizer_contracts": [],
+    "assumptions": [],
+    "approvals": []
+  },
+  "parameter_domains": [],
+  "controls": [],
+  "candidates": [
+    {
+      "version": "v1",
+      "status": "not_generated",
+      "role": null,
+      "not_generated_reason": "Blank template slot; replace only with a live case-generated, evidence-supported candidate.",
+      "parameters": {},
+      "steps": [],
+      "resources": [],
+      "cost": {
+        "currency": null,
+        "lines": [],
+        "stated_fees": [],
+        "total": null
+      },
+      "time": {
+        "tasks": [],
+        "person_time": null,
+        "elapsed_time": null
+      },
+      "validation": []
+    },
+    {
+      "version": "v2",
+      "status": "not_generated",
+      "role": null,
+      "not_generated_reason": "Blank template slot; replace only with a live case-generated, evidence-supported candidate.",
+      "parameters": {},
+      "steps": [],
+      "resources": [],
+      "cost": {
+        "currency": null,
+        "lines": [],
+        "stated_fees": [],
+        "total": null
+      },
+      "time": {
+        "tasks": [],
+        "person_time": null,
+        "elapsed_time": null
+      },
+      "validation": []
+    },
+    {
+      "version": "v3",
+      "status": "not_generated",
+      "role": null,
+      "not_generated_reason": "Blank template slot; replace only with a live case-generated, evidence-supported candidate.",
+      "parameters": {},
+      "steps": [],
+      "resources": [],
+      "cost": {
+        "currency": null,
+        "lines": [],
+        "stated_fees": [],
+        "total": null
+      },
+      "time": {
+        "tasks": [],
+        "person_time": null,
+        "elapsed_time": null
+      },
+      "validation": []
+    }
+  ],
+  "preference": {
+    "selected_version": null,
+    "reason": null
+  },
+  "failure_modes": [],
+  "validation": [],
+  "change_log": []
+}

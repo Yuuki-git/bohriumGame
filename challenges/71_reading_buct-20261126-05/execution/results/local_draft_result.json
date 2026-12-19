@@ -1,0 +1,39 @@
+{
+  "result_schema": "buct-local-translation-draft/v1",
+  "challenge_id": "buct-20261126-05",
+  "status": "local_draft_only",
+  "source": {
+    "sentence": "Samples were lyophilized for 48 h and then redissolved in 0.1 M PBS (pH 7.4). Spectra were acquired on a Bruker Avance III 600 MHz spectrometer at 298 K, with 64 scans per sample.",
+    "provenance": "_guides/buct-20261126-05/guide.md and meta.json"
+  },
+  "draft_answer_zh": "样品被冻干 48 h，随后被重新溶解于 0.1 M PBS（pH 7.4）中。光谱在 298 K 下使用 Bruker Avance III 600 MHz 光谱仪进行采集；每个样品均进行 64 次扫描。",
+  "local_check": {
+    "status": "passed",
+    "checks": {
+      "sample_and_lyophilization": "pass",
+      "lyophilized_for_48_hours": "pass",
+      "redissolved_after_lyophilization": "pass",
+      "redissolved_in_0.1_M_PBS": "pass",
+      "PBS_at_pH_7.4": "pass",
+      "spectra_acquired": "pass",
+      "Bruker_Avance_III_600_MHz_spectrometer": "pass",
+      "acquisition_at_298_K": "pass",
+      "64_scans_per_sample": "pass",
+      "passive_voice_semantics_and_unspecified_human_agency_preserved": "pass",
+      "no_selected_unsupported_procedure_added": "pass"
+    },
+    "selected_extra_procedure_markers_found": [],
+    "selected_human_agent_markers_found": [],
+    "method": "Deterministic offline lexical/structural checklist: Chinese and English aliases, quantity-to-concept proximity, clause locality, operation ordering, passive/agentless voice cues, and a finite selected-marker guard. This is not a full semantic judge.",
+    "limitations": [
+      "A passing checklist is not proof of general Chinese semantic equivalence.",
+      "The selected extra-procedure and human-agent marker lists are finite and cannot detect every possible unsupported addition.",
+      "The source facts and draft were also reviewed directly; no official judge, runtime, or score is represented."
+    ]
+  },
+  "official_runtime_case_claimed": false,
+  "official_judgment_claimed": false,
+  "score": null,
+  "native_trace_generated": false,
+  "note": "This result is grounded only in the supplied local source sentence; it is not an official runtime answer or judged/scored result."
+}

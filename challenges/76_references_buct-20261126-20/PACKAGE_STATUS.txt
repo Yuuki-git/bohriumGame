@@ -1,0 +1,15 @@
+Package status: LOCAL UTILITY COMPLETE; REAL CHALLENGE RECONCILIATION BLOCKED BY MISSING SOURCE INPUTS
+
+Challenge: buct-20261126-20 — 参考文献｜正文引用与列表对账
+Guide and metadata: read in full from ../../_guides/buct-20261126-20/.
+
+Implemented locally:
+- Standard-library parser/reconciler accepting caller-supplied marker occurrences and bibliography entry IDs/spans.
+- Stable input ordering and preservation of repeated occurrences and repeated IDs.
+- Complete/partial/truncated inventory controls; incomplete inventories do not yield definitive uncited or numbering-mismatch findings.
+- Literal-evidence repeated-use accounting and manual-review-only numbering discrepancy proposals; no automatic renumbering.
+- Blank input/result templates and synthetic-only tests.
+
+Not produced: actual case findings/table, official ARM manifest/schema, runtime result for the absent case input, execution log, or native trace. The guide/meta are the only task-specific sources in this workspace. No actual markers or bibliography entries were supplied. No network or Git operations were performed.
+
+Validation: 11 synthetic tests passed with `PYTHONDONTWRITEBYTECODE=1 python -u -B -m unittest discover -s /d/GAME/21_skill3/challenges/76_references_buct-20261126-20/tests -v`. All package JSON files parsed successfully. Package scan found no symlinks, `__pycache__` directories, or `.pyc` files.

@@ -1,0 +1,15 @@
+{
+  "schema_version": "local-characterization/1.0",
+  "challenge_id": "buct-20261126-22",
+  "status": "blocked_authoring_time_missing_source_abstract",
+  "guide_meta_read": true,
+  "source_abstract_available": false,
+  "case_rewrite_performed": false,
+  "case_comparison_available": false,
+  "five_edit_reasons_available": false,
+  "offline_tests": {"status": "passed", "count": 7, "scope": "synthetic-only mechanical validation fixtures"},
+  "cli_help_check": "passed",
+  "official_arm_compatibility": "unverified",
+  "score": null,
+  "native_trace": "not_available_not_fabricated"
+}

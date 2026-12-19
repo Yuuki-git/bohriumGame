@@ -1,0 +1,22 @@
+{
+  "challenge_id": "buct-20261126-01",
+  "generated_outputs": [],
+  "manifest_kind": "local_reproduction_manifest",
+  "platform_arm_schema_status": "not_found_in_local_repository_docs_or_tooling",
+  "platform_native_compatibility": "unverified; this manifest is a transparent local inventory, not a claimed platform-validated ARM manifest",
+  "requested_artifacts_from_metadata": [
+    "arm_manifest.json",
+    "README.md",
+    "src/reproduce.py",
+    "execution/run.log",
+    "execution/results/",
+    "characterization.json",
+    "trace/trace.jsonl"
+  ],
+  "runtime_input": null,
+  "runtime_status": "blocked_authoring_time_no_case_pdf_or_runtime_manifest",
+  "runtime_versions": null,
+  "schema_version": "local-manifest/1.0",
+  "self_hash_policy": "excluded_by_design",
+  "trace_status": "not_generated_no_genuine_native_trace_available"
+}

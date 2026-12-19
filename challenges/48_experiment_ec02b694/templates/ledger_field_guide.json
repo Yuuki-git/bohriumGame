@@ -1,0 +1,67 @@
+{
+  "purpose": "Blank field guide for templates/plan_ledger_template.json. It describes record shapes only; it contains no case values or evidence.",
+  "evidence_record": {
+    "evidence_id": "stable unique identifier",
+    "class": "SOURCE_FACT | ORGANIZER_PLANNING_CONTRACT | ASSUMPTION | HUMAN_APPROVAL | UNKNOWN_NOT_PROVIDED",
+    "file": "exact supplied relative path or null if not provided",
+    "locator": "page/section/table/figure/line/JSON field, or explicit not-readable note",
+    "claim": "one claim this entry supports, or the missing fact being tracked",
+    "scope_limit": "applicability caveat / what this evidence does not establish",
+    "inspection_status": "inspected | partial | unreadable | not_provided"
+  },
+  "resource_contract_record": {
+    "contract_id": "stable unique identifier",
+    "name": "exact organizer-supplied identifier/name",
+    "specification": "supplied specification or null",
+    "quantity": "finite number or null",
+    "unit": "unit for quantity or null",
+    "capacity_term": "prospective organizer term or null",
+    "prospective_unit_price": "finite number or null",
+    "price_unit": "unit basis for prospective price or null",
+    "currency": "supplied currency code or null",
+    "booking_term": "prospective booking/lead-time term or null",
+    "restrictions": "supplied restrictions or null",
+    "evidence_ref": "evidence_id or null",
+    "confirmation_status": "unconfirmed | confirmed_by_input | pending_human_confirmation"
+  },
+  "variable_record": {
+    "variable_id": "stable unique identifier",
+    "role": "independent | dependent | controlled | blocking | nuisance",
+    "definition": "operational definition",
+    "unit": "unit or null if categorical / unknown",
+    "measurement_method": "method or unknown",
+    "domain": "finite set: {kind: set, values: [...]}; or inclusive step interval: {kind: step_interval, min: number, max: number, step: positive number, endpoint: inclusive}",
+    "selected_values": "case-supported values or empty list",
+    "evidence_refs": "evidence_id list; includes explicit assumption records where applicable",
+    "out_of_domain_action": "hold, stop, or escalate action"
+  },
+  "candidate_record": {
+    "version": "v1 | v2 | v3",
+    "status": "pending | generated | not_generated",
+    "plan_role": "distinct decision role, required if generated",
+    "differentiator": "case-supported difference from other versions",
+    "expected_inferential_consequence": "what the design could distinguish, not an expected measured response",
+    "principal_risk": "main risk or gap",
+    "not_generated_reason": "specific missing evidence/gap when status is not_generated",
+    "preferred": "boolean",
+    "parameter_assignments": "list of {variable_id, value, evidence_refs}",
+    "steps": "ordered step records with step_id, purpose, sample_input, action, parameter_assignments, equipment_materials, expected_output, qc_gate, stop_hold, recovery_alternative, predecessor_step_ids, source_refs",
+    "cost_lines": "list of {line_id, contract_id, quantity, unit, unit_price, currency, line_total, evidence_ref}",
+    "cost_totals": "{status: estimated | not_estimable, by_currency: {currency: amount}}",
+    "time_tasks": "list of {task_id, hands_on_minutes, elapsed_minutes, queue_wait_minutes, people, predecessor_ids, source_refs}",
+    "time_totals": "{status: estimated | not_estimable, person_minutes, elapsed_minutes}",
+    "change_record": "baseline → change → rationale → evidence/constraint → inferential consequence"
+  },
+  "arithmetic_rules": {
+    "interval": "inclusive finite domain; step must divide max-min exactly; membership includes endpoints and exact step alignment",
+    "cost": "quantity × unit_price = line_total; sum separately per currency; no conversion unless supplied and cited",
+    "person_time": "sum(hands_on_minutes × people)",
+    "elapsed_time": "maximum dependency path of elapsed_minutes + queue_wait_minutes",
+    "critical_path": "each predecessor must exist; cycles are invalid"
+  },
+  "nonclaims": [
+    "A structurally valid ledger does not establish scientific truth or source authenticity/applicability.",
+    "An organizer planning contract does not establish real inventory, vendor quotation, booking, or approval.",
+    "Arithmetic validation does not establish safety, ethics, authorization, or measured responses."
+  ]
+}

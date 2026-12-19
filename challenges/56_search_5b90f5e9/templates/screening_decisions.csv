@@ -1,0 +1,1 @@
+decision_id,record_id,reviewer_id,reviewer_type,isolated_pass_id,protocol_version,decision,reason_code,evidence_field,evidence_excerpt,source_field_locator,decided_at_utc,supersedes_decision_id,uncertainty_note

@@ -1,0 +1,21 @@
+{
+  "status": "local characterization; unverified against runtime",
+  "challenge_id": "buct-20261126-19",
+  "guide_meta_read": true,
+  "task_summary_from_guide": "Given 12 messy references, normalize to GB/T 7714 numeric sequence, merge duplicates, and flag missing volume/issue/pages/DOI.",
+  "input_list_available_in_authoring_workspace": false,
+  "actual_reference_count_observed": null,
+  "runtime_manifest_available": false,
+  "official_arm_schema_available": false,
+  "native_trace_format_available": false,
+  "case_id_available": false,
+  "output_contract_available": false,
+  "implemented_behavior": {
+    "text_normalization": "only explicitly listed punctuation substitutions and whitespace trimming/collapse; original text retained",
+    "reference_type": "only recognized explicit GB/T-style type code evidence; conflicting or absent codes remain ambiguous/unknown",
+    "duplicate_handling": "exact normalized-text pair proposals only; never merge automatically",
+    "field_status": "unknown, empty, present, explicitly_missing, or contradiction are separate; raw citation text is not parsed for fields",
+    "final_formatting": "never emitted by this helper because no runtime output contract or validated GB/T formatter is available"
+  },
+  "synthetic_test_data_only": true
+}

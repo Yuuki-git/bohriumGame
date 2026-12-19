@@ -1,0 +1,22 @@
+{
+  "manifest_kind": "local_reproduction_manifest",
+  "schema_version": "local-manifest/1.0",
+  "challenge_id": "buct-20261126-05",
+  "benchmark_id": 25,
+  "title": "文献翻译｜方法段英译中并保留被动语态语义",
+  "deliverable_kind": "local reproduction package for a non-Skill benchmark; not an official platform submission",
+  "source_provenance": ["_guides/buct-20261126-05/guide.md", "_guides/buct-20261126-05/meta.json"],
+  "requested_artifacts_from_metadata": ["arm_manifest.json", "README.md", "src/reproduce.py", "execution/run.log", "execution/results/", "characterization.json", "trace/trace.jsonl"],
+  "generated_local_artifacts": ["README.md", "src/reproduce.py", "tests/test_reproduce.py", "execution/run.log", "execution/results/local_draft_result.json", "execution/results/README.md", "characterization.json", "trace/README.md"],
+  "runtime_status": "local deterministic draft validation only; no official runtime case claimed",
+  "official_runtime_case_claimed": false,
+  "judged_or_scored": false,
+  "score": null,
+  "platform_arm_schema_status": "no official ARM schema found in inspected repository conventions",
+  "platform_native_compatibility": "unverified; this is a transparent local inventory, not a platform-validated ARM manifest",
+  "trace_status": "not_generated_no_genuine_native_trace_available",
+  "trace_path": null,
+  "trace_policy": "trace/trace.jsonl is intentionally absent; do not synthesize a native or official trace",
+  "network_or_external_sources_used": false,
+  "self_hash_policy": "excluded_by_design"
+}

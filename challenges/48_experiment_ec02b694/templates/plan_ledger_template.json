@@ -1,0 +1,76 @@
+{
+  "schema_version": "1.0.0",
+  "case_id": null,
+  "case_status": "blocked",
+  "parse_status": "partial",
+  "evidence_register": [],
+  "resource_contracts": [],
+  "variables": [],
+  "candidates": [
+    {
+      "version": "v1",
+      "status": "pending",
+      "plan_role": null,
+      "not_generated_reason": null,
+      "preferred": false,
+      "parameter_assignments": [],
+      "steps": [],
+      "cost_lines": [],
+      "cost_totals": {
+        "status": "not_estimable",
+        "by_currency": {}
+      },
+      "time_tasks": [],
+      "time_totals": {
+        "status": "not_estimable",
+        "person_minutes": null,
+        "elapsed_minutes": null
+      },
+      "change_record": []
+    },
+    {
+      "version": "v2",
+      "status": "pending",
+      "plan_role": null,
+      "not_generated_reason": null,
+      "preferred": false,
+      "parameter_assignments": [],
+      "steps": [],
+      "cost_lines": [],
+      "cost_totals": {
+        "status": "not_estimable",
+        "by_currency": {}
+      },
+      "time_tasks": [],
+      "time_totals": {
+        "status": "not_estimable",
+        "person_minutes": null,
+        "elapsed_minutes": null
+      },
+      "change_record": []
+    },
+    {
+      "version": "v3",
+      "status": "pending",
+      "plan_role": null,
+      "not_generated_reason": null,
+      "preferred": false,
+      "parameter_assignments": [],
+      "steps": [],
+      "cost_lines": [],
+      "cost_totals": {
+        "status": "not_estimable",
+        "by_currency": {}
+      },
+      "time_tasks": [],
+      "time_totals": {
+        "status": "not_estimable",
+        "person_minutes": null,
+        "elapsed_minutes": null
+      },
+      "change_record": []
+    }
+  ],
+  "approvals": [],
+  "validation_notes": []
+}

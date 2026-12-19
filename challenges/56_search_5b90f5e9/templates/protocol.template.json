@@ -1,0 +1,43 @@
+{
+  "protocol_id": "",
+  "version": "",
+  "status": "draft",
+  "question_verbatim": "",
+  "review_objective": "",
+  "review_unit": "",
+  "author_id": "",
+  "approver_id": "",
+  "created_at_utc": "",
+  "frozen_at_utc": "",
+  "amendment_of_version": "",
+  "change_history": [],
+  "criteria": {
+    "population_or_material": "",
+    "concept_or_intervention": "",
+    "context": "",
+    "design_or_evidence_type": "",
+    "publication_types": [],
+    "languages": [],
+    "date_range_and_date_meaning": "",
+    "inclusion_rules": [],
+    "exclusion_rules": [],
+    "edge_case_rules": [],
+    "exclusion_priority": []
+  },
+  "reason_codes": [],
+  "planned_sources": [],
+  "review_design": {
+    "reviewer_roles": [],
+    "blinding_procedure": "",
+    "uncertainty_handling": "",
+    "adjudication_policy": "human_only"
+  },
+  "stage_definitions": {},
+  "scope_exclusions": [
+    "full_text_quality_appraisal",
+    "risk_of_bias_assessment",
+    "data_extraction",
+    "statistical_analysis",
+    "evidence_synthesis"
+  ]
+}

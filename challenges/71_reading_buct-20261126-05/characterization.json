@@ -1,0 +1,18 @@
+{
+  "schema_version": "local-characterization/1.0",
+  "challenge_id": "buct-20261126-05",
+  "status": "local_draft_only",
+  "source_provenance": "_guides/buct-20261126-05/guide.md and meta.json",
+  "local_draft_validation_status": "passed",
+  "validation_scope": "Deterministic offline lexical/structural checklist: Chinese and English aliases, quantity-to-concept proximity, clause locality, operation ordering, passive/agentless voice cues, and a finite selected-marker guard. This is not a full semantic judge.",
+  "python_version": "3.10.8",
+  "external_sources_or_network_used": false,
+  "official_runtime_case_claimed": false,
+  "official_judgment_claimed": false,
+  "score": null,
+  "trace": {
+    "path": null,
+    "status": "not_generated",
+    "reason": "No genuine native agent/harness trace or official trace schema is available; no trace was fabricated."
+  }
+}

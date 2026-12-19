@@ -1,0 +1,10 @@
+{
+  "manifest_kind": "local_benchmark_inventory_not_official_ARM",
+  "challenge_id": "buct-20261126-22",
+  "status": "blocked_authoring_time_no_abstract_input",
+  "official_arm_schema": "not_found_in_inspected_local_workspace",
+  "native_trace": "not_generated_no_official_session_or_schema",
+  "case_findings_claimed": false,
+  "score": null,
+  "note": "Only the transformation task description is locally available; no source abstract or numeric data was supplied."
+}

@@ -1,0 +1,10 @@
+{
+  "manifest_kind": "local_benchmark_inventory_not_official_ARM",
+  "challenge_id": "buct-20261126-21",
+  "status": "blocked_authoring_time_no_topic_or_paper_corpus",
+  "official_arm_schema": "not_found_in_inspected_local_workspace",
+  "native_trace": "not_generated_no_official_session_or_schema",
+  "score": null,
+  "case_findings_claimed": false,
+  "note": "The guide and metadata provide no scientific topic, database corpus, query, papers, or screening evidence."
+}
