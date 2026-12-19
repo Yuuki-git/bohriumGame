@@ -34,7 +34,11 @@ class CleaningSkillTests(unittest.TestCase):
     def test_no_gold_file_assumption_or_benchmark_claim(self):
         self.assertIn("There is no guaranteed `quality-gold.md`", self.skill)
         self.assertIn("`quality-gold.md`", self.submission)
-        self.assertFalse((ROOT / "GITHUB_URL.txt").exists())
+        url_file = ROOT / "GITHUB_URL.txt"
+        self.assertTrue(url_file.is_file())
+        lines = [line.strip() for line in url_file.read_text(encoding="utf-8").splitlines() if line.strip()]
+        self.assertTrue(lines[0].startswith("https://github.com/Yuuki-git/bohriumGame/tree/new/challenges/"))
+        self.assertEqual(lines[1], "SKILL.md")
 
 
 if __name__ == "__main__":

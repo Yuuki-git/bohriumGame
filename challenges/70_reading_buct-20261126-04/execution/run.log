@@ -9,4 +9,4 @@ case_status=local_draft_only
 score=not_evaluated
 native_trace=not_generated
 trace_file=trace/trace.jsonl (local runner events only; not a native/official trace)
-publication_note=absolute local executable/workspace paths redacted; local event semantics otherwise preserved
+publication_note=absolute local paths redacted

@@ -5,6 +5,12 @@
   "manifest_self_hash": "excluded_by_design",
   "files": [
     {
+      "path": "GITHUB_URL.txt",
+      "file_version": "package-v1",
+      "bytes": 90,
+      "sha256": "7a86fd0ebaa04138455b4e8bcd2294a83a6f3a2dc48cbd41d789d64cb6992685"
+    },
+    {
       "path": "PACKAGE_STATUS.txt",
       "file_version": "package-v1",
       "bytes": 1099,
