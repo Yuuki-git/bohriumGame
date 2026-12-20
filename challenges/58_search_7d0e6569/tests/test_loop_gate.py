@@ -34,7 +34,7 @@ def state(**changes):
 
 class LoopGateTests(unittest.TestCase):
     def test_schema_is_parseable_and_template_has_no_events(self):
-        schema = json.loads((ROOT / "templates" / "run-trace.schema").read_text(encoding="utf-8"))
+        schema = json.loads((ROOT / "templates" / "run-trace.schema.json").read_text(encoding="utf-8"))
         self.assertEqual(schema["type"], "object")
         self.assertIn("events", schema["properties"])
         template = (ROOT / "templates" / "run-trace.template.yaml").read_text(encoding="utf-8")

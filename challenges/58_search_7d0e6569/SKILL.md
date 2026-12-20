@@ -74,7 +74,7 @@ For human handoff, preserve under `/app/work`: exact unresolved question; releva
 
 ## Trace, helper, and official result
 
-Use `templates/run-trace.template.yaml` as a blank run scaffold and `templates/run-trace.schema` as the event-log shape. Keep actual trace append-only under `/app/work`. The schema does not substitute for evidence. Include actual tool arguments/results/errors, evidence-linked evaluation, budget, decision, retry/idempotency basis, checkpoint/backtrack, and handoff. The packaged template contains no events.
+Use `templates/run-trace.template.yaml` as a blank run scaffold and `templates/run-trace.schema.json` as the event-log shape. Keep actual trace append-only under `/app/work`. The schema does not substitute for evidence. Include actual tool arguments/results/errors, evidence-linked evaluation, budget, decision, retry/idempotency basis, checkpoint/backtrack, and handoff. The packaged template contains no events.
 
 `scripts/loop_gate.py` is an optional deterministic policy guard, called only after inspecting an actual response. It makes no search, network request, file discovery, result inference, or metric calculation. Its JSON input is a decision state assembled from the actual trace under `/app/work`; stdout is a recommendation to record, not evidence or permission to exceed the case. It rejects unsupported, stale, unchanged, unsafe, or over-budget transitions. See `SUBMISSION.md` for invocation and input fields. The caller must still inspect the full response and follow case permissions.
 

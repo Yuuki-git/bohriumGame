@@ -10,7 +10,7 @@ The supplied challenge guide describes a finite source-repair setting with actua
 
 - `SKILL.md` is the runtime entrypoint. It specifies intake, full contract inspection, finite plans, actual-call logging, evidence-linked evaluation, bounded strategy revision, idempotent retry, backtracking, stopping/handoff, and exact-contract finalization.
 - `templates/run-trace.template.yaml` is a blank trace scaffold with no events or case answers.
-- `templates/run-trace.schema` is a JSON Schema structural aid for a trace. It does not verify that an event or evidence reference is true.
+- `templates/run-trace.schema.json` is a JSON Schema structural aid for a trace. It does not verify that an event or evidence reference is true.
 - `scripts/loop_gate.py` is a standard-library-only local policy guard. It consumes a decision-state JSON created by the Agent from the real trace; it never searches, reads case files, sends requests, derives relevance, counts results, or calculates search-quality metrics. It returns a next-action recommendation or rejects malformed state.
 - `tests/test_loop_gate.py` uses synthetic policy states and `synthetic://` locators only. It contains no paper/case fixtures, simulated search results, or run traces.
 
