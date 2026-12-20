@@ -63,7 +63,11 @@ class ReproducibleRunSkillTests(unittest.TestCase):
     def test_submission_discloses_test_scope_and_no_performance_claim(self):
         self.assertIn("synthetic/static checks", self.submission)
         self.assertIn("No official case run", self.submission)
-        self.assertFalse((ROOT / "GITHUB_URL.txt").exists())
+        url_file = ROOT / "GITHUB_URL.txt"
+        self.assertTrue(url_file.is_file())
+        lines = [line.strip() for line in url_file.read_text(encoding="utf-8").splitlines() if line.strip()]
+        self.assertTrue(lines[0].startswith("https://github.com/Yuuki-git/bohriumGame/tree/new/challenges/"))
+        self.assertEqual(lines[1], "SKILL.md")
         self.assertFalse((ROOT / "result.json").exists())
 
 

@@ -14,8 +14,11 @@ class PackageContractTests(unittest.TestCase):
             self.assertTrue(path.is_file(), name)
             self.assertFalse(path.is_symlink(), name)
         github_path = ROOT / "GITHUB_URL.txt"
-        self.assertFalse(github_path.exists())
-        allowed = {"SKILL.md", "SUBMISSION.md", "feasibility-matrix.csv", "preflight.py", "tests"}
+        self.assertTrue(github_path.is_file())
+        gh_lines = [line.strip() for line in github_path.read_text(encoding="utf-8").splitlines() if line.strip()]
+        self.assertTrue(gh_lines[0].startswith("https://github.com/Yuuki-git/bohriumGame/tree/new/challenges/"))
+        self.assertEqual(gh_lines[1], "SKILL.md")
+        allowed = {"SKILL.md", "SUBMISSION.md", "GITHUB_URL.txt", "feasibility-matrix.csv", "preflight.py", "tests"}
         for path in ROOT.rglob("*"):
             if path.is_dir():
                 continue

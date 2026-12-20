@@ -35,7 +35,11 @@ class CurationStructureTests(unittest.TestCase):
         for phrase in ("automatically delete, merge, overwrite, or rename files", "dry-run", "Do not overwrite"):
             self.assertIn(phrase, self.skill)
         self.assertIn("未运行官方固定案例", self.submission)
-        self.assertFalse((ROOT / "GITHUB_URL.txt").exists())
+        url_file = ROOT / "GITHUB_URL.txt"
+        self.assertTrue(url_file.is_file())
+        lines = [line.strip() for line in url_file.read_text(encoding="utf-8").splitlines() if line.strip()]
+        self.assertTrue(lines[0].startswith("https://github.com/Yuuki-git/bohriumGame/tree/new/challenges/"))
+        self.assertEqual(lines[1], "SKILL.md")
 
 
 if __name__ == "__main__":
