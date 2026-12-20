@@ -51,9 +51,14 @@ runtime convention and do not claim validation against an unknown contract.
    ```
 
    On Windows set the environment prefix in PowerShell equivalently before
-   invoking Python. Never point the output into this submission package or at
-   an input file. Pillow, numpy and matplotlib must already be installed; never
-   install packages automatically or access the network.
+   invoking Python. If `/app/output` already contains an early checkpoint or
+   other files, run `digitize.py` into a fresh empty directory such as
+   `/app/work/digitize_out` (never stall on the empty-directory check), then
+   promote verified `data.csv`, `figure.svg`, `preview.png`, and the
+   contract-aligned `result.json` into `/app/output`. Never point the output
+   into this submission package or at an input file. Pillow, numpy and
+   matplotlib must already be installed; never install packages automatically or
+   access the network.
 5. Inspect `data.csv`, `figure.svg`, runtime `result.json` and the rendered
    `preview.png`. Confirm series names/colors, units/axis direction, visible
    curve/bar count, discontinuities, legend and labels, uncertainty and

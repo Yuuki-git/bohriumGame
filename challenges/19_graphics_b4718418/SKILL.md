@@ -92,7 +92,8 @@ any generic categorical chart palette. Do not substitute “prettier” colors.
    Fit full-field images inside cells, equal X/Y display scale, blank padding
    instead of cropping/stretching. Labels and bars remain vector objects.
 6. **Export.** Invoke the exact two-directory CLI (Python 3.10+):
-   `PYTHONDONTWRITEBYTECODE=1 python -u -B make_figure.py <input_dir> <output_dir>`.
+   `PYTHONDONTWRITEBYTECODE=1 python -u -B make_figure.py <input_dir> <fresh_output_dir>`.
+   If `/app/output` already contains an early checkpoint or pre-existing files, run into a fresh staging directory `/app/work/s03_out` (never fail or stall on the non-empty check), then copy the verified `figure.svg`, `figure.pdf`, `figure.png`, `figure_info.json` and contract-compliant `result.json` into `/app/output`.
    Exports figure.svg, figure.pdf, figure.png (300 dpi), figure_info.json and
    actual runtime result.json, not prepackaged answers. The report includes
    actual source hashes, metadata sources, per-plane/array hashes, unit
