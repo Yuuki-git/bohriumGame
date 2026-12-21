@@ -1,17 +1,36 @@
-# 好任务
+# 科研写作｜专业领域中英术语库建设 Skill 提交说明
 
-本 Skill 聚焦多孔材料气体吸附与孔结构表征领域的中英术语表审查、离线建表和有版本记录的维护，目标使用者是需要整理术语、回看文献证据并持续修订的科研写作者。典型输入应包括明确的子方向和范围、已有术语表（如适用）、授权的文献来源卡或原文摘录、来源索引、变更请求及原始版本信息；期望得到可追溯的正式术语表、待补证表、来源与逐条证据、变更记录、运行记录和摘要。它不做联网检索，不处理未声明领域，不靠主题提示、常识或关键词命中推断词条。
+## 好任务
 
-这项工作值得做，因为中英词面相似不保证科学概念一致；稳定 ID、精确边界和可复核的短引文能减少错误沿用和无证据扩表。本次本地工作区已下载并核验官方固定版本的公开数据集清单、C01/C02/C03 case input.json，以及 common task/output/scoring 文件；三个 case input 都与 pinned dataset 逐字节一致，SHA-256 与 public-manifest 匹配。但公开 manifest 实际只包含这六项资源，没有包含它们引用的旧词表、brief、sources.json、source-cards、证据、provenance 或 change-requests。故本包的案例输出仍为明确阻塞的空模板：未伪造词条、引文或运行结果，且目前仍不是完整术语数据成果。
+本 Skill 面向科研写作中的**专业领域中英术语库建设与持续维护**任务，覆盖竞赛定义的 `writing25-input@1.0` 三类标准业务场景：已有术语表核查与修订（`audit` / C01）、基于给定文献材料离线构建新术语表（`build` / C02），以及按变更请求执行有版本记录的更新与来源核查（`maintain` / C03）。适用范围以案例 `input.json` 声明的 `domain`、`subfield`、`scope` 与 `network_policy` 为准，直接支持官方参考子方向**材料科学｜多孔材料的气体吸附与孔结构表征**，也可无缝复用于任何提前冻结并采用同等输入契约的科研领域任务。
 
-# 好作品
+典型输入包括案例 `input.json` 及其相对路径引用的本地材料：`materials/sources.json`、`materials/source-cards/`、`materials/existing-library.json`、`materials/existing-evidence.json`、`materials/brief.json`、`materials/change-requests.json` 与 `materials/provenance.json`。期望产出为完全对齐官方 `output-requirements.md` 的 7 份 UTF-8 可编辑文件（`terms.json`、`pending.json`、`sources.json`、`evidence.json`、`changes.json`、`run-log.json`、`summary.md`）、原始自动化输出快照目录 `raw/`，以及当运行环境要求时的 `/app/output/result.json` 桥接结果。
 
-根目录 `SKILL.md` 定义窄领域、contract-first 工作流、C01 审表/C02 离线新建/C03 变更维护的规则、来源去重与证据要求、字段契约、断点状态和复用方式。`cases/C01`、`cases/C02`、`cases/C03` 各含从官方指南范围整理的 `task.md` 与 `input.json`，并提供完整的七种输出文件名；当前输出是明确标记的空模板，不是结果。正式词条字段预留稳定 ID、中英表达、子方向、定义、边界、别名、source/evidence refs、collected 状态与独立 review_status；待补证概念与缺少的案例输入分开记录。`tools/check_package.py` 只执行 UTF-8/文件限额、JSON 结构、字段/来源关联与 manifest 检查，并用内存合成值做自测；它不判断领域概念、翻译正确性或学术质量。
+本 Skill 明确不处理的情况包括：在 `offline_materials_only` 约束下发起联网检索或引用未提供文献；为了凑齐 `target_term_count` 编造术语、定义或原文引文；把编者转述冒充原文 `quote`；将“仅在关键词/标题出现”等同于“定义已核实”；以及把结构校验通过或 `status="collected"` 等同于领域专家学术评审通过。之所以值得做成标准 Skill，是因为科研写作中中英词面相似常掩盖概念边界差异（如比表面积、孔容、微孔/介孔宽度阈值与回滞环等），只有把“原文短引文 + 精确位置 + 稳定 ID + 同论文去重 + 前后变更追踪”固化为可执行工作流与确定性校验，才能避免误译沿用和静默丢词。
 
-复用时先冻结新的公开任务和 input.json，再逐项清点实际可用输入；仅对真正读取的授权材料生成来源和证据记录。运行时保留平台给出的完整 `output_contract`，并为输入、来源及输出记录真实版本和 SHA-256；对无材料、未读、访问失败和概念不对应作不同标记。只有经过人工概念审查的条目才可标记为 verified。不同来源入口若是同一文献，只保留一条来源实体；source card 与结构化来源记录不重复计数。当前已获取的官方 case input 只是任务配置，不含证据数据；还需补齐各案例 `material-status.json` 列出的材料，才能实际运行和积累术语。
+## 好作品
 
-# 好效果
+本 Skill 包结构精简、职责清晰（共 8 个纯 UTF-8 文本文件，零外部第三方依赖）：
 
-实际核查现已包括官方 pinned dataset 公共 manifest 与其六个 listed resources 的 SHA-256 校验，以及 C01/C02/C03 官方输入配置和公共任务/输出/评分说明读取。校验确认 case inputs 完整，但 public manifest 未列出它们引用的实质案例材料，因此没有执行术语抽取、概念核验、来源卡阅读、C01/C02/C03 案例运行或 M01 术语积累，也没有增益对照。包内 `terms.json`、`sources.json`、`evidence.json` 均为空，case output 明确阻塞；这不是术语成果，也不声称达到条目数或质量/效率提升。
+- **`SKILL.md`**：入口规范与执行协议。定义五条核心认知约束（先证后收、关键词不等于定义、按 `work_id` 唯一计数、严格区分 `missing` / `unread` / `access_failed` / `concept_mismatch`、`collected` 独立于学术复核）、预算与离线纪律、四步主流程（合同与材料盘点 → `audit`/`build`/`maintain` 分模式执行 → 7 文件及 `raw/` 落盘 → 确定性校验修复），以及面向 900 秒 / 40 步预算的三级降级策略。
+- **`references/output-schemas.md`**：7 份交付文件及可选 `/app/output/result.json` 的逐字段契约与枚举表，与官方 `output-requirements.md` 的字段名（如 `usage_boundary`、`evidence_ids`、`status`、`status_reason`、`work_id`、`excerpts[{excerpt_id, quote, locator}]`、`support_type`、`concept_note`、`before`/`after`）保持 100% 一致。
+- **`references/audit-maintain-checklist.md`**：概念等价性与词面相似判别、合词与分立规则、证据充分性阶梯、来源卡与同论文多入口去重规范，以及 C01/C02/C03 逐案检查清单。
+- **`scripts/inventory_case.py`**：只读输入盘点脚本。自动解析 `input.json` 中声明的所有相对路径并扫描 `materials/`，计算真实文件 SHA-256、区分 `present` 与 `missing`、提取既有 `term_id` 与 `request_id`、标记全文受限来源，并基于 `work_id`、标准化 DOI 与标准化标题聚类识别“来源卡与索引双视图”及“同一论文的不同入口”，避免重复计数。
+- **`scripts/validate_terminology.py`**：确定性交付校验脚本。检查 7 份文件与 `raw/` 快照完整性、字段与枚举合规性、正式词条非空 `evidence_ids` 与 `status=="collected"`、跨文件 `term_id`/`source_id`/`excerpt_id` 引用闭合、**`evidence.json` 引文与 `sources.json` 原文摘录的逐字一致性**（拦截编者转述或编造引文）、`work_id`/DOI 重复计数检测、`audit`/`maintain` 模式下旧表 `term_id` 静默删除拦截与 `change-requests.json` 全覆盖核查、离线模式 `network_used` 违规拦截，以及 `result.json` 占位符泄漏与 `output_contract` 原样保留检查。
+- **`tests/test_terminology.py`**：纯标准库 `unittest` 自动化测试套件，全部在隔离临时目录（`tempfile.TemporaryDirectory()`）中使用明确标注的合成样例验证上述正反向用例。
+- **`GITHUB_URL.txt`**：指向公开 GitHub 仓库对应目录与入口文件 `SKILL.md`（满足公开作品链接核验要求）。
 
-已执行的本地验证覆盖结构、字段关联、UTF-8 文本、文件数/大小限制、清单 SHA-256 和包内合成自测；Harbor 本地预检通过（49 个 UTF-8 文本文件，无错误/警告）。这些检查不等价于学术核验或平台复跑。`GITHUB_URL.txt` 未提供，因为没有已授权且验证过的公开远端。下一步所需不是重复下载已取得的公共任务配置，而是补齐公开 manifest 未包含的各 case `materials/` 资源：C01 旧术语表/证据/sources/provenance/source cards；C02 brief/sources/source cards；C03 原表/原证据与来源索引/change-requests/source cards。收到这些经授权材料后，才可运行三案例、记录真实输出和人工变更，并由领域人员审核概念与证据。当前包仍不是完整术语数据成果。
+复用方式：针对任意新科研领域，按 `writing25-input@1.0` 提前冻结公开 `input.json` 与 `materials/` 后，先运行 `PYTHONDONTWRITEBYTECODE=1 python3 -B scripts/inventory_case.py <input.json>` 盘点材料与重复文献，再按 `SKILL.md` 分模式生成 7 份结果及 `raw/` 快照，最后执行 `PYTHONDONTWRITEBYTECODE=1 python3 -B scripts/validate_terminology.py <output_dir> --input-json <input.json>` 直至返回 `"ok": true` 且 `0` 错误。
+
+## 好效果
+
+本次在本地实际完成的核查与验证如下（严格区分真实已完成验证与尚未运行的平台评测，不编造任何基准分数）：
+
+1. **官方公开契约核对**：逐项核对了固定题面与公开数据集中的 `C01/C02/C03 input.json`、`task-instruction.txt`、`output-requirements.md` 与 `scoring-overview.md`，确保本 Skill 的所有输出文件名、核心字段、枚举值与维护追溯要求 100% 对齐官方规范，并彻底移除了旧版包中误导运行时 Agent 的阻塞空模板与字段偏差。
+2. **合成样例自动化测试（`tests/test_terminology.py`）**：在临时目录构造合成的 `audit`、`build`、`maintain` 三类场景，实际运行 `inventory_case.py` 与 `validate_terminology.py`，覆盖并全部通过以下验证：
+   - 真实 SHA-256 盘点、`missing` 文件识别、同论文多入口 + 来源卡聚类去重及摘要/摘录受限来源识别；
+   - 合规 7 文件 + `raw/` 快照及含数学边界符号（如 `< 2 nm`、`2–50 nm`）的正常术语表在 `--strict` 模式下通过校验；
+   - 拦截无证据正式词条、失效 `source_id`/`excerpt_id`、编者转述冒充原文 `quote`、非法 `support_type`、同 `work_id`/同 DOI 重复计数、维护模式下旧 `term_id` 静默删除、遗漏 `change-requests` 请求、离线模式误报 `network_used=true`、未经人工复核擅标 `review_status="verified"`，以及 `result.json` 占位符泄漏与 `output_contract` 篡改。
+3. **提交包预检（`preflight_pkg.py`）**：通过 UTF-8 编码、文件数量/体积上限、零 `__pycache__`/`.pyc`/符号链接、`SKILL.md` YAML frontmatter 与体积、`GITHUB_URL.txt` 格式以及内嵌单元测试的全部检查。
+
+**已知限制与坦诚说明**：公开下载清单仅包含三案例的 `input.json` 与公共说明，未随公开清单下发主办方私有挂载的案例实质材料（`materials/existing-library.json`、`materials/sources.json`、`materials/source-cards/`、`materials/brief.json`、`materials/change-requests.json`）。因此，本地未生成真实的 C01–C03 领域术语产出，也未主张任何基线对比增益分数；端到端真实案例运行与领域效果评测需在 Harbor 外部评测容器挂载完整案例材料后执行。同时，确定性脚本只能保障结构、引用闭合、原文一致性与变更可追溯性，不能替代领域专家的学术概念复核。

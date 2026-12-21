@@ -1,6 +1,8 @@
 """Conservative JSON-Schema subset and explicit evidence-bound result mapping."""
 from __future__ import annotations
 import re
+import sys
+sys.dont_write_bytecode = True
 from artwork_common import Invalid, read_json
 
 UNSUPPORTED = {"$ref", "$dynamicRef", "oneOf", "anyOf", "allOf", "not", "patternProperties", "if", "then", "else", "dependencies"}

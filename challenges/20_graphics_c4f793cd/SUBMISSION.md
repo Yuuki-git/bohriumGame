@@ -1,13 +1,20 @@
-# SUBMISSION
+# SUBMISSION — Challenge c4f793cd, S04
 
 ## 好任务
 
-本 Skill 面向生物实验中原始测量表与实验设计说明已明确、但需避免把技术重复误当独立样本的统计作图任务。输入为 raw.csv 和 design.json；输出包括按设计聚合的每个独立生物样本点、中心值及误差线、配对连线、SVG、600 dpi PNG、英文 caption 和可追溯数值池。它适用于组别、独立个体、技术重复、配对、分析尺度和误差规则均有明确说明的任务。它不推断未知设计、不做显著性检验或 p 值、不插补、不添加伪计数，也不代替正式平台 result.json schema 映射。此任务值得做，因为技术重复数不是生物样本量；处理层级或配对错误会让图、n 和图注相互矛盾。
+本 Skill 面向生物实验统计作图任务：输入原始实验数据表 `raw.csv` 与实验设计说明 `design.json`，严格区分独立生物学样本与技术重复，按设计执行技术重复聚合、配对样本全条件完整性剔除、线性（算术均值）或 `log10`（对数空间聚合与统计后再 `10**x` 还原为几何均值及乘性误差线）计算，产出矢量图 `figure.svg`（可编辑文本）、600 dpi `figure.png`、一致英文图注 `caption.txt`、`numerical_pool.json` 与 `result.json`。
+
+本 Skill 坚持由 `design.json` 明确驱动口径，不自行增加显著性检验或 p 值，不做插补或伪计数（`log10` 下非正值直接按规则剔除或报错），也不将技术重复误计为独立样本量 `n`。
 
 ## 好作品
 
-`SKILL.md` 规定 Harbor 运行时先读真实 case、任务、全体输入与完整 output_contract，再读原设计并显式适配；未知官方字段不臆造。`INTERFACE.md` 定义小型 `s04/v1` 规范化接口、hash 绑定的适配器及字段语义。`stat_core.py` 实现输入验证、技术重复聚合、完整配对剔除、线性/log10 统计、n 与误差及单一可复算数值池。`make_plot.py` 以同一池生成 SVG、600 dpi PNG、英文 caption 和真实运行时 result.json，并保护非空输出目录。`tests/test_pipeline.py` 使用临时合成数据独立验证重复数、配对缺失、log 几何均值、SD/SEM、单位与输出保护。复用时按源 design 映射到接口，使用新空输出目录运行：`PYTHONDONTWRITEBYTECODE=1 python -u -B make_plot.py <raw.csv> <design.json> <输出目录>`。
+入口 `SKILL.md` 按 Topic #108 组织范围、直接调用与别名兼容规则、6 步工作流、量化校验与失败降级策略。核心分为三模块：
+1. `stat_core.py`：既支持直接解析普通组织方 `design.json` + `raw.csv`（无需 `.adapter.json` 或 `.runtime.json` 侧车；兼容 `group_col`/`subject_col`/`sample_col`/`bio_rep_col`/`tech_rep_col`/`value_col`/`pair_col`/`paired`/`scale`/`transform`/`error_bar` 等常见别名，未知键安全忽略并记录至 `diagnostics.ignored_keys`），又保留严格 `s04/v1` 与哈希绑定 `s04-adapter/v1` 兼容；统一执行技术重复聚合、配对 listwise 剔除、`SD`/`SEM`/`CI`（含无 `scipy` 时的纯标准库 Student-t 精确回退）/`IQR`/`none` 计算，并以单一 `numerical_pool.json` 驱动作图与英文 `caption.txt`。
+2. `runtime_contract.py`：在可选 `s04-runtime/v1` 契约校验中优先使用已安装的 `jsonschema`，缺失时自动回退至内置纯标准库 JSON-Schema 子集校验器，消除 `jsonschema` 硬依赖崩溃。
+3. `make_plot.py`：实现 `make_plot.py <raw.csv> <design.json> <输出目录>`，安全兼容已存在/非空输出目录（保留无关既有文件，原子替换自有产物），强制校验所有数据点、配对连线、中心值与误差线端点完全落于坐标轴范围内不被截断，并验证 SVG 可编辑 `<text>` 与 600 dpi PNG，输出含 `status`、`case_status` 与 `parse_status` 的 `result.json`。
 
 ## 好效果
 
-本地实际检查了 NumPy 2.2.6、SciPy 1.15.3、Matplotlib 3.10.9、Pillow 11.3.0 已安装，未安装依赖。使用合成用例运行统计、作图、hash 绑定适配和 runtime 契约投影测试，14 项测试全部通过；输出保护用例确认既有文件不被覆盖。本地包预检通过，8 个 UTF-8 文本文件，总计不足 100 KB，无错误或警告。另生成并实际查看了一个双条件配对 SEM 合成图：可见全部 4 个独立样本点、2 条配对线、2 组中心和误差线及 n=2 标签；这仅是该样例的有限视觉检查，不代表所有设计/长标签/高密度图均已通过。通用 Nature source validator 报告了其 PDF 与 pdf.fonttype 检查不适用：本题交付合同要求 SVG 和 600-dpi PNG，而非 PDF。没有获得官方 case.json/output_contract 样例，故官方适配与平台评分未知。正式运行仍需逐个检查渲染图与实际平台合同；超出已支持规则或设计不明确时需显式适配或报告阻塞。
+本地使用 `PYTHONDONTWRITEBYTECODE=1 python -u -B tests/test_pipeline.py` 执行了 17 项独立合成单元测试（全部运行于临时目录并在结束后自动清理），17 项全部通过（在未安装 `jsonschema` 的环境下运行，纯标准库校验器正常通过）。验证场景涵盖：不等技术重复次数下的独立样本量 `n` 统计、配对缺失个体整对剔除、`log10` 空间技术聚合与几何均值/乘性误差线（SD/IQR）、线性未配对与 `CI95`（t/normal）、未知键忽略日志、非正值与 NaN 剔除/报错策略、SVG 可编辑文本与 600 dpi PNG 导出、非空输出目录保留无关文件、纯标准库 JSON-Schema 约束校验以及 `s04-adapter/v1` / `s04-runtime/v1` 兼容。
+
+局限说明：本地验证全部基于自备合成样例，未在官方测试集或平台 Harbor 评测器上运行；几何防截断校验不能替代人工目视检查（`rendered_visual_inspection` 如实记录为 `not_run`）。提交包内仅含纯 UTF-8 文本文件，无预制结果图或 `__pycache__`。

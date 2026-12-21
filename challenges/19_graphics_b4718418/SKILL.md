@@ -1,150 +1,98 @@
 ---
 name: fluorescence-panel-scalebar
 description: >-
-  Assemble full-field 16-bit multipage grayscale TIFF fluorescence panels with
-  verified sample/channel mapping, shared channel display ranges, specified
-  pseudocolors, merges and calibrated scale bars; export editable-text SVG,
-  PDF, 300 dpi PNG and traceable runtime records. Use for S03 fluorescence
-  microscopy plates. Not for segmentation, cell counting, diagnosis, cropping,
-  geometric correction, generated imagery or arbitrary statistical charts.
+  Assemble full-field 16-bit multipage grayscale TIFF fluorescence microscopy
+  plates with verified sample/channel mapping, shared per-channel display ranges
+  across all samples, exact pseudocolors, additive/max merges, and physically
+  calibrated scale bars. Exports editable-text SVG (with native embedded raster
+  panels), PDF, 300 dpi PNG, figure_info.json, and result.json. Works directly
+  on plain organizer figure.json layouts (OME-XML, companion JSON, or shared
+  metadata) as well as local-fluorescence-v1. Not for segmentation, cell
+  counting, diagnosis, cropping, distortion, or generative image repair.
 ---
 
-# S03 fluorescence plate: evidence before pixels
+# S03 Fluorescence Microscopy Panels & Calibrated Scale Bars
 
-## Runtime contract — first read real inputs
+Deterministic microscopy plate engine (`make_figure.py` + `imaging.py`) for S03 multi-sample, multi-channel 16-bit grayscale TIFF fluorescence figures. Preserve raw pixel integrity, unify contrast per channel across all samples, and calibrate every scale bar strictly from physical pixel size.
 
-1. Before interpreting figure.json, read the actual case.json, task.md, resources
-   and output_contract wherever the harness mounts them (often /input; do not
-   assume this path). Inventory all supplied files, including schema documents
-   and OME/sidecar metadata. Preserve exact case_id, input paths, output names,
-   status enum, field types, nesting and required literal tokens. A resource
-   description is not the resource itself. Do not fetch external cases.
-2. This package has **no official schema or public test case**. `local-fluorescence-v1`
-   is explicitly our small internal computation interface, NOT an official
-   figure.json, sidecar or result schema. Read INPUT_INTERFACE.md before adapting.
-   Never claim official validation just because the local tests pass.
-3. If real figure.json already uses the local interface, call the core directly.
-   Otherwise author `<output>/runtime_adapter.py` in the runtime workspace, not
-   in the supplied input or installed package. Implement `normalize(input_dir)`
-   to map real fields to the interface and `make_result(report)` plus
-   `validate_result(result)` against the actual output_contract. Declare
-   `CASE_ID_PATH` as the result object path to its true case_id; the core checks
-   that exact value and JSON type against source case_id before accepting it.
-   Preserve the official structure and status semantics. `validate_result`
-   must raise on missing keys, wrong types/enums or absent required files.
-   See runtime_adapter_example.py (non-executable example until customized).
-4. Agent must read and map **each** sample identity, channel identity, page/IFD,
-   physical X/Y calibration and units, bit depth, display policy, pseudocolor,
-   merge formula, row/column order, labels and scale-bar specification. Record
-   real source file + JSON pointer/XML path for each in `provenance`. Do not
-   infer channels from page order, filenames, fluorophore conventions or color.
-   OME names and physical metadata are independently cross-checked by core.
-5. Missing official schema does not prevent normal local computation. Without
-   a result adapter the core writes an explicitly local runtime result with
-   `official_contract_verified: false`. If an official contract exists, adapt
-   and validate it before delivery; absence of its mapping limits **official
-   completion**, not the mathematical core. Never fabricate official keys.
+## Scope and scientific invariants
 
-## Scope and scientific contract
+- **Full-field & aspect fidelity:** Never crop the field of view (FOV), stretch pixels non-uniformly, rotate, denoise, enhance local contrast, or invoke generative image models. Native pixel aspect ratio (`w / h`) is preserved inside grid cells via blank padding.
+- **Anisotropic calibration:** Physical X and Y sizes (`pixel_size_um: [x, y]`) are converted to micrometers and recorded verbatim without silently resampling Y.
+- **Shared display range:** Each fluorescence channel uses one identical `[vmin, vmax]` range across ALL samples in the plate; per-sample autoscaling is forbidden.
+- **Out of scope:** Cell counting, segmentation, pathology diagnosis, silent Z/T projection (`SizeZ > 1` or `SizeT > 1` blocks unless explicitly adapted), registration, or arbitrary statistical plots.
 
-Question: can these sample/channel fields be compared under the *specified*
-common display transformation and correct physical calibration? No biological
-conclusion is inferred. Archetype: full-field microscopy image plate. Rows are
-samples, columns are configured single/merge panels. Preserve all requested
-fields, original pixel aspect ratio and full image bounds; no crop, rotation,
-resampling for SVG/PDF image data, local contrast, denoising, generative repair,
-registration, segmentation or exclusion of dim pixels. Differing physical X/Y
-sizes are recorded, not silently rescaled. Single-channel columns and explicit
-labels supply a non-color identity cue; mandated fluorescence colors override
-any generic categorical chart palette. Do not substitute “prettier” colors.
+## Direct execution & schema compatibility
+
+Run the exact two-directory CLI from the package directory (no bytecode, no online installs):
+
+```sh
+PYTHONDONTWRITEBYTECODE=1 python -u -B make_figure.py <input_dir> <output_dir>
+```
+
+1. **Plain organizer `figure.json` (Direct mode — no adapter required):**
+   - Directly accepts plain organizer `figure.json` without `"format": "local-fluorescence-v1"`, `"schema"`, or `"provenance"`.
+   - Auto-discovers multi-page 16-bit grayscale `.tif`/`.tiff` files when `samples` omits paths or is absent, and resolves metadata across per-file OME-XML (`ImageDescription`), companion `<stem>.json` / `<file>.json`, `metadata.json`, and top-level `figure.json` fields (`pixel_size`, `pixel_size_um`, `pixel_size_nm`, `unit`, `bit_depth`, `channels`).
+   - Supports aliases for samples (`samples`/`images`/`rows`/`conditions`), channels (`channels`/`channel_order` with RGB `0..1`, `0..255`, hex `#RRGGBB`, or color names), display rules (`display_range`/`display_ranges`/`contrast`/`vmin`+`vmax`/`percentiles`/`pooled_minmax`), panels (`panels`/`columns`, shorthand like `["DAPI", "GFP", "Merge"]`, `merge_mode` `add_clip`/`max`), and scale bars (`scale_bar`/`scalebar`/`scale_bar_um`, corner aliases such as `bottom_right`).
+   - Unknown keys are ignored safely and logged in `diagnostics.ignored_keys`.
+2. **Strict `local-fluorescence-v1` & optional `runtime_adapter.py`:**
+   - Accepts `"format": "local-fluorescence-v1"` or `"schema": "local-fluorescence-v1"` with explicit `provenance` pointers (see `INPUT_INTERFACE.md`).
+   - If a platform harness specifies a custom `output_contract`, author `<output_dir>/runtime_adapter.py` (`make_result`, `validate_result`, `CONTRACT_SOURCE`, `CASE_ID_PATH`; see `runtime_adapter_example.py`). Never import executable code from `<input_dir>`.
+3. **Safe existing / non-empty `<output_dir>`:**
+   - Pre-existing unrelated files in `<output_dir>` are preserved untouched; all 5 owned deliverables (`figure.svg`, `figure.pdf`, `figure.png`, `figure_info.json`, `result.json`) are staged temporarily and replaced atomically via `os.replace`. Input and output must remain separate, non-nested, and outside the Skill package.
 
 ## Workflow
 
-1. **Inventory and checkpoint.** Confirm input/output separation, dependencies,
-   source hashes and contract. The core creates an honest early runtime result
-   and updates it atomically; it refuses an output directory with old deliverables.
-   Existing runtime_adapter.py is trusted Agent-authored code only, never copy
-   executable code from input. No imports from input or automatic package installs.
-2. **Normalize.** Construct the small in-memory plan with exact case_id and
-   provenance. Prefer native OME metadata; normalize unfamiliar sidecars into
-   `metadata` only after reading their actual schema. Keep original files read-only.
-   Support requires explicit TIFF page selection. For higher-dimensional OME,
-   external UUID/TiffData, channel-per-sample RGB TIFF or arbitrary layouts,
-   extend the runtime adapter/core with verified indexing and tests; never flatten
-   or select Z/T=0 silently. The shipped OME path deliberately rejects these.
-3. **Validate mapping and calibration.** Check actual uint16 unsigned grayscale
-   pages, TIFF tags, shape, meaningful bits, metadata channel-page equality,
-   sample identity, duplicate page reuse, units and OME/sidecar contradictions.
-   Missing physical size, unknown unit, ambiguous sidecars or mismatched channel
-   names are blockers, not opportunities to assume 1 um/pixel.
-4. **Compute once per channel.** Explicit range, pooled minimum/maximum or exact
-   pooled histogram percentiles across *all selected samples*; no independent
-   per-sample autoscaling, no zero exclusion. Formula: `v=clip((I-lo)/(hi-lo),0,1)`;
-   optional explicit gamma gives `v**(1/gamma)`; RGB=`v*specified_rgb`.
-   Merge is explicit clipped sum or componentwise maximum of float RGBs,
-   quantized only once at output. All-zero/constant percentile ranges block
-   rather than inventing contrast. Record range, clipping fractions and policy.
-5. **Calibrate and arrange.** Convert units to um. Horizontal bar length in raw
-   pixels = requested length_um / physical_size_x_um. Keep fractional pixels,
-   butt end caps and no rounding-to-integer length. Different samples can have
-   different pixel lengths. If the bar/text cannot fit, enlarge the panel or
-   ask for an authorized shorter bar; do not silently change its length.
-   Fit full-field images inside cells, equal X/Y display scale, blank padding
-   instead of cropping/stretching. Labels and bars remain vector objects.
-6. **Export.** Invoke the exact two-directory CLI (Python 3.10+):
-   `PYTHONDONTWRITEBYTECODE=1 python -u -B make_figure.py <input_dir> <fresh_output_dir>`.
-   If `/app/output` already contains an early checkpoint or pre-existing files, run into a fresh staging directory `/app/work/s03_out` (never fail or stall on the non-empty check), then copy the verified `figure.svg`, `figure.pdf`, `figure.png`, `figure_info.json` and contract-compliant `result.json` into `/app/output`.
-   Exports figure.svg, figure.pdf, figure.png (300 dpi), figure_info.json and
-   actual runtime result.json, not prepackaged answers. The report includes
-   actual source hashes, metadata sources, per-plane/array hashes, unit
-   conversions, ranges, bar endpoints, panel geometry, versions and verification.
-7. **Inspect and finalize.** Read all verification entries, inspect actual PNG
-   and PDF at final physical size and every panel. Check intact edges, labels,
-   merge colors, identical channel ranges, bar endpoints and sample order.
-   Numeric/export checks do NOT prove visual readability. Core measures text
-   bounds and image geometry but records visual review as `not_performed`.
-   Agent must add its actual visual findings to the official runtime result
-   through its adapter; do not claim “no overlap” without viewing. Optionally
-   use a locally available PDF renderer, never install online. Revalidate exact
-   official result schema, output paths and files after any edits.
+1. **Inventory inputs & contract.** Inspect `<input_dir>` (`case.json`, `figure.json`, `.tif`/`.tiff`, companion `.json`, `metadata.json`, and any `output_contract`). Use existing local Python 3.10+ with `numpy`, `Pillow`, and `matplotlib` (optional `tifffile` fallback; never auto-install).
+2. **Normalize configuration.** Use `runtime_adapter.normalize` if supplied; else validate strict `local-fluorescence-v1` if declared; else run `normalize_organizer_figure` to resolve TIFFs, metadata, channels, Merge panels, scale bar, and label-fitting layout while logging ignored keys and inferred defaults in `diagnostics`.
+3. **Validate 16-bit pages, mapping & physical calibration.** Verify every selected TIFF page is 2D unsigned 16-bit scalar grayscale (`BitsPerSample=16`, `SamplesPerPixel=1`, `MINISBLACK`, `Orientation=1`, `uint16`). Cross-check channel-to-page mapping between `figure.json`, sidecar, and OME-XML; block on contradictions, reused `(file, page)`, shape mismatch within a sample, missing calibration, unknown unit, or pixels `>= 2**bit_depth`. Convert units (`nm`, `um`/`µm`/`μm`, `mm`, `cm`, `m`, `pm`, `Å`) to micrometers.
+4. **Compute shared per-channel display ranges.** Compute `[vmin, vmax]` once per channel across ALL selected samples (`explicit [lo, hi]`, `pooled_minmax`, or exact uint16 histogram `pooled_percentile` using linear quantile `(N - 1) * q / 100` including zeros). Apply `v = clip((I - lo) / (hi - lo), 0, 1)`, optional `v ** (1 / gamma)`, and RGB tint in float64; log ranges and clipping fractions in `figure_info.json`.
+5. **Compose single & Merge panels.** Render single-channel panels (`single`) and multi-channel Merge panels (`add_clip`: clipped float RGB sum; `max`: componentwise float RGB maximum). Quantize once at export (`floor(rgb * 255 + 0.5)`).
+6. **Draw calibrated scale bars & full-field grid.** Compute exact horizontal raw pixel length per sample: `length_raw_px = scale_bar_um / pixel_size_x_um` (fractional precision retained, butt caps, no integer rounding). Fit full-field panels with `aspect='equal'`, `interpolation='none'`, and vector text/bars (`svg.fonttype='none'`, `pdf.fonttype=42`).
+7. **Export, verify & inspect.** Atomically write all 5 files into `<output_dir>`:
+   - `figure.svg` (editable `<text>` + native-resolution lossless embedded PNG rasters)
+   - `figure.pdf` (vector text/bars + native embedded rasters, `%PDF-`)
+   - `figure.png` (300 dpi composite raster)
+   - `figure_info.json` (pixel sizes, units, bit depths, channel maps, shared `[vmin, vmax]`, clipping fractions, panel geometry, scale-bar endpoints, SHA-256 hashes, diagnostics, verification)
+   - `result.json` (`status: "completed"`, `case_status: "completed"`, `parse_status: "ok"`, artifacts, verification)
+   Inspect rendered PNG/PDF visually when available; `visual_review` stays `"not_performed"` until verified visually.
 
-## Validation and status
+## Validation
 
-Local `parse_status` is ok/failed; `case_status` is completed/blocked/failed/partial.
-These are LOCAL enums only. completed means the core's numerical/export gates
-passed; it does not mean official-contract validation or human visual review.
-blocked = required input/library/mapping unsupported or missing; failed =
-unexpected implementation/export failure; partial = checkpoint/interrupted.
-The adapter must translate these to the real allowed statuses rather than
-copy them blindly. Keep all honest errors, source paths and original case_id.
-Exit 0 = technical completion; 2 = blocked; 1 = failed. Nonzero runs still write
-runtime records when output is writable. Never present stale figures as success.
-`verification` is itemized pass/fail plus evidence; no blanket success flag is
-used as a substitute for checks. `official_contract_verified` can become true
-only after the adapter's real validator passes, not from a guessed schema.
+Every completed run (`rc=0`) passes all automated gates in `verification`:
 
-## Failure modes and degradation
+| Gate | Requirement |
+|---|---|
+| `sample_mapping_metadata_uint16` | Unsigned 16-bit scalar grayscale, `max < 2**bit_depth`, consistent OME/sidecar calibration & channel-page map, no reused `(file, page)` |
+| `shared_display_ranges` | Identical `[vmin, vmax]` per channel across all samples (`shared_across_samples: true`), `0 <= lo < hi <= 65535` |
+| `full_field_aspect_and_bar_geometry` | `bounds.width / bounds.height == w_raw / h_raw` (`rel_tol=1e-10`), `length_raw_px * pixel_size_x_um == scale_bar_um` (`rel_tol=1e-12`) |
+| `text_bounds_fit` | Row, column, and scale-bar labels fit within panel/margin bounds with zero truncation |
+| `svg_editable_text_and_native_bitmap_integrity` | Decoded SVG PNGs match exact `shape_yx` and pixel SHA-256 of composed arrays; editable `<text>` nodes present |
+| `png_300dpi_and_pdf_export` | `figure.png` is 300 dpi with exact canvas size; `figure.pdf` starts with `%PDF-` |
+| `input_hashes_unchanged` | All input TIFF/JSON SHA-256 hashes unchanged after execution |
+
+Exit codes: `0` = completed, `2` = blocked (missing/conflicting calibration, unsupported OME dimensions, unrecognized schema), `1` = unexpected runtime failure.
+
+## Failure modes and degradation order
 
 | Symptom | Cause | Action |
 |---|---|---|
-| TIFF unreadable or compressed codec missing | Local Pillow codec boundary | Report exact path/error; use installed tifffile only with tested identical uint16 results, otherwise blocked; no online install |
-| Names/page mapping disagree | Incorrect normalization or ambiguous metadata | Re-read figure and OME/sidecar; never reorder by guess |
-| Missing/contradictory physical metadata | Scale cannot be substantiated | Block, retain hashes/evidence; no scale estimate from magnification |
-| Constant channel/range invalid | Degenerate requested contrast | Ask for explicit authorized range; do not autoscale per sample |
-| Bar/labels exceed panel | Layout too small/scale too long | Increase panel size within real task constraints, otherwise block |
-| Unknown merge/layout/OME dimensions | Outside bounded shipped core | Adapt/extend at runtime using real rules and a focused regression; otherwise block only that unsupported case |
-| Figure exists but official result mapping fails | Output contract not satisfied | Keep scientific outputs, mark local failure/blocker; fix mapping, never claim official completion |
-| Time/rounds low | Budget exhaustion | (1) Preserve correct mappings/ranges/calibration; (2) drop optional styling only; (3) retain honest actual runtime partial record. Never trade image integrity or required artifacts for polish |
+| Missing/conflicting physical pixel size or unit | Calibration absent or OME/sidecar contradict | Block (`rc=2`) with evidence; never assume `1 um/px` |
+| Channel-page mismatch or ambiguous sidecar | Both `<stem>.json` and `<file>.json` exist, or channel missing | Block (`rc=2`); inspect input files and pass explicit `metadata_file`/`planes` |
+| Compressed TIFF codec error in Pillow | Unsupported libtiff codec | Try local `tifffile` automatically; if absent, block (`rc=2`), never auto-install |
+| `SizeZ > 1`, `SizeT > 1`, or multi-Image OME | Higher-dimensional stack outside 2D scope | Block (`rc=2`); require explicit plane selection, never silently project |
+| Scale bar `> 0.8 * width` or label overflow | Layout too tight or bar exceeds FOV | Enlarge `layout` dimensions; never shrink physical bar length or truncate labels |
+| Sparse channel causes `p_lo == p_hi` | Pooled percentile collapses | Organizer mode falls back to `pooled_minmax` (`fallback_from` logged); all-constant channel blocks (`rc=2`) |
+| Low runtime budget (degradation order) | Limited turns | (1) Preserve exact channel map, shared ranges, and scale-bar calibration; (2) keep default clean layout; (3) never sacrifice full-field integrity or omit the 5 deliverables |
 
-## Files and local checks
+## Files and local verification
 
-- make_figure.py: CLI, hashes/checkpoints, normalized plan, exports, runtime contract.
-- imaging.py: TIFF/OME/sidecar validation and deterministic intensity computation.
-- INPUT_INTERFACE.md: exact *local* fields, units, formulas and adapter boundary.
-- runtime_adapter_example.py: source-grounded adaptation pattern, not an official schema.
-- tests/test_core.py: independent synthetic real multipage TIFF checks; all images
-  and runtime outputs live in root `_scratch/` TemporaryDirectory and are removed.
-- SUBMISSION.md: tested scope, outcomes and explicit unverified boundaries.
+- `make_figure.py`: CLI entry point, organizer auto-normalizer, `local-fluorescence-v1` validator, full-field renderer, atomic exporter.
+- `imaging.py`: 16-bit TIFF/OME-XML/sidecar/ImageJ reader, unit conversion, pooled histogram quantiles, float colorize & Merge compositor.
+- `INPUT_INTERFACE.md` & `runtime_adapter_example.py`: Strict local interface specification and optional contract adapter template.
+- `tests/test_core.py`: 38 synthetic tests covering `local-fluorescence-v1`, plain organizer `figure.json`, OME-XML + companion JSON, non-empty output directory, shared ranges, scale bars, SVG pixel hashes, and CLI.
+- `SUBMISSION.md`: Chinese submission summary.
 
-Run `PYTHONDONTWRITEBYTECODE=1 python -u -B tests/test_core.py` from this package.
-Do not put runtime inputs, outputs, images, logs or result.json into this package.
+```sh
+PYTHONDONTWRITEBYTECODE=1 python -u -B tests/test_core.py
+```

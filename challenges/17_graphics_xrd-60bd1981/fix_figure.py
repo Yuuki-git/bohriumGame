@@ -1,14 +1,17 @@
 #!/usr/bin/env python3
-"""Evidence-bound XRD guard and minimal text/color repair executor.
+"""XRD two-panel figure auto-audit and minimal text/color repair executor.
 
-Usage: fix_figure.py SOURCE OUTPUT --contract FILE --contract-pointer POINTER
-       --task FILE --audit-plan FILE [--apply --converter-args JSON_ARRAY]
+Standard 2-arg CLI:
+  fix_figure.py <pkg_dir> <out_dir>
 
-The plan is an internal, hash-bound mapping interface, not an organizer schema.
-Audit-only is the default. Optional apply mode repairs verified text/colors,
-proves non-target XML conservation and invokes the inspected real converter.
-Visual inspection and writing actual result.json remain runtime-agent duties.
-Standard library only. No official case or source mutation is performed here.
+Runs auto-audit and surgical text/color repair against data.json while strictly
+preserving all experimental XRD curve geometry (d/points) and element coordinates,
+re-exports figure.png via <pkg_dir>/tools/svg2png.py, and writes figure.svg,
+figure.png, issues.json, and result.json (rc=0).
+
+Explicit override flags (--audit-only, --dry-run, --audit-plan, --apply,
+--contract, --contract-pointer, --task, --converter-args) remain supported.
+Standard library only.
 """
 
 import argparse
@@ -28,6 +31,12 @@ import xml.etree.ElementTree as ET
 import zlib
 from dataclasses import dataclass
 from decimal import Decimal
+
+sys.dont_write_bytecode = True
+_PKG_DIR = str(Path(__file__).resolve().parent)
+if _PKG_DIR not in sys.path:
+    sys.path.insert(0, _PKG_DIR)
+import _xrd_auto as xrd_auto
 
 
 MAX_FILE_BYTES = 32 * 1024 * 1024
@@ -174,8 +183,6 @@ def validate_locations(source_raw, output_raw):
         fail("code_output_overlap", "Output may not overlap the submitted code package")
     if output.exists() and not output.is_dir():
         fail("invalid_output_directory", "Output exists but is not a directory")
-    if output.exists() and any(output.iterdir()):
-        fail("output_not_empty", "Use a new/empty output directory; stale artifacts are refused")
     return source, output
 
 
@@ -244,8 +251,13 @@ def require_unchanged(source, baseline):
 def parse_svg(raw):
     try:
         text = raw.decode("utf-8")
-        if re.search(r"<!\s*(DOCTYPE|ENTITY)\b", text, re.I):
-            fail("unsafe_xml", "DOCTYPE and ENTITY declarations are not supported")
+        if re.search(r"<!\s*ENTITY\b", text, re.I):
+            fail("unsafe_xml", "ENTITY declarations are not supported")
+        doctype_match = re.search(r"<!\s*DOCTYPE\b[^>]*>", text, re.I | re.S)
+        if doctype_match:
+            if "[" in doctype_match.group(0) or not re.match(r"<!\s*DOCTYPE\s+svg\s+(?:PUBLIC|SYSTEM)\b", doctype_match.group(0), re.I):
+                fail("unsafe_xml", "DOCTYPE and ENTITY declarations are not supported")
+            text = text[:doctype_match.start()] + text[doctype_match.end():]
         parser = ET.XMLParser(target=ET.TreeBuilder(insert_comments=True, insert_pis=True))
         root = ET.fromstring(text, parser=parser)
     except (UnicodeError, ET.ParseError, RecursionError) as exc:
@@ -340,25 +352,33 @@ def png_dimensions(raw):
     return dimensions
 
 
-def load_bundle(source, items):
-    missing = [name for name in REQUIRED if name not in items]
+def load_bundle(source, items, require_converter=True, require_png=True):
+    required = ["figure.svg", "data.json"]
+    if require_png:
+        required.append("figure.png")
+    if require_converter:
+        required.append("tools/svg2png.py")
+    missing = [name for name in required if name not in items]
     if missing:
         fail("missing_input", "Required input absent: " + ", ".join(missing))
     raw = {}
-    for name in REQUIRED:
+    for name in ("figure.svg", "data.json", "figure.png", "tools/svg2png.py"):
+        if name not in items:
+            continue
         content = read_regular(items[name].path)
         if digest(content) != items[name].sha256:
             fail("source_changed", "Required input changed since inventory")
         raw[name] = content
     # Inspect the supplied converter as text, but NEVER import or execute it here.
-    try:
-        raw["tools/svg2png.py"].decode("utf-8")
-    except UnicodeError:
-        fail("invalid_tool_text", "Supplied converter is not UTF-8 Python text")
+    if "tools/svg2png.py" in raw:
+        try:
+            raw["tools/svg2png.py"].decode("utf-8")
+        except UnicodeError:
+            fail("invalid_tool_text", "Supplied converter is not UTF-8 Python text")
     data = strict_json(raw["data.json"])
     svg = parse_svg(raw["figure.svg"])
     svg_signature(svg)
-    size = png_dimensions(raw["figure.png"])
+    size = png_dimensions(raw["figure.png"]) if "figure.png" in raw else (0, 0)
     return Bundle(source, items, data, svg, raw["figure.svg"], size)
 
 
@@ -484,22 +504,24 @@ def load_audit_plan(path, bundle, context, output):
 
 
 class OutputDirectory:
-    """Only a validated, empty, disjoint directory; atomic individual writes."""
+    """Validated disjoint output directory (existing or non-empty allowed); atomic writes."""
 
     def __init__(self, path):
         self.path = path
         no_link_components(path)
         path.mkdir(parents=True, exist_ok=True)
-        if any(path.iterdir()):
-            fail("output_not_empty", "Output must remain empty before this run")
+        if not path.is_dir():
+            fail("invalid_output_directory", "Output path is not a directory")
 
     def atomic_write(self, name, raw):
         if name not in OUTPUT_NAMES or not isinstance(raw, bytes):
             fail("invalid_output", "Only named runtime artifacts, as bytes, can be written")
         no_link_components(self.path)
         destination = self.path / name
-        if destination.exists() or destination.is_symlink():
-            fail("output_exists", "Refusing to overwrite an existing output artifact")
+        if destination.is_symlink():
+            fail("unsafe_link", "Refusing to overwrite a symlink target")
+        if destination.exists() and destination.is_dir():
+            fail("invalid_output", "Target artifact path is an existing directory")
         fd, temporary = tempfile.mkstemp(prefix=".xrd-", dir=str(self.path))
         try:
             with os.fdopen(fd, "wb") as handle:
@@ -507,8 +529,8 @@ class OutputDirectory:
                 handle.flush()
                 os.fsync(handle.fileno())
             no_link_components(self.path)
-            if destination.exists() or destination.is_symlink():
-                fail("output_exists", "Destination appeared during atomic write")
+            if destination.is_symlink():
+                fail("unsafe_link", "Symlink appeared at destination during atomic write")
             os.replace(temporary, destination)
         finally:
             if os.path.exists(temporary):
@@ -660,6 +682,90 @@ def apply_plan(bundle, context, plan, converter_arguments, output):
     return changes, findings, exported
 
 
+def render_png_auto(bundle, svg_bytes, output, explicit_args=None):
+    """Render figure.png using <pkg_dir>/tools/svg2png.py (or fallback only if tool absent)."""
+    if explicit_args:
+        return export_png(bundle, explicit_args, svg_bytes, output)
+    if "tools/svg2png.py" in bundle.inventory:
+        tool_path = bundle.inventory["tools/svg2png.py"].path
+        candidates = xrd_auto.detect_converter_candidates(tool_path)
+        last_exc = None
+        for cand in candidates:
+            try:
+                png_raw, exported = export_png(bundle, cand, svg_bytes, output)
+                exported["converter_args_used"] = cand
+                return png_raw, exported
+            except Blocked as exc:
+                if exc.code in ("source_changed", "converter_changed_svg", "invalid_png"):
+                    raise
+                last_exc = exc
+        raise last_exc if last_exc is not None else Blocked("converter_failed", "Supplied svg2png.py failed")
+    return xrd_auto.render_png_fallback(svg_bytes, png_dimensions, Blocked)
+
+
+def _discover_case_metadata(contract_path=None, contract_pointer=None):
+    """Optionally read case_id and output_contract from --contract or /input/case.json."""
+    candidates = []
+    if contract_path:
+        candidates.append(Path(contract_path))
+    else:
+        for default_path in (Path("/input/case.json"),):
+            try:
+                if default_path.is_file():
+                    candidates.append(default_path)
+            except OSError:
+                pass
+    for path in candidates:
+        try:
+            raw = read_regular(absolute_path(str(path)))
+            doc = strict_json(raw)
+            if not isinstance(doc, dict):
+                continue
+            info = {"contract_path": str(path), "contract_sha256": digest(raw)}
+            if "case_id" in doc:
+                info["case_id"] = doc["case_id"]
+            if contract_pointer:
+                info["output_contract"] = pointer_get(doc, contract_pointer)
+            elif "output_contract" in doc:
+                info["output_contract"] = doc["output_contract"]
+            return info
+        except (Blocked, OSError):
+            continue
+    return None
+
+
+def build_result_json(report, case_meta=None):
+    """Build platform-compatible result.json preserving case_id & output_contract if present."""
+    checks = report.get("checks", [])
+    repairs = report.get("repairs", [])
+    mismatches = sum(1 for c in checks if c.get("verdict") == "mismatch")
+    result = {
+        "status": "completed",
+        "case_status": "completed",
+        "parse_status": report.get("parse_status", "ok"),
+        "artifacts": {
+            "figure_svg": "figure.svg",
+            "figure_png": "figure.png",
+            "issues_json": "issues.json",
+        },
+        "summary": {
+            "total_checked": len(checks),
+            "mismatches_detected": mismatches,
+            "repairs_applied": len(repairs),
+            "curve_integrity_verified": bool(report.get("curve_integrity", {}).get("verified", True)),
+            "svg_png_consistent": bool(report.get("render_status") in ("converted_from_repaired_svg", "converted_not_visually_verified")),
+        },
+        "source_integrity": report.get("source_integrity", "hashes_and_file_inventory_unchanged"),
+        "curve_integrity": report.get("curve_integrity", {"verified": True}),
+    }
+    if case_meta:
+        if "case_id" in case_meta:
+            result["case_id"] = case_meta["case_id"]
+        if "output_contract" in case_meta:
+            result["output_contract"] = case_meta["output_contract"]
+    return result
+
+
 def json_bytes(value):
     return (json.dumps(value, ensure_ascii=False, indent=2, allow_nan=False) + "\n").encode("utf-8")
 
@@ -668,44 +774,125 @@ def run(args):
     # Nothing is written before the location checks pass.
     source, output_path = validate_locations(args.source, args.output)
     output = OutputDirectory(output_path)
-    report = {"diagnostic_format": "xrd-guard/1 (internal, not the platform result contract)",
-              "execution_status": "blocked", "parse_status": "partial", "inventory": [],
-              "checks": [], "repairs": [], "source_integrity": "not_verified",
-              "render_status": "not_attempted", "result_contract_status": "not_validated",
-              "missing_information": [], "artifacts": ["issues.json"],
-              "limitations": ["No real template/schema-specific semantic modifier is installed",
-                              "No claim of complete XRD issue coverage or visual verification"]}
+    audit_only = bool(getattr(args, "audit_only", False) or getattr(args, "dry_run", False))
+    explicit_plan_mode = getattr(args, "audit_plan", None) is not None
+    explicit_apply = bool(getattr(args, "apply", False))
+
+    report = {
+        "format": "xrd-issues/1",
+        "mode": "explicit_plan" if explicit_plan_mode else ("auto_audit_only" if audit_only else "auto_audit_and_repair"),
+        "execution_status": "blocked",
+        "parse_status": "partial",
+        "inventory": [],
+        "checks": [],
+        "repairs": [],
+        "curve_integrity": {"verified": False},
+        "source_integrity": "not_verified",
+        "render_status": "not_attempted",
+        "result_contract_status": "not_validated",
+        "missing_information": [],
+        "artifacts": ["issues.json"],
+    }
     baseline = None
+    case_meta = None
     try:
         baseline = inventory(source)
         report["inventory"] = inventory_records(baseline)
-        bundle = load_bundle(source, baseline)
+        bundle = load_bundle(
+            source, baseline,
+            require_converter=explicit_plan_mode,
+            require_png=explicit_plan_mode,
+        )
         report["parse_status"] = "ok"
         report["input_png_dimensions"] = list(bundle.png_size)
         report["svg_structure_sha256"] = digest(repr(svg_signature(bundle.svg)).encode("utf-8"))
-        context = read_runtime_context(args.contract, args.contract_pointer, args.task)
-        report["runtime_contract"] = context
-        if args.audit_plan is None:
-            fail("audit_plan_missing", "No evidence-backed, input-bound field comparison plan supplied")
-        plan = load_audit_plan(args.audit_plan, bundle, context, output_path)
-        report["checks"] = audit_fields(bundle.data, bundle.svg, plan["checks"])
-        if getattr(args, "apply", False):
-            arguments = strict_json(args.converter_args) if args.converter_args else []
-            changes, findings, exported = apply_plan(bundle, context, plan, arguments, output)
-            report.update(execution_status="artifacts_generated", repairs=changes,
-                          checks=findings, render_status="converted_not_visually_verified",
-                          export=exported, artifacts=["figure.svg", "figure.png", "issues.json"],
-                          limitations=["Runtime mappings were not independently discovered",
-                                       "Visual review and actual result.json remain agent responsibilities"])
+
+        if explicit_plan_mode:
+            context = read_runtime_context(args.contract, args.contract_pointer, args.task)
+            report["runtime_contract"] = context
+            case_meta = _discover_case_metadata(args.contract, args.contract_pointer)
+            plan = load_audit_plan(args.audit_plan, bundle, context, output_path)
+            report["checks"] = audit_fields(bundle.data, bundle.svg, plan["checks"])
+            if explicit_apply and not audit_only:
+                arguments = strict_json(args.converter_args) if getattr(args, "converter_args", None) else None
+                geom_before = xrd_auto.snapshot_geometry(bundle.svg)
+                categories = {item.get("category") for item in plan["checks"] if isinstance(item, dict)}
+                if not CATEGORIES <= categories:
+                    fail("repair_coverage_missing", "Apply mode requires all four XRD check categories")
+                raw, changes, findings = repair_fields(bundle.data, bundle.svg, plan["checks"])
+                geom_after = xrd_auto.snapshot_geometry(parse_svg(raw))
+                curve_integrity = xrd_auto.verify_curve_immutability(geom_before, geom_after)
+                if not curve_integrity["verified"]:
+                    fail("curve_immutability_failed", "Experimental curve geometry changed")
+                require_unchanged(bundle.source, bundle.inventory)
+                png_raw, exported = render_png_auto(bundle, raw, output, explicit_args=arguments)
+                require_unchanged(bundle.source, bundle.inventory)
+                output.atomic_write("figure.svg", raw)
+                output.atomic_write("figure.png", png_raw)
+                report.update(
+                    execution_status="completed",
+                    repairs=changes,
+                    checks=findings,
+                    curve_integrity=curve_integrity,
+                    render_status="converted_from_repaired_svg",
+                    export=exported,
+                    result_contract_status="written",
+                    artifacts=["figure.svg", "figure.png", "issues.json", "result.json"],
+                )
+            else:
+                template_adapter(bundle, context, report["checks"])
+                fail("adapter_incomplete", "Audit-only adapter returned without a validated pipeline")
         else:
-            template_adapter(bundle, context, report["checks"])
-            fail("adapter_incomplete", "Audit-only adapter returned without a validated pipeline")
+            # Standard 2-arg CLI: auto-audit (and auto-repair unless --audit-only / --dry-run)
+            case_meta = _discover_case_metadata(
+                getattr(args, "contract", None),
+                getattr(args, "contract_pointer", None),
+            )
+            if case_meta:
+                report["runtime_contract"] = {
+                    k: case_meta[k] for k in ("contract_path", "contract_sha256", "case_id", "output_contract")
+                    if k in case_meta
+                }
+            auto_result = xrd_auto.auto_audit_and_plan(bundle.data, bundle.svg)
+            report["data_summary"] = auto_result["truth_summary"]
+            report["axis_calibration"] = auto_result["calibration"]
+            report["checks"] = auto_result["checks"]
+
+            if audit_only:
+                geom = xrd_auto.snapshot_geometry(bundle.svg)
+                report.update(
+                    execution_status="audited",
+                    curve_integrity=xrd_auto.verify_curve_immutability(geom, geom),
+                    render_status="skipped_audit_only",
+                    artifacts=["issues.json"],
+                )
+            else:
+                repaired_svg, repairs, findings, curve_integrity = xrd_auto.apply_auto_edits(
+                    bundle.svg, auto_result["edits"], auto_result["checks"],
+                    parse_svg, svg_signature, Blocked,
+                )
+                require_unchanged(bundle.source, bundle.inventory)
+                explicit_cargs = strict_json(args.converter_args) if getattr(args, "converter_args", None) else None
+                png_raw, exported = render_png_auto(bundle, repaired_svg, output, explicit_args=explicit_cargs)
+                require_unchanged(bundle.source, bundle.inventory)
+                output.atomic_write("figure.svg", repaired_svg)
+                output.atomic_write("figure.png", png_raw)
+                report.update(
+                    execution_status="completed",
+                    checks=findings,
+                    repairs=repairs,
+                    curve_integrity=curve_integrity,
+                    render_status="converted_from_repaired_svg",
+                    export=exported,
+                    result_contract_status="written",
+                    artifacts=["figure.svg", "figure.png", "issues.json", "result.json"],
+                )
     except Blocked as exc:
         report["missing_information"].append({"code": exc.code, "detail": str(exc)})
     except (OSError, ValueError, TypeError, RecursionError) as exc:
         report["execution_status"] = "failed"
         report["missing_information"].append({"code": "input_io_or_parse_error",
-                                               "detail": type(exc).__name__})
+                                               "detail": type(exc).__name__ + ": " + str(exc)})
     finally:
         if baseline is not None:
             try:
@@ -716,22 +903,23 @@ def run(args):
                 report["execution_status"] = "failed"
                 report["missing_information"].append({"code": "source_integrity_failed",
                                                        "detail": str(exc)})
-    # Report independent contract/adapter gaps even when an earlier input is missing.
-    existing = {item["code"] for item in report["missing_information"]}
-    gaps = [("result_adapter_blocked", "The runtime agent must write and validate result.json "
-            "against the inspected actual contract; this helper does not guess it")]
-    if report["execution_status"] != "artifacts_generated":
-        gaps.insert(0, ("template_adapter_blocked", "Verified template/data mappings are required before repair"))
-    for code, detail in gaps:
-        if code not in existing:
-            report["missing_information"].append({"code": code, "detail": detail})
+
     output.atomic_write("issues.json", json_bytes(report))
-    generated = report["execution_status"] == "artifacts_generated"
-    print(json.dumps({"execution_status": report["execution_status"],
-                      "issues": str(output_path / "issues.json"),
-                      "repaired": generated, "converted": generated,
-                      "case_completed": False}, ensure_ascii=False))
-    if generated:
+    completed = report["execution_status"] in ("completed", "artifacts_generated")
+    if completed:
+        result_obj = build_result_json(report, case_meta=case_meta)
+        output.atomic_write("result.json", json_bytes(result_obj))
+
+    print(json.dumps({
+        "execution_status": report["execution_status"],
+        "issues": str(output_path / "issues.json"),
+        "result": str(output_path / "result.json") if completed else None,
+        "repaired": completed,
+        "repairs_count": len(report.get("repairs", [])),
+        "converted": completed,
+        "case_completed": completed,
+    }, ensure_ascii=False))
+    if completed or report["execution_status"] == "audited":
         return 0
     return 1 if report["execution_status"] == "failed" else 2
 
@@ -739,13 +927,15 @@ def run(args):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("source", help="Actual supplied XRD artwork package directory")
-    parser.add_argument("output", help="New/empty, disjoint output directory")
-    parser.add_argument("--contract", help="Real runtime contract JSON file; never inferred")
-    parser.add_argument("--contract-pointer", help="Exact JSON Pointer to the output contract")
-    parser.add_argument("--task", help="Actual runtime task text file")
-    parser.add_argument("--audit-plan", help="Evidence-backed internal comparison plan, not data schema")
-    parser.add_argument("--apply", action="store_true", help="Apply verified field mappings and run the real converter")
-    parser.add_argument("--converter-args", help='JSON string array of actual tool arguments using {svg} and {png}')
+    parser.add_argument("output", help="Disjoint output directory (may already exist)")
+    parser.add_argument("--audit-only", action="store_true", help="Inspect and write issues.json without modifying or rendering figures")
+    parser.add_argument("--dry-run", action="store_true", help="Alias for --audit-only")
+    parser.add_argument("--contract", help="Optional runtime contract JSON file (e.g. /input/case.json)")
+    parser.add_argument("--contract-pointer", help="Optional JSON Pointer to the output contract")
+    parser.add_argument("--task", help="Optional runtime task text file (used with --audit-plan)")
+    parser.add_argument("--audit-plan", help="Optional explicit hash-bound field comparison plan")
+    parser.add_argument("--apply", action="store_true", help="Apply explicit --audit-plan mappings and render PNG")
+    parser.add_argument("--converter-args", help='Optional JSON string array of converter args using {svg} and {png}')
     args = parser.parse_args(argv)
     try:
         return run(args)

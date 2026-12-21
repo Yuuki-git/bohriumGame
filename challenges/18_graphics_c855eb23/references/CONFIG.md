@@ -1,8 +1,20 @@
-# Explicit adapter configuration: `battery-cycles/1`
+# Configuration modes: Flexible `requirements.json` and Explicit `battery-cycles/1`
 
-This schema is intentionally narrow. The provided design is never rewritten. An agent may create a separate runtime adapter only after reading the complete case, task, design, resources, and full output contract, and must account for **every** top-level key in `adaptation.design_coverage`. Each normalized scientific section needs a nonempty `adaptation.evidence` object with a source (`design` or `case`), an exact JSON Pointer into that source, and an explanation of how the original value maps. The runtime checks that pointers exist, but a person/agent must verify their semantic equivalence. Pointing to a convenient unrelated key is not evidence.
+`plot_cycles.py <data.csv> <req.json> <out_dir>` supports two configuration modes:
 
-The strict parser rejects unknown keys, duplicate JSON keys, non-finite values, ambiguous units, undocumented assumptions, and unavailable resources. There is no general “instrument configuration” parser and no auto-detection of columns, tokens, instrument dialect, counter, or formula.
+1. **Flexible organizer `requirements.json` mode (default when `schema_version` is absent)**:
+   - Accepts common aliases without rejecting extra organizer metadata keys (unconsumed keys are recorded in `ignored_keys`):
+     - Active mass & unit: `active_mass`, `active_mass_mg`, `mass_mg`, `mass_g`, `active_mass_g`, `active_material_mass`, `mass_unit`, or `{"value": ..., "unit": ...}` (`g`, `mg`, `ug`/`µg`).
+     - Target cycles: `target_cycles`, `cycles`, `selected_cycles`, `plot_cycles`, `charge_discharge_cycles`.
+     - Retention baseline cycle: `retention_base_cycle`, `retention_baseline`, `baseline_cycle`, `reference_cycle`.
+     - Capacity type: `capacity_type` (`discharge`, `charge`, `specific_discharge`, `specific_charge`, `both`, or Chinese equivalents).
+     - Coulombic efficiency definition: `ce_definition`, `coulombic_efficiency_definition` (`discharge/charge` vs `charge/discharge`, `%` vs `fraction`).
+     - Figure width: `figure_width_mm`, `width_mm`, `width_cm`, `width_in`, `fig_width`.
+   - Auto-matches Chinese & English cycler CSV headers (`Cycle`/`Cycle_Index`/`循环`/`圈数`, `Step`/`Step_Type`/`State`/`Mode`/`工步`/`状态`, `Voltage`/`V`/`Potential`/`电压`, `Current`/`I`/`电流`, `Capacity`/`Cap`/`Charge_Capacity`/`Discharge_Capacity`/`Specific_Capacity`/`容量`/`比容量`/`充电容量`/`放电容量`, `Time`/`Test_Time`/`时间`) and converts embedded header units (`mAh`, `Ah`, `uAh`/`µAh`, `C`, `mAh/g`, `mAh g-1`, `Ah/kg`, `V`, `mV`).
+   - Detects integer cycle gaps and missing half-cycles honestly (`missing_cycles`, `issues`, `null` metrics, `NaN` line breaks).
+
+2. **Explicit adapter mode (`schema_version: "battery-cycles/1"`)**:
+   - Used when strict explicit column/step/stage/contract bindings are required. Extra keys are recorded in `ignored_keys` rather than crashing; duplicate JSON keys, non-finite values, ambiguous units, and unavailable resources remain blocked.
 
 ## Top-level keys (all required)
 

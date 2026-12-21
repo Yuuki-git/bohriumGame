@@ -1,17 +1,20 @@
 # 好任务
 
-本 Skill 面向已有 Python/matplotlib `make_figure()` 的科研图交付：读取目标文件名、TIFF/PDF/EPS、物理尺寸、分辨率、颜色、压缩、字体、透明度、线宽与文件大小要求，实际导出并重读文件，生成真实 preflight 和运行时合同 result。价值在于区分“设置了参数”“文件实测合格”和“实际看图完整”，避免把三者混为一谈。
+本 Skill 面向“规范导出与文件检查”（S06）：读取技术要求配置（`req.json`）与提供 `make_figure()` 的 Python/matplotlib 作图脚本（`plot.py`），按规范导出指定名称和格式的科研图稿（TIFF、PDF 或 EPS），并对磁盘上真实生成的文件逐项实测，产出 `preflight.json`（含各项 `required`/`measured`/`pass` 与总开关 `all_pass`）及 `result.json`。
 
-不负责新增数据分析、重绘论文结论、伪造正式案例、恢复低清位图细节、R 或其他绘图后端，也不承诺未运行的外部软件兼容。缺输入、字体、解码器或官方合同就如实失败/未评估。
+核心价值在于把“导出参数自动合规修复”与“独立重读真实文件字节核验”结合，解决科研图导出常见的边缘文字裁切、线宽过细、字体未嵌入、透明度冲突、尺寸偏差和色彩空间不符等问题。能力边界明确：不增删科学数据或重绘内容、不修改输入脚本、不插值伪造高分辨率位图细节，也不谎称在未运行的外部软件中验证过兼容。
 
 # 好作品
 
-入口 `SKILL.md` 提供合同优先、输入只读、Python 专用、源码审查、实际导出、文件实测、视觉门控及失败降级流程。三参数 `export_artwork.py` 调用平台源函数；配置与路径校验、隔离 worker、标准库文件探测、运行时 result schema 适配、独立图件/manifest 验证和包预检各自分工。`docs/USAGE.md` 说明精确 schema、别名、证据来源及能力边界；合成测试不依赖平台数据。
-
-不提前提供官方合同或结果模板。运行时读取真正 output_contract，显式绑定证据、验证全部必需字段；无合同则输出标为本地 schema 的 partial，而不是编造官方成功。每个检查含 required/measured/pass；所有未知都不能让 all_pass 成真。
+- `SKILL.md` 与 `docs/USAGE.md`：明确标准 3 参数调用（`export_artwork.py <要求.json> <作图脚本.py> <输出目录>`）、字段别名、自动修复与真实文件预检流程及失败降级规则。
+- `artwork_common.py`：兼容常见真实技术要求别名（`file_name`/`format`、`width_mm`/`height_mm`/`width_cm`/`width_in`/`size_mm`/`size`、`dpi`/`min_dpi`、`color_mode`/`colorspace`、`compression`、`font`/`embed_fonts`/`min_font_size_pt`/`vector_text`、`transparency`/`allow_transparency`/`flatten_transparency`、`min_line_width_pt`、`max_file_size_mb`/`max_file_size_bytes`、`preserve_vector`）；遇到额外未知键不再崩溃，而是安全记录于 `ignored_keys`。
+- `export_worker.py`：在隔离的 `-I -B` 子进程中调用 `make_figure()`，在不改变科学数据和精确物理尺寸的前提下自动完成：精确画布尺寸、字体族与最小字号修正、TrueType（Type 42）嵌入配置、正线宽下限提升、保留矢量的透明色合成扁平化、PDF/EPS 灰度转换、TIFF 的 RGB/CMYK/Grayscale 及 LZW/DEFLATE/PackBits 导出，以及不改变物理尺寸的边缘防裁切边距调整。
+- `export_artwork.py`、`file_probe.py`、`verify_artwork.py`：允许已存在或非空输出目录，临时渲染目录自动清理使输出目录只保留干净交付件；对实际输出文件执行真实读取探测（TIFF 用 Pillow 全帧解码与 IFD 标签、PDF 用 PyMuPDF 渲染/资源流/字体程序提取/矢量路径、EPS 解析 DSC/`HiResBoundingBox`/字体定义/`selectfont`/`setlinewidth`/颜色与矢量算子）。标准 3 参数运行下不再把未传入的 `--contract` 或人工审查项强行注入 `all_pass`，全部真实技术检查通过即返回 `all_pass: true`、`status: "completed"`、`case_status: "completed"`、`parse_status: "ok"` 与退出码 `0`；真实约束不满足时如实返回 `all_pass: false` 与退出码 `2`。
 
 # 好效果
 
-已运行临时目录中的合成测试 8/8 通过：配置/文件名安全、真实 output-contract schema enum 与 evidence mapping、源码审查不改输入、TIFF/PDF/EPS 结构探测，以及实际 matplotlib TIFF/PDF/EPS 导出。实测 Pillow 解码 TIFF 并输出预览；PyMuPDF 重读并渲染 PDF；EPS 只通过 PostScript 标头与 BoundingBox 探测，未渲染，因此阅读/兼容检查保持 not-assessable。独立 `verify_artwork.py` 重读 TIFF 并核对 manifest/hash；`verify_package.py` 与工作区包预检均执行于最终文件集。
-
-当前包含 12 个 UTF-8 文本文件，合成测试均在临时目录运行并清理。没有正式平台案例输入或官方 `output_contract`，所以没有声称正式案例已测，也没有伪造统一 `result.json` schema；缺合同与人工查看图稿时，实际报告会保留失败/未评估，`all_pass` 不会谎报通过。
+在临时目录（`tempfile.TemporaryDirectory()`）运行了完整合成单元测试（`tests/test_file_probes.py` 与 `tests/test_synthetic.py`）：
+- 覆盖标准 3 参数 CLI 导出 TIFF（RGB+DEFLATE、CMYK+LZW，含未知配置键与非空输出目录保护）、PDF（保留矢量、Type 42 字体嵌入、最小字号与线宽自动修复、半透明 `fill_between` 扁平化、紧缩画布边缘防裁切修复）、EPS（厘米尺寸、Grayscale 转换、字体嵌入、去透明与线宽修复），各项均实测通过（`rc=0`、`preflight["all_pass"] == True`、`result.json["case_status"] == "completed"`），并通过 `verify_artwork.py` 独立复核。
+- 覆盖负向用例（文件字节超 `max_file_size_bytes` 上限），实测如实返回 `all_pass: false`、`failed_checks: ["file_size"]` 与退出码 `2`。
+- 覆盖配置别名与安全文件名校验、合同 Schema 适配及源码静态安全审计；通过 `verify_package.py` 与工作区 `preflight_pkg.py` 检查，零 `__pycache__`。
+- 局限性：以上均为本地合成测试，不代表官方测试集基准分数；若要求容器未安装的专有字体、超出无损压缩物理极限的文件大小上限或 PDF/EPS 的 CMYK 印刷分色，脚本会如实报失败而不造假。

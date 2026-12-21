@@ -1,9 +1,11 @@
+import sys
+sys.dont_write_bytecode = True
+
 import csv
 import json
 import math
 import os
 import subprocess
-import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -122,15 +124,27 @@ class PipelineTests(unittest.TestCase):
         self.assertEqual(pool['groups'][0]['n'], 1)
         self.assertEqual(pool['empty_units'][0]['group'], 'B')
 
-    def test_existing_output_is_protected(self):
+    def test_existing_nonempty_output_dir_preserves_unrelated_files(self):
         root, d, dp = self.fixture()
-        raw = self.write_rows(root, [{'condition':'A','bio':'a','tech':'1','value':'1'}])
-        out = root / 'occupied'; out.mkdir(); sentinel = out/'keep.txt'; sentinel.write_text('keep')
+        raw = self.write_rows(root, [
+            {'condition':'A','bio':'a1','tech':'1','value':'1'},
+            {'condition':'A','bio':'a2','tech':'1','value':'3'},
+            {'condition':'B','bio':'b1','tech':'1','value':'2'},
+            {'condition':'B','bio':'b2','tech':'1','value':'4'},
+        ])
+        out = root / 'occupied'; out.mkdir()
+        sentinel = out / 'keep.txt'; sentinel.write_text('keep', encoding='utf-8')
+        (out / 'result.json').write_text('{"status": "stale"}\n', encoding='utf-8')
         p = subprocess.run([sys.executable, '-u', '-B', str(ROOT/'make_plot.py'), str(raw), str(dp), str(out)],
                            env={**os.environ, 'PYTHONDONTWRITEBYTECODE':'1'}, capture_output=True, text=True)
-        self.assertNotEqual(p.returncode, 0)
-        self.assertEqual(sentinel.read_text(), 'keep')
-        self.assertEqual(list(out.iterdir()), [sentinel])
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(sentinel.read_text(encoding='utf-8'), 'keep')
+        res = json.loads((out / 'result.json').read_text(encoding='utf-8'))
+        self.assertEqual(res['status'], 'completed')
+        self.assertEqual(res['case_status'], 'completed')
+        self.assertEqual(res['parse_status'], 'ok')
+        for fname in ('figure.svg', 'figure.png', 'caption.txt', 'result.json'):
+            self.assertTrue((out / fname).is_file())
     def test_log_error_endpoints_match_formula_and_plot(self):
         root, d, dp = self.fixture(scale='log10', error='SD')
         raw = self.write_rows(root, [{'condition':'A','bio':b,'tech':'1','value':v}
@@ -231,6 +245,207 @@ class PipelineTests(unittest.TestCase):
         root,d,dp=self.fixture()
         raw=self.write_rows(root,[{'condition':'A','bio':'a','tech':'1','value':'NaN'}])
         with self.assertRaises(ValueError): analyze(raw,d)
+
+    def test_stdlib_jsonschema_validator_constraints(self):
+        from runtime_contract import validate_schema
+        schema = {
+            'type': 'object',
+            'required': ['id', 'score', 'tags'],
+            'additionalProperties': False,
+            'properties': {
+                'id': {'type': 'string', 'minLength': 2},
+                'score': {'type': 'number', 'minimum': 0, 'maximum': 100},
+                'status': {'enum': ['ok', 'fail']},
+                'tags': {'type': 'array', 'minItems': 1, 'items': {'type': 'string'}},
+            },
+        }
+        self.assertEqual(validate_schema({'id': 'c1', 'score': 95.5, 'status': 'ok', 'tags': ['s04']}, schema, force_stdlib=True), [])
+        self.assertTrue(validate_schema({'id': 'x', 'score': 95, 'tags': ['a']}, schema, force_stdlib=True))
+        self.assertTrue(validate_schema({'id': 'c1', 'score': True, 'tags': ['a']}, schema, force_stdlib=True))
+        self.assertTrue(validate_schema({'id': 'c1', 'score': 101, 'tags': ['a']}, schema, force_stdlib=True))
+        self.assertTrue(validate_schema({'id': 'c1', 'score': 50, 'tags': []}, schema, force_stdlib=True))
+        self.assertTrue(validate_schema({'id': 'c1', 'score': 50, 'tags': ['a'], 'extra': 1}, schema, force_stdlib=True))
+
+    def test_plain_organizer_design_linear_unpaired_and_unknown_keys(self):
+        SCRATCH.mkdir(parents=True, exist_ok=True)
+        td = tempfile.TemporaryDirectory(dir=SCRATCH)
+        self.addCleanup(td.cleanup)
+        root = Path(td.name)
+        raw = root / 'raw.csv'
+        rows = [
+            # Control: 3 biological subjects, 3 technical replicates each -> bio means: 10, 20, 30 (mean=20, sd=10)
+            {'arm': 'Control', 'mouse_id': 'M1', 'well': '1', 'viability': '9'},
+            {'arm': 'Control', 'mouse_id': 'M1', 'well': '2', 'viability': '10'},
+            {'arm': 'Control', 'mouse_id': 'M1', 'well': '3', 'viability': '11'},
+            {'arm': 'Control', 'mouse_id': 'M2', 'well': '1', 'viability': '18'},
+            {'arm': 'Control', 'mouse_id': 'M2', 'well': '2', 'viability': '20'},
+            {'arm': 'Control', 'mouse_id': 'M2', 'well': '3', 'viability': '22'},
+            {'arm': 'Control', 'mouse_id': 'M3', 'well': '1', 'viability': '30'},
+            {'arm': 'Control', 'mouse_id': 'M3', 'well': '2', 'viability': '30'},
+            # Drug: 3 biological subjects -> bio means: 50, 60, 70 (mean=60, sd=10)
+            {'arm': 'Drug', 'mouse_id': 'M4', 'well': '1', 'viability': '48'},
+            {'arm': 'Drug', 'mouse_id': 'M4', 'well': '2', 'viability': '52'},
+            {'arm': 'Drug', 'mouse_id': 'M5', 'well': '1', 'viability': '60'},
+            {'arm': 'Drug', 'mouse_id': 'M6', 'well': '1', 'viability': '65'},
+            {'arm': 'Drug', 'mouse_id': 'M6', 'well': '2', 'viability': '75'},
+        ]
+        with raw.open('w', encoding='utf-8', newline='') as f:
+            w = csv.DictWriter(f, fieldnames=['arm', 'mouse_id', 'well', 'viability'])
+            w.writeheader(); w.writerows(rows)
+
+        # Plain real organizer design.json (no interface s04/v1, no .adapter.json, no .runtime.json)
+        dp = root / 'design.json'
+        dp.write_text(json.dumps({
+            'group_col': 'arm',
+            'bio_rep_col': 'mouse_id',
+            'replicate_col': 'well',
+            'measurement_col': 'viability',
+            'groups': ['Control', 'Drug'],
+            'paired': False,
+            'transform': 'linear',
+            'error_bar': 'ci95',
+            'y_label': 'Cell Viability',
+            'unit': '%',
+            'title': 'Linear Unpaired Viability Assay',
+            'study_protocol': 'PROTO-2026-01',
+            'lab_id': 'BIO-09',
+        }), encoding='utf-8')
+
+        out = root / 'out_nonempty'
+        out.mkdir()
+        keep = out / 'notes.txt'
+        keep.write_text('preserve-me', encoding='utf-8')
+
+        proc = subprocess.run(
+            [sys.executable, '-u', '-B', str(ROOT / 'make_plot.py'), str(raw), str(dp), str(out)],
+            env={**os.environ, 'PYTHONDONTWRITEBYTECODE': '1'}, capture_output=True, text=True,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(keep.read_text(encoding='utf-8'), 'preserve-me')
+        res = json.loads((out / 'result.json').read_text(encoding='utf-8'))
+        pool = json.loads((out / 'numerical_pool.json').read_text(encoding='utf-8'))
+        cap = (out / 'caption.txt').read_text(encoding='utf-8')
+        self.assertEqual(res['status'], 'completed')
+        self.assertEqual(res['case_status'], 'completed')
+        self.assertEqual(res['parse_status'], 'ok')
+        self.assertEqual(res['diagnostics']['schema_mode'], 'organizer_auto')
+        self.assertIn('/study_protocol', res['diagnostics']['ignored_keys'])
+        self.assertIn('/lab_id', res['diagnostics']['ignored_keys'])
+        self.assertEqual([g['n'] for g in pool['groups']], [3, 3])
+        self.assertAlmostEqual(pool['groups'][0]['center'], 20.0)
+        self.assertAlmostEqual(pool['groups'][1]['center'], 60.0)
+        self.assertEqual(pool['independent_units'], 6)
+        self.assertIn('n = 3', cap)
+        self.assertIn('95% two-sided CI', cap)
+        svg = (out / 'figure.svg').read_text(encoding='utf-8')
+        self.assertIn('<text', svg)
+        from PIL import Image
+        with Image.open(out / 'figure.png') as im:
+            self.assertTrue(all(abs(x - 600) < 0.1 for x in im.info['dpi']))
+
+    def test_plain_organizer_design_log10_paired_incomplete_subject_and_iqr(self):
+        SCRATCH.mkdir(parents=True, exist_ok=True)
+        td = tempfile.TemporaryDirectory(dir=SCRATCH)
+        self.addCleanup(td.cleanup)
+        root = Path(td.name)
+        raw = root / 'raw.csv'
+        rows = [
+            # Complete subjects S1, S2, S3 with 2 tech reps each
+            # S1 Pre: log10(1)=0, log10(100)=2 -> mean=1 (geo=10); Post: 100, 100 -> log10=2 (geo=100)
+            {'grp': 'Pre', 'subj': 'S1', 'rep': '1', 'expr': '1'},
+            {'grp': 'Pre', 'subj': 'S1', 'rep': '2', 'expr': '100'},
+            {'grp': 'Post', 'subj': 'S1', 'rep': '1', 'expr': '100'},
+            {'grp': 'Post', 'subj': 'S1', 'rep': '2', 'expr': '100'},
+            # S2 Pre: 10, 1000 -> log10=2 (geo=100); Post: 1000, 1000 -> log10=3 (geo=1000)
+            {'grp': 'Pre', 'subj': 'S2', 'rep': '1', 'expr': '10'},
+            {'grp': 'Pre', 'subj': 'S2', 'rep': '2', 'expr': '1000'},
+            {'grp': 'Post', 'subj': 'S2', 'rep': '1', 'expr': '1000'},
+            {'grp': 'Post', 'subj': 'S2', 'rep': '2', 'expr': '1000'},
+            # S3 Pre: 1000, 1000 -> log10=3 (geo=1000); Post: 10000, 10000 -> log10=4 (geo=10000)
+            {'grp': 'Pre', 'subj': 'S3', 'rep': '1', 'expr': '1000'},
+            {'grp': 'Pre', 'subj': 'S3', 'rep': '2', 'expr': '1000'},
+            {'grp': 'Post', 'subj': 'S3', 'rep': '1', 'expr': '10000'},
+            {'grp': 'Post', 'subj': 'S3', 'rep': '2', 'expr': '10000'},
+            # Incomplete subject S4 (missing Post) -> must be dropped from Pre too!
+            {'grp': 'Pre', 'subj': 'S4', 'rep': '1', 'expr': '99999'},
+            # Subject S5 has invalid nonpositive value 0 in Post -> must be dropped from BOTH Pre & Post!
+            {'grp': 'Pre', 'subj': 'S5', 'rep': '1', 'expr': '500'},
+            {'grp': 'Post', 'subj': 'S5', 'rep': '1', 'expr': '0'},
+        ]
+        with raw.open('w', encoding='utf-8', newline='') as f:
+            w = csv.DictWriter(f, fieldnames=['grp', 'subj', 'rep', 'expr'])
+            w.writeheader(); w.writerows(rows)
+
+        dp = root / 'design.json'
+        dp.write_text(json.dumps({
+            'group': 'grp',
+            'subject_col': 'subj',
+            'tech_rep_col': 'rep',
+            'y_col': 'expr',
+            'groups': ['Pre', 'Post'],
+            'paired': True,
+            'scale': 'log',
+            'error_type': 'sd',
+            'measure': 'mRNA Expression',
+            'unit': 'TPM',
+            'title': 'Paired Log10 Expression',
+            'batch_note': 'unknown organizer key',
+        }), encoding='utf-8')
+
+        out = root / 'out_paired'
+        out.mkdir()
+        (out / 'preexisting.log').write_text('ok', encoding='utf-8')
+
+        proc = subprocess.run(
+            [sys.executable, '-u', '-B', str(ROOT / 'make_plot.py'), str(raw), str(dp), str(out)],
+            env={**os.environ, 'PYTHONDONTWRITEBYTECODE': '1'}, capture_output=True, text=True,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        res = json.loads((out / 'result.json').read_text(encoding='utf-8'))
+        pool = json.loads((out / 'numerical_pool.json').read_text(encoding='utf-8'))
+        cap = (out / 'caption.txt').read_text(encoding='utf-8')
+        self.assertEqual(res['status'], 'completed')
+        self.assertEqual(res['case_status'], 'completed')
+        self.assertEqual(res['parse_status'], 'ok')
+        self.assertEqual([g['n'] for g in pool['groups']], [3, 3])
+        self.assertEqual(len(pool['dropped_pairs']), 2)
+        # Pre log10 values: [1, 2, 3] -> mean=2 (geo=100), sd=1 -> [10, 1000]
+        # Post log10 values: [2, 3, 4] -> mean=3 (geo=1000), sd=1 -> [100, 10000]
+        self.assertAlmostEqual(pool['groups'][0]['center'], 100.0)
+        self.assertAlmostEqual(pool['groups'][0]['lower'], 10.0)
+        self.assertAlmostEqual(pool['groups'][0]['upper'], 1000.0)
+        self.assertAlmostEqual(pool['groups'][1]['center'], 1000.0)
+        self.assertAlmostEqual(pool['groups'][1]['lower'], 100.0)
+        self.assertAlmostEqual(pool['groups'][1]['upper'], 10000.0)
+        self.assertEqual(len(pool['plot_geometry']['segments']), 3)
+        self.assertIn('geometric mean', cap)
+        self.assertIn('2 incomplete pairs', cap)
+
+        # Also test IQR error bar on plain organizer design.json
+        dp_iqr = root / 'design_iqr.json'
+        dp_iqr.write_text(json.dumps({
+            'group_col': 'grp',
+            'subject_col': 'subj',
+            'tech_rep_col': 'rep',
+            'value_col': 'expr',
+            'groups': ['Pre', 'Post'],
+            'paired': True,
+            'scale': 'log10',
+            'error_bar': 'iqr',
+            'measure': 'mRNA Expression',
+            'unit': 'TPM',
+        }), encoding='utf-8')
+        out_iqr = root / 'out_iqr'
+        proc2 = subprocess.run(
+            [sys.executable, '-u', '-B', str(ROOT / 'make_plot.py'), str(raw), str(dp_iqr), str(out_iqr)],
+            env={**os.environ, 'PYTHONDONTWRITEBYTECODE': '1'}, capture_output=True, text=True,
+        )
+        self.assertEqual(proc2.returncode, 0, proc2.stderr)
+        pool_iqr = json.loads((out_iqr / 'numerical_pool.json').read_text(encoding='utf-8'))
+        # Pre log10 values [1, 2, 3] -> Q25=1.5 (10^1.5), Q75=2.5 (10^2.5)
+        self.assertAlmostEqual(pool_iqr['groups'][0]['lower'], 10 ** 1.5)
+        self.assertAlmostEqual(pool_iqr['groups'][0]['upper'], 10 ** 2.5)
+        self.assertIn('[10^Q25, 10^Q75]', (out_iqr / 'caption.txt').read_text(encoding='utf-8'))
 
 
 if __name__ == '__main__':

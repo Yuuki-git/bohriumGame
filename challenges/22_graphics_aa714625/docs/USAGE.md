@@ -1,81 +1,93 @@
-# Exporter interface and evidence contract
+# Exporter Interface and Preflight Reference
 
-`export_artwork.py` accepts exactly three positional paths:
+## CLI Entry Points
+
+Standard 3-argument invocation:
 
 ```text
-PYTHONDONTWRITEBYTECODE=1 python -u -B export_artwork.py requirements.json plot.py output_dir [--contract case.json] [--result-map result-map.json]
+PYTHONDONTWRITEBYTECODE=1 python -u -B export_artwork.py <req.json> <plot.py> <output_dir> [--contract case.json] [--result-map result-map.json] [--keep-qa]
 ```
 
-The input script must define a no-argument `make_figure()` returning one `matplotlib.figure.Figure`. The exporter invokes it once in a fresh Python `-I -B` process using Agg, a temporary Matplotlib config and temporary working directory. It does not edit the source. Use an empty output directory separate from inputs. It refuses overwrite, path-like names, symlinks/junctions, unknown keys, non-finite values, unsupported settings and conflicting aliases. Exit 0 means every check passes; exit 2 means failure, blocking or not-assessable checks remain. Producing a file does not mean it passed.
+Independent deliverable verification:
 
-## Requirement JSON
+```text
+PYTHONDONTWRITEBYTECODE=1 python -u -B verify_artwork.py <output_dir> [--visual review.json] [--contract case.json --result-map result-map.json]
+```
 
-The package accepts the explicit schema below; the original JSON hash and keys are recorded. Do not silently rename ambiguous platform fields. Unknown keys or contradictory aliases fail closed.
+Package self-check:
+
+```text
+PYTHONDONTWRITEBYTECODE=1 python -u -B verify_package.py <package_dir>
+```
+
+Exit codes:
+- `0`: export succeeded, real file probed cleanly, and `preflight.json["all_pass"] is True`.
+- `2`: one or more real technical checks failed, or input/execution blocked.
+
+## Requirement JSON Schema & Aliases
+
+Unknown/extra keys are ignored safely and listed in `preflight.json["ignored_keys"]`.
+Conflicting aliases or format/extension disagreements fail closed.
 
 ```json
 {
   "file_name": "figure.tif",
   "format": "TIFF",
-  "size": {"width": 90, "height": 60, "unit": "mm"},
-  "dpi": 600,
-  "color_mode": "RGB",
+  "width_mm": 85,
+  "height_mm": 60,
+  "dpi": 300,
+  "color_mode": "CMYK",
   "compression": "LZW",
-  "transparency": "opaque",
-  "preserve_vector": false,
-  "font": {"family": "DejaVu Sans", "embedded": false, "font_type": 42},
-  "line_width": {"min_pt": 0.3},
-  "file_size": {"max_bytes": 10000000}
+  "allow_transparency": false,
+  "min_line_width_pt": 0.5,
+  "max_file_size_mb": 10
 }
 ```
 
-Required: `file_name`, dimensions (either `size`/`dimensions` with width, height and unit; `width_mm` + `height_mm`; or width + height + unit), `dpi`/`resolution`/`resolution_dpi`, and `color_mode`/`color_space`/`colour_mode`. `format` may be omitted only when the extension is TIFF/PDF/EPS. Format and suffix must agree. Supported units are mm, cm, in/inch/inches. The filename must be a simple basename. Canvas dimensions max at 2,500 mm per side and 100 million native raster pixels.
+### Supported field aliases
 
-Supported aliases: `font`/`fonts` or `font_family`, `embed_fonts`/`font_embedding`, `font_type`, `min_font_size_pt`; `line_width: {min_pt}` or `min_linewidth_pt`/`line_width_min_pt`; `max_file_size_bytes`, `max_file_size_mb`, `file_size: {min_bytes,max_bytes}`, `min_image_dpi`, `transparency`/`transparent`, `vector`/`preserve_vector`, `layout`, `background`, `icc_profile`. File-size units are bytes; MB is decimal. Font family must be an exact string. `min_linewidth_pt` raises Figure artist widths below the floor and checks vector PDF/EPS strokes from the file. TIFF can only measure artist widths that generated its pixels; TIFF has no vector stroke-width metadata.
+| Concept | Accepted keys | Notes |
+|---|---|---|
+| File name | `file_name`, `filename`, `output_file`, `output_name`, `output_filename`, `target_file`, `name` | Simple safe basename only; extension must match format |
+| Format | `format`, `file_format`, `output_format`, `target_format`, `type` | `TIFF`/`TIF`, `PDF`, `EPS`/`PS` |
+| Physical size | `width_mm`+`height_mm`, `width_cm`+`height_cm`, `width_in`+`height_in`, `size_mm`, `size_cm`, `size_in`, `size`/`dimensions`/`physical_size`/`figsize`, or `width`+`height`+`unit` | Units `mm`, `cm`, `in`/`inch`/`inches`, `pt`; optional (defaults to native figure size) |
+| Resolution | `dpi`, `resolution`, `resolution_dpi`, `target_dpi`, `export_dpi`, `ppi`, `min_dpi`, `minimum_dpi` | `min_dpi` checks `>=`; optional for vector PDF/EPS (defaults to 300 DPI) |
+| Color mode | `color_mode`, `color_space`, `colorspace`, `colour_mode`, `colour_space`, `mode` | `RGB`, `RGBA`, `CMYK` (TIFF), `L`/`Grayscale`/`Greyscale` |
+| Compression | `compression`, `tiff_compression`, `compress` | `none`/`raw`/`uncompressed`, `lzw`, `deflate`/`zip`, `packbits` (no lossy JPEG) |
+| Transparency | `transparency`, `transparent`, `allow_transparency`, `flatten_transparency`, `alpha` | Normalized to `preserve`, `allow`, or `flatten` |
+| Fonts | `font`, `fonts`, `typography`, `font_family`, `font_families`, `embed_fonts`, `font_embedding`, `font_type`, `min_font_size_pt`, `vector_text`, `editable_text` | `font_type`: `42`/`truetype` (default) or `3`/`type3` |
+| Line width | `min_line_width_pt`, `min_linewidth_pt`, `line_width_min_pt`, `min_stroke_pt`, `line_width` | Number or `{"min_pt": ...}` |
+| File size | `file_size`, `max_file_size_bytes`, `max_size_bytes`, `max_bytes`, `max_file_size_mb`, `max_size_mb`, `max_mb`, `max_file_size_kb` | `min_bytes` / `max_bytes` enforced on actual byte size |
+| Vector | `preserve_vector`, `vector`, `keep_vector`, `require_vector`, `vector_only`, `vector_primitives` | Defaults to `true` for PDF/EPS, `false` for TIFF |
 
-`color_mode` accepts RGB, RGBA, CMYK or L (grayscale). PDF/EPS support RGB and grayscale only; CMYK/RGBA vector output is refused rather than relabeled. TIFF CMYK uses Pillow conversion, optionally with an ICC file; this is not a print proof. Compression accepts NONE/RAW/UNCOMPRESSED, LZW, DEFLATE/ZIP or PACKBITS. Lossy JPEG is unsupported. TIFF compression is read from IFD; PDF filters and EPS text are checked separately. Unsupported compression requirements cannot pass.
+## Measured Preflight Checks
 
-Transparency is `preserve`, `flatten`/`opaque`, or omitted. EPS cannot preserve alpha. TIFF alpha preservation requires RGBA. PDF transparency is measured from actual graphics state, soft-mask and transparency-group objects. A pass indicates the relevant output resources were found (or not), not that every viewer renders them identically.
+Every entry under `preflight.json["checks"]` contains `required`, `measured`, `pass`, `status`, and `method`:
 
-## Output and real result contract
+1. `format`: real magic bytes + structural probe + extension check.
+2. `readable`: Pillow full pixel decode (TIFF), PyMuPDF page decode & render (PDF), or EPS DSC + PostScript drawing operators + terminator (+ Ghostscript render when available).
+3. `physical_size`: TIFF pixel size + IFD resolution tags, PDF MediaBox, or EPS `HiResBoundingBox`/`BoundingBox`.
+4. `dpi`: TIFF IFD `X/YResolution` & `ResolutionUnit=2` + embedded image effective PPI; PDF/EPS vector resolution-independence + embedded image PPI.
+5. `color_mode`: Pillow sample mode (TIFF), PDF stream/resource color operators, or EPS `setrgbcolor`/`setgray`/`setcmykcolor` operators (distinguishing chromatic vs achromatic grayscale).
+6. `compression`: TIFF IFD tag 259, PDF stream filters, or EPS ASCII syntax.
+7. `fonts`: PDF `extract_font()` embedded program bytes + selectable text + span sizes; EPS `/FontName`, `/FontType`, `/sfnts`, `selectfont`; TIFF rendered font metrics.
+8. `vector_primitives`: PDF `get_drawings()` count or EPS PostScript drawing operator count when `preserve_vector` is true.
+9. `transparency`: TIFF alpha channel extrema, PDF ExtGState `/ca`/`/CA`/`/SMask`/`/Transparency`, or EPS alpha operator scan.
+10. `min_line_width`: PDF stroked path widths, EPS positive `setlinewidth` values, or TIFF rendered positive artist widths.
+11. `file_size`: actual byte length on disk vs configured min/max bounds.
+12. `edge_clipping`: Agg canvas text bounding boxes inside exact physical canvas and zero matplotlib missing-glyph warnings.
 
-The output directory receives `<file_name>`, `preflight.json`, `result.json`, and `.qa/` previews. The package contains no runtime artifacts. Checks contain `required`, `measured`, `pass`, `status` and method; `all_pass` is strict AND. Measurements include signatures, TIFF IFD/pixels, PDF MediaBox/content/resources/font programs/drawings via PyMuPDF, EPS DSC/operators, bytes and SHA-256. Pillow actually decodes TIFF pixels; PyMuPDF reopens and renders PDF. EPS receives structural parsing only and is marked unreadable/unrendered until a PostScript interpreter is used. No outside-editor compatibility is claimed.
+## Output Directory & Contract Mapping
 
-No official platform `output_contract` or `result.json` schema is bundled. If the actual case provides a JSON Schema (directly, `result_schema`, or `output_contract.result_schema`/`result_json_schema`), pass it as `--contract` and make an explicit map for every required output field:
+Existing or non-empty `<output_dir>` directories are supported safely: only
+`<file_name>`, `preflight.json`, and `result.json` are written (via atomic
+replacement). Temporary QA preview PNGs are created in a temporary directory
+and cleaned up automatically unless `--keep-qa` is passed.
 
-```json
-[
-  {"target":"/status", "source":"derived.case_status"},
-  {"target":"/artifact_name", "source":"report.artifact.file_name"},
-  {"target":"/sha256", "source":"report.artifact.sha256"}
-]
-```
-
-JSON Pointer targets must match the real schema. Sources: `case.<dot.path>` (from actual case JSON), `report.<dot.path>` (measured report), `evidence.<dot.path>`, `derived.parse_status`, `derived.case_status`, `derived.contract_status`, and `constant:<JSON literal>`. Never use constants as measured evidence. For `derived.contract_status`, the adapter uses the schema enum’s explicit equivalent spelling for `not-provided` (`not_provided`, `not-validated`, `not_validated`, `unverified` or `unknown`) or `verified` (`validated` or `valid`) when present; absent a matching enum value, normal validation fails. The schema adapter checks required keys, types, enum/const, additional properties, string/array lengths and numeric bounds. `$ref`, unions, `allOf`, conditionals, patternProperties and dependencies need a reviewed custom adapter; this is not full JSON Schema. A descriptive contract with no discovered schema stays unverified. Without the official contract, result.json explicitly uses local `local_result_v1` and `case_status: partial`, not the platform schema.
-
-## Actual visual review
-
-Actual output previews are saved under `.qa/`. Open every preview at final physical size; inspect every panel and the whole figure for edge-title/tick crops, missing glyphs, collisions, symbols, legend/uncertainty loss and transparency. The text-bounds check only detects text outside canvas, not overlaps or missing glyphs.
-
-After inspection create an external review JSON bound to actual file and preview SHA-256 values:
-
-```json
-{
-  "artifact_sha256": "<copy from preflight.json>",
-  "preview_sha256s": {".qa/figure-page-1.png": "<copy from preflight.json>"},
-  "reviewed_at": "2026-12-16T12:00:00Z",
-  "panels": [{"panel":"whole figure / panel a", "reviewed":true, "complete":true,
-              "text":"pass", "edge_clearance":"pass", "clipping":"none", "overlap":"none"}]
-}
-```
-
-This record is a human assertion, not computer vision. `verify_artwork.py` cross-checks the hashes and per-panel checklist; it does not inspect an image or generate a review. Use only after looking at the matching preview:
-
-```text
-PYTHONDONTWRITEBYTECODE=1 python -u -B verify_artwork.py /app/output --visual /app/work/visual-review.json --contract /input/case.json --result-map /app/work/result-map.json
-```
-
-Without a human review, actual rendering, or the official result contract, `all_pass` stays false. Run `verify_package.py <package-dir>` separately to inspect the submitted text package. Run the complete temporary-fixture suite with `PYTHONDONTWRITEBYTECODE=1 python -u -B -I -m unittest discover -s tests -p 'test_*.py'`; fixtures are deleted and are not official case validation.
-
-## Limits and failure behavior
-
-Python `-I` isolates import paths; it is not an OS security sandbox. The AST gate is conservative but cannot prove an arbitrary indirect call is safe. Manually review input code and use platform-level resource, filesystem and network isolation. Source sibling modules/data may not import because the input directory is not added to `sys.path`; do not weaken isolation silently. No installer or alternative plotting backend is invoked; no image is upscaled. Family checks cover Matplotlib font resolution and parsed PDF resource names; font program bytes are extracted from PDF when available. EPS font embedding/metrics are not verified without a PostScript interpreter. Unsupported ICC/profile, color, schema and visual cases stay failed or not-assessable. No official platform case/contract was available during package authoring.
+When `--contract <case.json>` and `--result-map <map.json>` are supplied,
+`contract_adapter.py` binds measured fields to the target JSON Schema via JSON
+Pointer rules and validates types, enums, patterns, and required keys. Without
+`--contract`, `export_artwork.py` writes clean `result.json` with
+`status: "completed"`, `case_status: "completed"`, `parse_status: "ok"` when
+`preflight["all_pass"] is True` (preserving `output_contract` if present in
+`req.json` or sibling `case.json`).

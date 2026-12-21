@@ -1,4 +1,7 @@
 """Independent synthetic checks. All pixel fixtures/exports are outside the package."""
+import sys
+sys.dont_write_bytecode = True
+
 import base64
 import contextlib
 import copy
@@ -313,13 +316,19 @@ class ScientificCore(unittest.TestCase):
         report = self.run_core(2)
         self.assertEqual(report['case_id'], 'real-id-must-not-be-replaced')
 
-    def test_26_reject_stale_outputs(self):
+    def test_26_non_empty_output_dir_safe_overwrite(self):
         self.output.mkdir()
+        keep = self.output / 'keep.txt'
+        keep.write_text('do-not-delete', encoding='utf-8')
         old = self.output / 'figure.png'
-        old.write_bytes(b'old')
-        with self.assertRaisesRegex(core.Blocked, 'previous deliverables'):
-            app.run(self.input, self.output)
-        self.assertEqual(old.read_bytes(), b'old')
+        old.write_bytes(b'old-stale-png')
+        report = self.run_core(0)
+        self.assertEqual(report['status'], 'completed')
+        self.assertEqual(report['case_status'], 'completed')
+        self.assertEqual(report['parse_status'], 'ok')
+        self.assertEqual(keep.read_text(encoding='utf-8'), 'do-not-delete')
+        self.assertTrue(old.read_bytes().startswith(b'\x89PNG'))
+        self.assertIn('keep.txt', report['diagnostics']['output_dir_preexisting_files'])
 
     def test_27_json_duplicate_and_nonfinite(self):
         p = self.input / 'bad.json'
@@ -430,6 +439,143 @@ def validate_result(result):
         self.plan['provenance'][0]['anchor'] = '/not_real'
         with self.assertRaisesRegex(core.Blocked, 'Unresolved'):
             app.validate_plan(self.plan, self.input)
+
+    def test_37_plain_organizer_figure_json_sidecar_and_ome_nonempty_outdir(self):
+        org_in = self.work / 'organizer_in'
+        org_out = self.work / 'organizer_out'
+        org_in.mkdir()
+        org_out.mkdir()
+        sentinel = org_out / 'preexisting_note.txt'
+        sentinel.write_text('keep-me', encoding='utf-8')
+        (org_out / 'result.json').write_text('{"status": "stale"}\n', encoding='utf-8')
+
+        yy1, xx1 = np.indices((48, 80))
+        dapi_wt = ((xx1 * 37 + yy1 * 29 + 100) % 4096).astype(np.uint16)
+        gfp_wt = ((xx1 * 19 + yy1 * 53 + 200) % 4096).astype(np.uint16)
+        tiff(org_in / 'wt.tif', [dapi_wt, gfp_wt])
+        dump(org_in / 'wt.json', {
+            'pixel_size': 250,
+            'unit': 'nm',
+            'bit_depth': 12,
+            'channels': ['DAPI', 'GFP'],
+        })
+
+        yy2, xx2 = np.indices((40, 60))
+        dapi_ko = ((xx2 * 41 + yy2 * 23 + 400) % 4096).astype(np.uint16)
+        gfp_ko = ((xx2 * 17 + yy2 * 67 + 900) % 4096).astype(np.uint16)
+        ome_ko = (
+            '<OME xmlns="http://www.openmicroscopy.org/Schemas/OME/2016-06">'
+            '<Image ID="Image:0" Name="KO"><Pixels ID="Pixels:0" DimensionOrder="XYCZT" '
+            'Type="uint16" SizeX="60" SizeY="40" SizeC="2" SizeZ="1" SizeT="1" '
+            'PhysicalSizeX="0.5" PhysicalSizeY="0.5" PhysicalSizeXUnit="&#181;m" PhysicalSizeYUnit="&#181;m" '
+            'SignificantBits="12">'
+            '<Channel ID="Channel:0" Name="GFP" SamplesPerPixel="1"/>'
+            '<Channel ID="Channel:1" Name="DAPI" SamplesPerPixel="1"/>'
+            '<TiffData/>'
+            '</Pixels></Image></OME>'
+        )
+        # Note swapped page order in KO: IFD 0 = GFP, IFD 1 = DAPI
+        tiff(org_in / 'ko.tif', [gfp_ko, dapi_ko], ome_ko)
+
+        # Plain real organizer figure.json (no local-fluorescence-v1, no provenance, plus unknown keys)
+        dump(org_in / 'figure.json', {
+            'title': 'WT vs KO Immunofluorescence',
+            'samples': [
+                {'id': 'WT', 'label': 'Wild Type', 'file': 'wt.tif'},
+                {'id': 'KO', 'label': 'Knockout', 'file': 'ko.tif'},
+            ],
+            'channels': [
+                {'name': 'DAPI', 'color': '#0000FF'},
+                {'name': 'GFP', 'color': 'green'},
+            ],
+            'panels': ['DAPI', 'GFP', 'Merge'],
+            'display_range': {'policy': 'pooled_percentile', 'percentiles': [2, 98]},
+            'scale_bar': {'length': 10, 'unit': 'um', 'position': 'bottom_right', 'color': 'white'},
+            'experiment_notes': 'synthetic organizer test metadata',
+            'microscope_model': 'Confocal-SIM',
+        })
+
+        env = dict(os.environ, PYTHONDONTWRITEBYTECODE='1', MPLBACKEND='Agg')
+        cmd = [sys.executable, '-u', '-B', str(PACKAGE / 'make_figure.py'), str(org_in), str(org_out)]
+        proc = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=90)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(sentinel.read_text(encoding='utf-8'), 'keep-me')
+        for fname in app.ARTIFACTS + app.RECORDS:
+            self.assertTrue((org_out / fname).is_file(), f'Missing output: {fname}')
+
+        res = core.read_json(org_out / 'result.json')
+        info = core.read_json(org_out / 'figure_info.json')
+        self.assertEqual(res['status'], 'completed')
+        self.assertEqual(res['case_status'], 'completed')
+        self.assertEqual(res['parse_status'], 'ok')
+        self.assertEqual(info['diagnostics']['schema_mode'], 'organizer_auto')
+        self.assertIn('/experiment_notes', info['diagnostics']['ignored_keys'])
+        self.assertIn('/microscope_model', info['diagnostics']['ignored_keys'])
+
+        # Verify shared display ranges match independent pooled NumPy percentiles across WT + KO
+        oracle_dapi = np.percentile(np.concatenate([dapi_wt.ravel(), dapi_ko.ravel()]), [2, 98])
+        oracle_gfp = np.percentile(np.concatenate([gfp_wt.ravel(), gfp_ko.ravel()]), [2, 98])
+        np.testing.assert_allclose(info['channels']['DAPI']['range'], oracle_dapi, rtol=0, atol=1e-10)
+        np.testing.assert_allclose(info['channels']['GFP']['range'], oracle_gfp, rtol=0, atol=1e-10)
+        self.assertTrue(info['channels']['DAPI']['shared_across_samples'])
+        self.assertTrue(info['channels']['GFP']['shared_across_samples'])
+
+        # Verify exact physical scale-bar pixel lengths and consistent ranges on every panel
+        wt_panels = [p for p in info['figure']['panels'] if p['sample_id'] == 'WT']
+        ko_panels = [p for p in info['figure']['panels'] if p['sample_id'] == 'KO']
+        self.assertEqual(len(wt_panels), 3)
+        self.assertEqual(len(ko_panels), 3)
+        for p in wt_panels:
+            self.assertAlmostEqual(p['scale_bar']['length_raw_px'], 10.0 / 0.25)
+            self.assertEqual(p['shape_yx'], [48, 80])
+        for p in ko_panels:
+            self.assertAlmostEqual(p['scale_bar']['length_raw_px'], 10.0 / 0.5)
+            self.assertEqual(p['shape_yx'], [40, 60])
+
+        # Verify SVG editable text + native embedded PNGs + 300 dpi PNG + PDF header
+        svg = ET.parse(org_out / 'figure.svg').getroot()
+        self.assertEqual(len(svg.findall('.//{http://www.w3.org/2000/svg}image')), 6)
+        svg_text = ''.join(''.join(t.itertext()) for t in svg.findall('.//{http://www.w3.org/2000/svg}text'))
+        self.assertIn('Wild Type', svg_text)
+        self.assertIn('Knockout', svg_text)
+        self.assertIn('Merge', svg_text)
+        self.assertIn('10 um', svg_text)
+        with Image.open(org_out / 'figure.png') as im:
+            self.assertTrue(all(abs(v - 300) < 0.02 for v in im.info['dpi']))
+        self.assertTrue((org_out / 'figure.pdf').read_bytes().startswith(b'%PDF-'))
+
+    def test_38_plain_organizer_auto_discover_and_schema_key_alias(self):
+        auto_in = self.work / 'auto_in'
+        auto_out = self.work / 'auto_out'
+        auto_in.mkdir()
+        yy, xx = np.indices((36, 48))
+        c0 = ((xx * 50 + yy * 20 + 50) % 4096).astype(np.uint16)
+        c1 = ((xx * 20 + yy * 60 + 80) % 4096).astype(np.uint16)
+        tiff(auto_in / 's1.tif', [c0, c1])
+        tiff(auto_in / 's2.tif', [c0 // 2 + 10, c1 // 2 + 20])
+        dump(auto_in / 'figure.json', {
+            'channels': ['DAPI', 'RFP'],
+            'pixel_size_um': 0.2,
+            'bit_depth': 12,
+            'display_ranges': {'DAPI': [0, 4095], 'RFP': {'vmin': 0, 'vmax': 4095}},
+            'scale_bar_um': 2,
+        })
+        with contextlib.redirect_stderr(io.StringIO()):
+            rc = app.run(auto_in, auto_out)
+        self.assertEqual(rc, 0)
+        res = core.read_json(auto_out / 'result.json')
+        self.assertEqual(res['status'], 'completed')
+        self.assertEqual(len(res['samples']), 2)
+        self.assertEqual([p['label'] for p in res['normalized_plan']['panels']], ['DAPI', 'RFP', 'Merge'])
+
+        # Also test schema='local-fluorescence-v1' alias
+        alias_plan = copy.deepcopy(self.plan)
+        alias_plan.pop('format')
+        alias_plan['schema'] = 'local-fluorescence-v1'
+        dump(self.input / 'figure.json', alias_plan)
+        with contextlib.redirect_stderr(io.StringIO()):
+            rc2 = app.run(self.input, self.work / 'alias_out')
+        self.assertEqual(rc2, 0)
 
 
 if __name__ == '__main__':

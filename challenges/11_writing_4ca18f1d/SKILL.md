@@ -1,83 +1,117 @@
 ---
-name: porous-materials-bilingual-terminology
-description: "Build, audit, and maintain evidence-linked Chinese-English terminology tables for porous-material gas adsorption and pore-structure characterization from user-provided offline materials. Trigger for term harvesting, bilingual concept alignment, source-backed glossary review, and controlled terminology updates. Not for literature search, article retrieval, unsupported translation, or fields outside the declared evidence scope."
-trigger:
-  - Build or review a Chinese-English scientific terminology table from supplied sources.
-  - Audit an existing term bank or apply documented change requests.
-  - Preserve source evidence, uncertainty, versions, and reviewer status for scientific terms.
-not-for:
-  - Searching the web, downloading papers, or citing any material not supplied with the task.
-  - Guessing term pairs, definitions, boundaries, source IDs, quotations, locators, dates, hashes, or execution results.
-  - General translation, manuscript polishing, or terminology outside porous-material gas adsorption and pore-structure characterization without a separately frozen and verified task.
+name: scientific-bilingual-terminology
+description: "Build, audit, and maintain evidence-linked Chinese-English scientific terminology libraries from supplied offline or declared literature materials (covering porous-material gas adsorption and pore-structure characterization as well as any frozen scientific domain task following writing25-input@1.0). Trigger for auditing existing bilingual term tables (audit/C01), building new term libraries from source cards and excerpts (build/C02), and executing tracked change requests with stable IDs and source deduplication (maintain/C03). Not for open-web literature discovery in offline cases, unverified machine translation, general manuscript polishing, or fabricating quotes or entries to meet a count target."
 ---
 
-# Bilingual Terminology Library Skill
+# Scientific Bilingual Terminology Library Skill
 
-## Scope and non-claim
+Build, audit, and maintain reproducible Chinese-English scientific terminology libraries with traceable verbatim literature evidence, stable term IDs, work-level source deduplication, and explicit change histories.
 
-This Skill is narrowly scoped to scientific terminology for gas adsorption in porous materials and pore-structure characterization. It can audit supplied tables (C01), build from supplied source contexts (C02), and apply requested changes to an existing table (C03). It does not perform literature discovery. A term is formal only when the supplied evidence supports the bilingual concept match and the definition/boundary. Topic labels and requested concepts are not answers. Do not fill a quantity target with guesses.
+This Skill executes strictly within the `domain`, `subfield`, `scope`, `mode`, and `network_policy` declared in the case `input.json` (supporting the reference domain **材料科学 / 多孔材料的气体吸附与孔结构表征** as well as any frozen domain-or-general task using `writing25-input@1.0`).
 
-The checked-in `cases/C01`–`cases/C03` directories are **blocked outputs**, not completed scientific results. The pinned official dataset was downloaded, and the three official case `input.json` files plus common task/output/scoring resources are preserved under `official_materials/dataset-v1/` and copied byte-identically to the matching `cases/C0X/input.json`. The dataset's public manifest does not include the case-referenced old glossary, brief, sources, source cards, evidence, provenance, or change-request materials; exact missing assets are recorded in each `cases/C0X/material-status.json`. Keep term/source/evidence arrays empty until the required case materials are supplied. Do not present this partial download as a validated or accumulated glossary.
+## Core Epistemic Rules
+
+1. **Evidence before inclusion**: Formal terms in `terms.json` MUST carry `status: "collected"` and non-empty `evidence_ids` backed by verbatim short `quote`s and exact `locator`s from `sources.json` / `source-cards/`. Unbacked or disputed items go to `pending.json` (`status: "pending"`) with a concrete `status_reason`. Never invent quotes or pad entries to hit `target_term_count`; fewer than target with an explicit explanation is valid.
+2. **Keyword occurrence != definition**: A passing mention in a title or keyword list is `support_type: "term_usage"` only, never `definition` or `bilingual_mapping`.
+3. **One logical work per `work_id`**: `sources.json` and `source-cards/*` are dual views of the same sources — never count them twice. Alternate URLs or entrances to the same paper share one `work_id` and consolidate into one canonical work record.
+4. **Four distinct epistemic states**: Keep `missing` (not supplied), `unread` (present but not inspected), `access_failed` (full text unavailable/failed), and `concept_mismatch` (read evidence disproves equivalence) strictly separate.
+5. **`collected` != academically verified**: `status: "collected"` means compiler inclusion only. Structural validation is not peer review; keep optional `review_status` separate (`not_reviewed`) and never mark `verified` without recorded human review.
+
+## Budget & Execution Discipline
+
+- **Offline enforcement**: When `network_policy == "offline_materials_only"` (or `run_profile.network == false`), make zero network calls, set `"network_used": false` in `run-log.json`, and never claim live literature search.
+- **Immutability & raw snapshot**: Never overwrite mounted inputs. Write deliverables to `<output_dir>` (relative to `input.json` unless overridden by runtime instructions) and save an unmodified copy of the initial automated 7 files under `<output_dir>/raw/` before any post-hoc revision.
+- **Step/time pacing**: Within a 40-step / 20-minute (or 900s Harbor) window, run inventory in 1 call, read mounted materials in compact batches, persist valid 7-file deliverables + `raw/` by ~60% budget, then run deterministic verification and iterate.
+- **Zero bytecode**: Run scripts with `PYTHONDONTWRITEBYTECODE=1 python3 -B` (path: `/skills/weekly-skill/scripts/` in Harbor or `<skill_dir>/scripts/` locally).
 
 ## Workflow
 
-### Contract-first entry protocol
+### Step 1 — Read Runtime Contract & Inventory Mounted Materials
 
-1. Read the actual runtime `case.json`, task instructions, and every file made available under the case input root. If a resource manifest is supplied, read it too. Do not search outside those supplied paths. In this local package, `cases/C0X/input.json` is the byte-identical downloaded official case configuration; `cases/C0X/material-status.json` inventories which referenced materials are actually present or missing. The package's `local-input-inventory-pre-download.json` is retained only as a superseded authoring snapshot.
-2. Locate the runtime's exact `output_contract`. Preserve its complete JSON value unchanged in the final machine-readable result (including exact names, keys, types, enum spellings, and literal tokens). Do not reconstruct a missing contract from memory. If it is absent, record `missing` and stop at a clearly marked partial/blocked result. The package-local `output_contract` in each input is this package's declared contract; it is not a claim that a platform runtime contract was supplied.
-3. Inventory each expected and available file before interpreting it. Record relative path, whether present, actual read status, file version/edition where supplied, and SHA-256 of the exact bytes when available. Never claim a hash or version for a file not inspected. Preserve the original input bytes and do not overwrite source material.
-4. Keep **missing** (not supplied), **unread** (present but not read), **access_failed** (an attempted read failed; record the attempt and failure), and **concept_mismatch** (material was read and demonstrates a genuine concept mismatch) distinct. Missing is not access failure; a keyword hit is not a concept match.
-5. If required materials are absent, write a blocked/partial record and identify exactly what must be supplied. Do not substitute network sources, prior knowledge, fabricated case data, or guessed file paths. No internet access is allowed for these public offline cases.
+1. Read `/input/case.json` (if mounted), the case `input.json`, sibling `task.md`, and the common docs referenced by `input.json` (`instructions`, `output_requirements`). If an explicit `output_contract` JSON object is supplied, preserve it verbatim in `/app/output/result.json`.
+2. Run the read-only inventory helper:
+   ```sh
+   PYTHONDONTWRITEBYTECODE=1 python3 -B /skills/weekly-skill/scripts/inventory_case.py <path/to/input.json>
+   ```
+   It resolves all paths relative to `input.json` (`materials/sources.json`, `materials/source-cards/*`, `materials/existing-library.json`, `materials/existing-evidence.json`, `materials/brief.json`, `materials/change-requests.json`, `materials/provenance.json`), computes exact SHA-256 hashes, flags `present` vs `missing`, extracts existing `term_id`s / `request_id`s, detects `access_limited_sources`, and surfaces `duplicate_work_clusters` (`work_id`, normalized DOI, normalized title).
+3. Read EVERY present material file before making terminology decisions. Consult `references/output-schemas.md` for exact field contracts and `references/audit-maintain-checklist.md` for merge and concept-alignment rules.
 
-## Case-specific work
+### Step 2 — Mode-Specific Execution
 
-- **C01 — audit existing terms:** Preserve the source table as the original version. For each row, trace its evidence, check expression and concept alignment, document merge/reject/retain decisions, and move unsupported or disputed items to pending. The guide describes a seven-row organizer-written sample, but that sample is not present in this workspace; do not recreate it.
-- **C02 — build from source context:** Start from supplied source contexts and the six declared concept themes, not from a bilingual answer list. Extract candidates only from actually read text, establish the source's own term use and scope, then decide whether bilingual expressions denote the same concept. Record the read range and achieved coverage. Offline source processing is not online literature search.
-- **C03 — maintain a version:** Retain stable IDs and the original table; apply each supplied request as a separate, traceable change. Record before/after values, evidence, merge destination, unresolved outcome, and reason. Treat alternate entrances to one paper as one underlying source. If full text is unavailable, record the actual access state and limit the claim; never invent a quotation.
+Dispatch on `input.json["mode"]`:
 
-## Evidence and source rules
+- **`mode == "audit"` (C01 — Audit an existing table)**:
+  1. Treat `existing-library.json` as immutable baseline and inspect EVERY row against `existing-evidence.json`, `sources.json`, `provenance.json`, and `source-cards/*`.
+  2. Verify `zh`/`en` concept equivalence, `definition`, `usage_boundary`, `aliases`, and verbatim quote + locator backing.
+  3. Merge justified duplicates (same concept: singular/plural, abbreviation, variant wording) while keeping ONE surviving stable `term_id`, folding alternate forms into `aliases`, and logging `action: "merge"` with `merged_into_term_id`, `before`, and `after` in `changes.json`. Never merge distinct physical quantities or pore-width regimes.
+  4. Correct verified concept/expression mismatches with `action: "update"` (`before`/`after`) in `changes.json`; route unbacked old notes or unresolved conflicts to `pending.json` (`status: "pending"`) with original `term_id`, exact `status_reason`, and `action: "move_to_pending"`. Never fabricate quotes or silently delete rows.
 
-- One `sources.json` row represents one underlying scholarly work/version, not each representation of that work. A source card and its structured entry in `sources.json` are two views of one source and must never be counted twice. Link alternate identifiers/entrances using `same_work_as` or an explicit duplicate note; retain distinct works only when the supplied metadata supports that distinction.
-- A formal term needs at least one `evidence.json` record tied to a `source_id`, with an authentic short original quotation, exact locator (page/section/table/figure/line or equivalent supplied anchor), actual `read_scope`, and the supported claim. Quote only the minimum text needed. Do not distribute article full text or infer unprovided copyright permission.
-- Use a real literature identifier (such as DOI or another identifier present in the supplied source) only as supplied or directly verifiable within the provided materials. If absent, do not manufacture one; do not promote an unidentifiable item to a fully evidenced term. Input source material may document an identifier without authorizing full-text redistribution.
-- Keep `collected` as the organizer's inclusion/provenance state and `review_status` as a separate evaluation state. `collected` does not mean academically verified. Use `verified` only after human concept review against evidence; structure validation alone cannot set it.
-- Never treat spelling variants as synonyms automatically. Merge only with explicit concept-level justification and a recorded redirect from retired ID to surviving stable ID. Preserve IDs through revisions; never reuse an ID for a different concept.
+- **`mode == "build"` (C02 — Build a new table offline)**:
+  1. Extract candidates strictly from `brief.json`, `sources.json`, and `source-cards/*` (do not treat topic labels as verified answers or pad to hit `target_term_count`).
+  2. Consolidate sources by `work_id` first with truthful `read_scope` and `read_status`.
+  3. For each substantiated concept in `scope`: set canonical `zh`/`en`, `subfield`, concise `definition`, explicit `usage_boundary` (thresholds, assumptions, exclusions), `aliases`, and verbatim short `quote` + `locator` in `evidence.json` with accurate `support_type` (`term_usage` / `definition` / `bilingual_mapping`).
+  4. Route under-evidenced or keyword-only candidates to `pending.json` with exact `status_reason`. Keep `changes.json` as `{"changes": []}` for a clean fresh build.
 
-## Output contract and record fields
+- **`mode == "maintain"` (C03 — Maintain from change requests)**:
+  1. Preserve the original table and EVERY stable `term_id`; never reuse a retired ID or silently drop a row.
+  2. Process EVERY entry in `change-requests.json` and log a matching `request_id` record in `changes.json` (`action`, `target_term_id`, `merged_into_term_id` if merged, `before`, `after`, `reason`, `evidence_ids`, `actor`).
+  3. Execute the six core maintenance patterns strictly on supplied evidence:
+     - **Bilingual/concept verification** (e.g., pore volume / 孔容): confirm or fix mapping from quotes; log `before`/`after`.
+     - **Duplicate word-form merge**: keep one canonical `term_id`, add variant to `aliases`, log `merge` redirect.
+     - **Same paper via alternate entrances**: unify under ONE `work_id` in `sources.json`, list alternate URL/ID in `alternate_entrances`, repoint `evidence.json`, log `deduplicate_source`.
+     - **Usage-boundary check** (e.g., pore-width boundaries): verify exact numeric thresholds and conditions from quotes; update `usage_boundary` with `before`/`after`.
+     - **New-term request** (e.g., hysteresis loop / 回滞环): add to `terms.json` ONLY if read excerpts substantiate meaning, boundary, and bilingual pair; otherwise place in `pending.json` and log `move_to_pending` / `defer_request`.
+     - **Unavailable full text**: set truthful `read_scope`/`read_status` (`excerpt_only`, `abstract_only`, `access_failed`), document impact in `changes.json`, `run-log.json`, and `summary.md`; never invent quotes.
 
-For each case, keep all seven files under its `output/` directory: `terms.json`, `pending.json`, `sources.json`, `evidence.json`, `changes.json`, `run-log.json`, and `summary.md`, as listed in the preserved official `official_materials/dataset-v1/resources/common/output-requirements.md`. The downloaded case inputs do not contain a JSON `output_contract`; if the actual platform runtime supplies one, preserve its complete value unchanged and satisfy it in addition to these reference-package files.
+### Step 3 — Write the Exact 7-File Output Contract & Raw Snapshot
 
-Each formal term record must contain:
+Emit all 7 UTF-8 files to `<output_dir>` conforming 100% to `references/output-schemas.md`:
 
-- `term_id`: durable, unique ID; never derive it from a position that can change.
-- `zh`, `en`: supported Chinese and English expressions.
-- `subfield`, `definition`, `boundary`, `aliases`.
-- `source_refs`, `evidence_refs`: resolvable IDs; a record without evidence is not formal.
-- `inclusion_status` (for example, `collected`) and `review_status` (for example, `not_reviewed`, `in_review`, `verified`, or `rejected`) as separate fields.
-- `provenance`: original/current version and change linkage where applicable.
+| File | Required Top-Level & Core Fields |
+|---|---|
+| `terms.json` | `library_version`, `terms[]`: `term_id`, `zh`, `en`, `subfield`, `definition`, `usage_boundary`, `aliases`, `evidence_ids` (non-empty), `status` (`"collected"`), `status_reason` (optional separate `review_status`) |
+| `pending.json` | `terms[]`: same 10 fields, `status: "pending"`, explicit `status_reason` (`[]` still required when empty) |
+| `sources.json` | `sources[]`: `source_id`, `work_id`, `title`, `authors`, `year`, `identifier`, `language`, `url`, `read_scope`, `read_status`, `excerpts[{excerpt_id, quote, locator}]` (1 canonical work per `work_id`; optional `alternate_entrances`) |
+| `evidence.json` | `evidence[]`: `evidence_id`, `term_id`, `source_id`, `excerpt_id`, `quote` (verbatim short excerpt, NOT paraphrase), `locator`, `support_type` (`term_usage` \| `definition` \| `bilingual_mapping`), `concept_note` |
+| `changes.json` | `changes[]`: `change_id`, `action`, `target_term_id`, optional `merged_into_term_id`/`request_id`, `before`, `after`, `reason`, `evidence_ids`, `actor` (`"agent"`/`"human"`); `[]` allowed for `build` |
+| `run-log.json` | `mode`, `model`, `tools`, `network_used`, `started_at`, `finished_at`, `human_revisions`, `known_limitations`, `parse_status`, `case_status` |
+| `summary.md` | Completion status, collected vs pending counts, distinct `work_id` count, key revisions, unresolved/missing items & access limits |
 
-Each pending item must have a stable `pending_id`, any supplied candidate text (which may be null), a precise `reason`, `missing_evidence` or unresolved question, source/evidence references if any, and status. Pending items are not formal terms. Keep case-level missing-input blockers separate from pending terminology concepts.
+Copy the initial automated 7 files unchanged into `<output_dir>/raw/`. If the runtime expects `/app/output/result.json`, emit it with verbatim `output_contract` (if supplied), distinct `parse_status` and `case_status`, output paths, and zero placeholder leaks.
 
-Each source record should preserve the supplied literature identifier, title/authors/year only when present, source type, local input path, edition/version when supplied, exact SHA-256 when computed, `read_status`, actual `read_scope`, locator coverage, license/redistribution note if supplied, and duplicate-work linkage. Each evidence record needs `evidence_id`, `source_id`, `locator`, `original_quote`, `read_scope`, supported claim, and linked term/pending IDs. Do not fabricate missing values: use `null` only where the schema permits and explain why; otherwise mark the record pending/blocked.
+### Step 4 — Deterministic Verification
 
-`changes.json` must preserve original and revised values, target stable ID, request ID, rationale, evidence refs, merge destination if relevant, and whether the change was applied, deferred, or rejected. `run-log.json` must distinguish a case run from package validation and record actual inputs, tools/model only if actually used, start/end or duration only if measured, statuses, limitations, and errors. Never synthesize a run record. `summary.md` must state scope, exact material read, outputs, unresolved points, and whether the case was completed, partial, blocked, or failed.
-
-## Validation gates
-
-1. **Inventory gate:** every referenced file has a truthful availability/read status; all source representations are deduplicated by underlying work.
-2. **Evidence gate:** every formal term resolves to at least one source and evidence record; the quote and locator were actually read. Otherwise move the item to pending or leave the case blocked.
-3. **Concept gate:** a human checks bilingual equivalence, definition, and boundary. Automated checks may validate fields and references, flag possible duplicates, compare versions, and verify hashes; they must not decide scientific equivalence, correctness, or review status.
-4. **Change gate:** C03 changes have a before/after trace and preserve the original version and stable IDs. A no-op or unfulfilled request is recorded, not silently dropped.
-5. **Contract gate:** validate all required file names, JSON parseability, field types, enumerations, source/evidence links, and SHA-256 manifest. A passing structural check is not an academic review.
-6. **Package gate:** UTF-8 text only; no more than 50 files, 500 KB per file, 2 MB total, and no symlinks. Do not include PDFs, office documents, images, full papers, logs as separate files, or credentials. Do not add `GITHUB_URL.txt` without an actually authorized and verified public remote.
-
-## Local validation and reuse
-
-The package checker is deliberately structural; it does not extract or judge terminology. Run from the package directory:
+Run the validator and fix EVERY error until `"ok": true`:
 
 ```sh
-PYTHONDONTWRITEBYTECODE=1 python -u -B tools/check_package.py --self-test
-PYTHONDONTWRITEBYTECODE=1 python -u -B tools/check_package.py --check
+PYTHONDONTWRITEBYTECODE=1 python3 -B /skills/weekly-skill/scripts/validate_terminology.py <output_dir> --input-json <path/to/input.json>
 ```
 
-Use only supplied materials for a new frozen task. Copy this package contract, declare the field and subfield boundaries, inventory authorized inputs before the run, and create separate C01/C02/C03 public task/input definitions. Freeze `input.json` and hash it before execution. If a public case bundle is missing, leave the term/evidence arrays empty, mark the run blocked, and request the missing authorized materials; do not represent the template as an accumulated glossary.
+Add `--result-json /app/output/result.json` when emitting a runtime result bridge. Re-sync `<output_dir>/raw/` after automated repairs.
+
+## Validation
+
+- [ ] All 7 deliverables exist in `<output_dir>` and `<output_dir>/raw/`, decode as UTF-8, and match `references/output-schemas.md` field names verbatim.
+- [ ] Every `terms.json` row has `status == "collected"` and non-empty resolvable `evidence_ids`; every `pending.json` row has `status == "pending"` and a non-empty `status_reason`.
+- [ ] Every `evidence.json` record resolves to valid `(term_id, source_id, excerpt_id)`, has `support_type` in `{"term_usage", "definition", "bilingual_mapping"}`, and its `quote` verbatim-matches the referenced excerpt in `sources.json`.
+- [ ] Each `work_id` / DOI represents one canonical work in `sources.json` (no source-card or alternate-entrance double counting).
+- [ ] In `audit`/`maintain`, every old `term_id` survives or has a `changes.json` `before`/`after` redirect, and every `request_id` in `change-requests.json` is explicitly recorded.
+- [ ] `run-log.json` matches `input.json["mode"]`, obeys `network_policy` (`network_used: false` offline), distinguishes `collected` from human verification, and separates `parse_status` from `case_status` with zero placeholder leaks.
+
+## Failure Modes & 900s Degradation Order
+
+| Symptom | Action |
+|---|---|
+| Referenced input file absent | Classify as `missing` in `run-log.json` & `summary.md`; never fabricate substitute data. |
+| Source card + `sources.json` or dual URLs for same paper | Unify under one canonical `work_id`, store secondary URL in `alternate_entrances`, repoint `evidence.json`, log `deduplicate_source`. |
+| Keyword-only / abstract-only mention | Record exact `read_scope`, tag `support_type: "term_usage"`, place in `pending.json` if definition/mapping unsupported. |
+| Unbacked legacy note in `existing-library.json` | Preserve `term_id`, move to `pending.json`, log `move_to_pending` (`before`/`after`); never delete silently or invent a quote. |
+| New-term request lacks full text (`access_failed`) | Keep out of `terms.json`, add to `pending.json` with exact gap, log `defer_request`/`move_to_pending`, document full-text impact. |
+| Validator flags quote mismatch | Copy exact verbatim substring from `sources.json` excerpt into `evidence.json["quote"]`; move explanation to `concept_note`. |
+| Validator flags missing old `term_id` or `request_id` | Restore to `pending.json` or add explicit `merge`/`defer_request`/`reject_request` record in `changes.json`. |
+
+### 3-Tier Degradation Order (900s / 40-Step Budget)
+
+1. **Tier 1 — Full pass (<= 60% budget)**: Run `inventory_case.py`, inspect all mounted sources/cards, resolve all terms and requests, emit all 7 files + `raw/`, pass `validate_terminology.py` with `0` errors.
+2. **Tier 2 — Tight budget / partial access (60%–85%)**: Commit verified terms to `terms.json`; place remaining/unread candidates in `pending.json` with exact `status_reason` (`unread` vs `access_failed` vs `missing`); log all handled + deferred requests in `changes.json`; pass validator.
+3. **Tier 3 — Emergency checkpoint (> 85% or critical missing inputs)**: Emit all 7 valid files + `raw/` immediately with truthful `case_status` (`"partial"` or `"blocked_missing_materials"`), explicit `known_limitations`, and passing structural validation.

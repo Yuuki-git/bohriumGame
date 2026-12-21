@@ -13,10 +13,13 @@ import xml.etree.ElementTree as ET
 from decimal import Decimal
 from pathlib import Path
 
+import sys
+sys.dont_write_bytecode = True
+
 PKG = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PKG))
 from _battery import Blocked, compute, unit_to_specific, from_specific
-from _contract import Context, exact_json, loads, read_json
+from _contract import Context, _StdlibSchemaValidator, exact_json, loads, read_json
 
 
 class Fixture:
@@ -165,12 +168,15 @@ class BatteryCycleTests(unittest.TestCase):
         with self.assertRaisesRegex(Blocked, "reappears"):
             compute(f.csv_path, f.cfg)
 
-    def test_unknown_config_key_is_rejected(self):
+    def test_unknown_config_key_is_recorded_in_ignored_keys(self):
         f = self.fixture
-        bad = copy.deepcopy(f.cfg)
-        bad["capacity"]["guess_reset"] = True
-        with self.assertRaisesRegex(Blocked, "Unsupported configuration keys"):
-            compute(f.csv_path, bad)
+        extra = copy.deepcopy(f.cfg)
+        extra["capacity"]["guess_reset"] = True
+        extra["organizer_meta"] = "preserved"
+        report = compute(f.csv_path, extra)
+        self.assertIn("capacity.guess_reset", report["ignored_keys"])
+        self.assertIn("organizer_meta", report["ignored_keys"])
+        self.assertEqual(report["case_status"], "completed")
 
     def test_output_inside_input_tree_is_rejected_and_no_input_changed(self):
         f = self.fixture
@@ -179,15 +185,17 @@ class BatteryCycleTests(unittest.TestCase):
             Context(copy.deepcopy(f.cfg), f.csv_path, f.cfg_path, f.inputs / "out")
         self.assertEqual(hashlib.sha256(f.csv_path.read_bytes()).hexdigest(), before)
 
-    def test_existing_output_directory_is_not_overwritten(self):
+    def test_nonempty_output_directory_preserves_unrelated_files(self):
         f = self.fixture
         f.output.mkdir()
         sentinel = f.output / "keep.txt"
         sentinel.write_text("existing", encoding="utf-8")
         command = [sys.executable, "-u", "-B", str(PKG / "plot_cycles.py"), str(f.csv_path), str(f.cfg_path), str(f.output)]
-        proc = subprocess.run(command, capture_output=True, text=True, encoding="utf-8", env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"), timeout=30)
-        self.assertNotEqual(proc.returncode, 0)
+        proc = subprocess.run(command, capture_output=True, text=True, encoding="utf-8", env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"), timeout=60)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertEqual(sentinel.read_text(encoding="utf-8"), "existing")
+        self.assertTrue((f.output / "figure.svg").is_file())
+        self.assertTrue((f.output / "result.json").is_file())
 
     def test_decimal_json_keeps_exact_number_token(self):
         rendered = exact_json({"x": Decimal("1.2345678901234567890123")})
@@ -525,6 +533,165 @@ class BatteryCycleTests(unittest.TestCase):
         self.assertFalse(target.exists())
         import matplotlib.pyplot as plt
         plt.close("all")
+
+    def test_flexible_req_json_with_unknown_keys_and_nonempty_outdir(self):
+        root = Path(self.temp.name) / "flex_case"
+        root.mkdir()
+        csv_p = root / "cycler.csv"
+        csv_p.write_text(
+            "Cycle_Index,Step_Type,Voltage (V),Capacity (mAh),Test_Time (s)\n"
+            "1,CC Charge,3.0,0.0,0\n"
+            "1,CC Charge,4.2,0.5,100\n"
+            "1,Rest,4.18,0.0,110\n"
+            "1,CC Discharge,4.15,0.0,120\n"
+            "1,CC Discharge,2.8,0.45,220\n"
+            "2,CC Charge,3.0,0.0,230\n"
+            "2,CC Charge,4.2,0.46,330\n"
+            "2,CC Discharge,4.15,0.0,340\n"
+            "2,CC Discharge,2.8,0.44,440\n",
+            encoding="utf-8",
+        )
+        req_p = root / "requirements.json"
+        req_p.write_text(json.dumps({
+            "active_mass_mg": 2.5,
+            "target_cycles": [1, 2],
+            "retention_base_cycle": 1,
+            "capacity_type": "specific_discharge",
+            "ce_definition": "discharge/charge",
+            "figure_width_mm": 160,
+            "png_preview": True,
+            "organizer_notes": "unknown metadata must be ignored cleanly",
+            "experiment_batch": "B-01",
+        }), encoding="utf-8")
+        out = root / "out"
+        out.mkdir()
+        (out / "preexisting.txt").write_text("keep", encoding="utf-8")
+
+        command = [sys.executable, "-u", "-B", str(PKG / "plot_cycles.py"), str(csv_p), str(req_p), str(out)]
+        proc = subprocess.run(command, capture_output=True, text=True, encoding="utf-8", env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"), timeout=60)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual((out / "preexisting.txt").read_text(encoding="utf-8"), "keep")
+        self.assertTrue((out / "figure.svg").is_file())
+        self.assertTrue((out / "figure.png").is_file())
+        res = json.loads((out / "result.json").read_text(encoding="utf-8"), parse_float=Decimal)
+        self.assertEqual(res["status"], "completed")
+        self.assertEqual(res["case_status"], "completed")
+        self.assertEqual(res["parse_status"], "ok")
+        self.assertIn("organizer_notes", res["ignored_keys"])
+        self.assertIn("experiment_batch", res["ignored_keys"])
+        # Cycle 1: 0.5 mAh / 0.0025 g = 200 mAh/g charge; 0.45 / 0.0025 = 180 mAh/g discharge; CE = 90%
+        self.assertEqual(res["metrics"][0]["phases"]["charge"]["capacity_mAh_g"], Decimal("200"))
+        self.assertEqual(res["metrics"][0]["phases"]["discharge"]["capacity_mAh_g"], Decimal("180"))
+        self.assertEqual(res["metrics"][0]["efficiency"]["value"], Decimal("90"))
+        self.assertEqual(res["metrics"][0]["retention"]["value"], Decimal("100"))
+
+    def test_chinese_csv_columns_and_header_units_and_reverse_ce(self):
+        root = Path(self.temp.name) / "cn_case"
+        root.mkdir()
+        csv_p = root / "battery_cn.csv"
+        csv_p.write_text(
+            "圈数,工步,电压(mV),充电容量(uAh),放电容量(uAh),时间(s)\n"
+            "1,恒流充电,3000,0,0,0\n"
+            "1,恒流充电,4200,400,0,100\n"
+            "1,静置,4190,0,0,120\n"
+            "1,恒流放电,4150,0,0,130\n"
+            "1,恒流放电,2800,0,320,230\n"
+            "2,恒流充电,3000,0,0,240\n"
+            "2,恒流充电,4200,360,0,340\n"
+            "2,恒流放电,4150,0,0,350\n"
+            "2,恒流放电,2800,0,320,450\n",
+            encoding="utf-8-sig",
+        )
+        req_p = root / "req.json"
+        req_p.write_text(json.dumps({
+            "mass_g": 0.002,
+            "selected_cycles": [1, 2],
+            "baseline_cycle": 1,
+            "capacity_type": "discharge",
+            "coulombic_efficiency_definition": "charge/discharge",
+            "width_cm": 15,
+            "title": "CN Synthetic Battery Cycling",
+        }), encoding="utf-8")
+        out = root / "out"
+        command = [sys.executable, "-u", "-B", str(PKG / "plot_cycles.py"), str(csv_p), str(req_p), str(out)]
+        proc = subprocess.run(command, capture_output=True, text=True, encoding="utf-8", env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"), timeout=60)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        res = json.loads((out / "result.json").read_text(encoding="utf-8"), parse_float=Decimal)
+        self.assertEqual(res["status"], "completed")
+        # 400 uAh = 0.4 mAh / 0.002 g = 200 mAh/g; 320 uAh = 0.32 mAh / 0.002 g = 160 mAh/g; charge/discharge = 125%
+        self.assertEqual(res["metrics"][0]["phases"]["charge"]["capacity_mAh_g"], Decimal("200"))
+        self.assertEqual(res["metrics"][0]["phases"]["discharge"]["capacity_mAh_g"], Decimal("160"))
+        self.assertEqual(res["metrics"][0]["efficiency"]["value"], Decimal("125"))
+
+    def test_flexible_missing_cycle_and_missing_half_cycle_handled_honestly(self):
+        root = Path(self.temp.name) / "gap_case"
+        root.mkdir()
+        csv_p = root / "gaps.csv"
+        # Cycle 3 is completely missing; Cycle 4 is missing discharge; header already in mAh g-1
+        csv_p.write_text(
+            "Cycle,State,Potential (V),Specific_Capacity (mAh g-1)\n"
+            "1,Charge,3.0,0\n"
+            "1,Charge,4.2,200\n"
+            "1,Discharge,4.2,0\n"
+            "1,Discharge,2.8,190\n"
+            "2,Charge,3.0,0\n"
+            "2,Charge,4.2,195\n"
+            "2,Discharge,4.2,0\n"
+            "2,Discharge,2.8,185\n"
+            "4,Charge,3.0,0\n"
+            "4,Charge,4.2,188\n"
+            "5,Charge,3.0,0\n"
+            "5,Charge,4.2,182\n"
+            "5,Discharge,4.2,0\n"
+            "5,Discharge,2.8,175\n",
+            encoding="utf-8",
+        )
+        req_p = root / "req.json"
+        req_p.write_text(json.dumps({
+            "active_material_mass": 1.5,
+            "mass_unit": "mg",
+            "charge_discharge_cycles": [1, 3, 5],
+            "reference_cycle": 1,
+            "capacity_type": "discharge",
+            "ce_definition": "discharge/charge",
+            "width_in": 6.0,
+        }), encoding="utf-8")
+        out = root / "out"
+        command = [sys.executable, "-u", "-B", str(PKG / "plot_cycles.py"), str(csv_p), str(req_p), str(out)]
+        proc = subprocess.run(command, capture_output=True, text=True, encoding="utf-8", env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"), timeout=60)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        res = json.loads((out / "result.json").read_text(encoding="utf-8"), parse_float=Decimal)
+        self.assertEqual(res["status"], "completed")
+        self.assertEqual(res["case_status"], "partial")
+        self.assertEqual(res["missing_cycles"], [3])
+        codes = {i["code"] for i in res["issues"]}
+        self.assertIn("cycle_missing", codes)
+        self.assertIn("target_cycle_missing", codes)
+        # Specific capacity must NOT be divided by mass again
+        self.assertEqual(res["metrics"][0]["phases"]["discharge"]["capacity_mAh_g"], Decimal("190"))
+        # Cycle 4 discharge must be null, never fabricated
+        cyc4 = next(m for m in res["metrics"] if m["raw_cycle"] == 4)
+        self.assertIsNone(cyc4["phases"]["discharge"]["capacity_mAh_g"])
+        self.assertIsNone(cyc4["efficiency"]["value"])
+
+    def test_stdlib_json_schema_validator_subset_without_jsonschema(self):
+        schema = {
+            "type": "object",
+            "required": ["name", "score", "tags"],
+            "properties": {
+                "name": {"type": "string", "minLength": 2},
+                "score": {"type": "number", "minimum": 0, "maximum": 100},
+                "tags": {"type": "array", "minItems": 1, "items": {"enum": ["a", "b"]}},
+            },
+            "additionalProperties": False,
+        }
+        v = _StdlibSchemaValidator(schema)
+        self.assertEqual(list(v.iter_errors({"name": "ok", "score": Decimal("99.5"), "tags": ["a"]})), [])
+        self.assertTrue(list(v.iter_errors({"name": "x", "score": 50, "tags": ["a"]})))
+        self.assertTrue(list(v.iter_errors({"name": "ok", "score": True, "tags": ["a"]})))
+        self.assertTrue(list(v.iter_errors({"name": "ok", "score": 101, "tags": ["a"]})))
+        self.assertTrue(list(v.iter_errors({"name": "ok", "score": 50, "tags": []})))
+        self.assertTrue(list(v.iter_errors({"name": "ok", "score": 50, "tags": ["a"], "extra": 1})))
 
 
 if __name__ == "__main__":

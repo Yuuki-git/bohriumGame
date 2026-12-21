@@ -1,5 +1,6 @@
 """Synthetic byte-level probes for TIFF/PDF/EPS; no external source script is run."""
 import sys, tempfile, unittest
+sys.dont_write_bytecode = True
 from pathlib import Path
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT))

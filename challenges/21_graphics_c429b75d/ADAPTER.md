@@ -1,38 +1,97 @@
-# Local normalization adapter: `digitize-input/1`
+# Metadata Interface: Flexible Ingestion & `digitize-input/1` Override
 
-This is a small, versioned **local adapter**, not an official platform schema. The challenge guide says the runtime supplies PNG/JPG + `meta.json`, but this workspace has no actual `case.json`, `task.md`, test image, meta, or `output_contract`. A runtime Agent must read the actual case/task/all files/resources and exact contract before normalizing; never infer the official field names from this adapter.
+`digitize.py` supports two complementary metadata layouts through the same CLI:
 
-## Synthetic/placeholders-only normalized input
+```text
+PYTHONDONTWRITEBYTECODE=1 python -u -B digitize.py <PNG/JPG> <meta.json> <output_dir>
+```
 
-The JSON below is a **synthetic illustration with placeholder coordinates,
-labels, case ID and source paths**, not an official case or verified field
-mapping. Replace every placeholder with actual runtime evidence before use.
+## 1. Direct Flexible `meta.json` (Default)
+
+Plain organizer `meta.json` files work directly without `schema`, `provenance`,
+or pixel `plot` coordinates. Unrecognized extra keys are safely ignored and
+listed in `result.json["ignored_keys"]`.
+
+Example plain organizer input:
+
+```json
+{
+  "title": "Sample Response Curves",
+  "chart_type": "line",
+  "x_axis": {
+    "label": "Time (s)",
+    "scale": "linear",
+    "range": [0, 10],
+    "ticks": [0, 2, 4, 6, 8, 10]
+  },
+  "y_axis": {
+    "label": "Signal (mV)",
+    "scale": "linear",
+    "range": [0, 100],
+    "ticks": [0, 20, 40, 60, 80, 100]
+  },
+  "series": [
+    {"name": "Control", "color": "blue"},
+    {"name": "Treated", "color": "#d62728"}
+  ]
+}
+```
+
+### Supported field aliases
+
+- **Chart type**: `chart_type`, `plot_type`, `type`, `kind`, `chart_kind`, `figure_type`
+  - Line: `line`, `lines`, `line_chart`, `curve`, `curves`, `xy`, `折线图`, `曲线图`
+  - Bar: `bar`, `bars`, `bar_chart`, `vertical_bar`, `column`, `columns`, `竖棒图`, `柱状图`
+- **Plot ROI (optional)**: `plot`, `plot_box`, `plot_bbox`, `plot_rect`, `plot_area`, `axes_box`, `bbox`, `roi`
+  - Accepts `[left, top, right, bottom]`, `{"left","top","right","bottom"}`, `{"x0","y0","x1","y1"}`, or `{"x","y","width","height"}`.
+  - When omitted, `digitize.py` auto-detects the plot frame from contiguous dark achromatic spines (both 4-spine boxed axes and 2-spine L-shaped open axes).
+- **Axes**: nested `x_axis`/`xaxis`/`x`/`axes.x` and `y_axis`/`yaxis`/`y`/`axes.y`, or flat top-level keys (`x_label`/`xlabel`, `x_ticks`/`xticks`, `x_range`/`xlim`/`x_min`/`x_max`, `x_scale`/`x_type`, and corresponding `y_*` keys).
+- **Y-axis scales**:
+  - `linear` (default)
+  - `log`, `log10`, `logarithmic`, `对数` (positive values fit in log10 space)
+  - `height`, `relative`, `normalized`, `fraction`, `ratio`, `height_ratio`, `box_height_ratio`, `坐标框高度比例` (maps bottom-to-top plot box height to `height_range`/`y_range`, defaulting to `[0.0, 1.0]`).
+- **Series**: `series`, `curves`, `datasets`, `traces`, `legend`, `items`, `lines`, `bars`, `data_series` (list of dicts or `{name: color}` dict).
+  - Name: `name`, `label`, `id`, `series`, `legend`, `title`.
+  - Color: `color`, `hex`, `rgb`, `colour`, `stroke_color`, `fill_color`, `line_color`, `bar_color` accepting `#RRGGBB`, `#RGB`, `[r, g, b]`, `rgb(...)`, matplotlib/CSS names (`tab:blue`, `navy`, `crimson`, `teal`, `gray`, `red`, `blue`, etc.), and common Chinese color names.
+  - Bar baseline (optional): `baseline_pixel` or `baseline_value`; defaults to `y=0` if within linear y-range, else bottom spine.
+
+## 2. Explicit `digitize-input/1` Override Schema
+
+When a chart needs explicit pixel-level ROI, tick anchors, stroke tolerances,
+bar baseline pixels, or legend exclusion boxes, pass `"schema": "digitize-input/1"`:
 
 ```json
 {
   "schema": "digitize-input/1",
-  "case_id": "actual-runtime-case-id",
+  "case_id": "case-01",
   "plot": [40, 20, 440, 280],
-  "x_axis": {"type":"linear", "label":"time", "ticks":[{"pixel":40,"value":0,"label":"0"},{"pixel":440,"value":10,"label":"10"}]},
-  "y_axis": {"type":"linear", "label":"signal", "ticks":[{"pixel":280,"value":0,"label":"0"},{"pixel":20,"value":1,"label":"1"}]},
-  "series": [{"name":"A", "color":"#d62728", "type":"line"}],
-  "provenance": {"mapping":{"plot":"meta.plot_rect", "x_axis":"meta.x_ticks", "y_axis":"meta.y_ticks", "series":"meta.series"}}
+  "x_axis": {
+    "type": "linear",
+    "label": "Time",
+    "ticks": [{"pixel": 40, "value": 0, "label": "0"}, {"pixel": 440, "value": 10, "label": "10"}]
+  },
+  "y_axis": {
+    "type": "linear",
+    "label": "Signal",
+    "ticks": [{"pixel": 280, "value": 0, "label": "0"}, {"pixel": 20, "value": 1, "label": "1"}]
+  },
+  "series": [
+    {"name": "A", "color": "#d62728", "type": "line", "tolerance_rgb": 45}
+  ],
+  "exclusions": [
+    {"box": [320, 30, 430, 80], "reason": "in-plot legend", "source": "visual pixel inspection"}
+  ],
+  "provenance": {
+    "mapping": {
+      "plot": "inspected inner spine box",
+      "x_axis": "meta.x_ticks",
+      "y_axis": "meta.y_ticks",
+      "series": "meta.series"
+    }
+  }
 }
 ```
 
-When supplied by the real runtime, retain `output_contract` unchanged at the
-normalized JSON root; never invent one when it is unavailable. An optional
-wrapper may hold the local object under `digitizer_input`, with the exact real
-`case_id` and `output_contract` at the wrapper root. The core preserves that
-contract structure and ID even when pixel/calibration processing returns
-partial, and rejects conflicting wrapper/local IDs. Preservation is not
-contract interpretation: the runtime Agent must still validate all actual
-required fields/status literals before claiming official completion.
-
-Coordinates are integer `(left, top, right, bottom)`, absolute image pixels, inclusive, origin top-left; each tick's `pixel` is the corresponding absolute x- or y-coordinate. Axis types: `linear`, `log` (y only, values fit in log10-space), or `height` (y only, `height_range: [bottom_value, top_value]` and optional display `ticks`). For `height`, only coordinate-frame endpoints determine values. Do not convert a plotted value into this mode without direct task/meta support.
-
-Series use explicit RGB color and `line` or vertical `bar`. Optional fields: `tolerance_rgb` (default 65), `sample_step_px` (1), `max_run_px` (12), `max_jump_px` (18), `stroke_width_px` (1.5), `baseline_pixel`, and `baseline: {"source":"..."}` for bars; bar controls `baseline_tolerance_px` (2), `min_height_px` (3), `min_width_px` (3), `flatness_px` (2). `inset_px` defaults 1. `exclusions` are explicit image-coordinate boxes with a reason and source anchor. The runtime Agent should include input file names/anchors, decisions, unresolved regions, units, and any task-specific styles in provenance/notes rather than inventing them. The script rejects under-specified provenance.
-
-This nearest-color pixel core is deliberately conservative: a line yields one centerline estimate for each uniquely assigned, contiguous image column (optionally subsampled); gaps/abrupt jumps are separate segments and never interpolated. A bar requires a contiguous color component meeting its declared baseline; only visible components are counted. Color ties, overlapping curves, text/intersections, uncertain ROI, touching bars, missing scales and nonseparable pixels are partial/omitted, not guessed. If these assumptions do not fit the actual case, use an explicitly reviewed alternative mapping/method or return honest partial; don't add ROI/exclusions unsupported by image/meta evidence.
-
-Invocation remains `python digitize.py <PNG/JPG> <normalized-meta.json> <empty-runtime-output-dir>`. It writes runtime `data.csv`, editable-text/native-vector `figure.svg`, a PNG preview for human inspection, and actual `result.json` with hashes, pixel evidence, calibration fit/residual, uncertainty, missing information and checks. Outputs go outside this package; never submit generated case outputs as skill assets. Current official result/output contract is unknown locally. The runtime Agent must map this result to the actual contract, preserve its literal schema/status enum, include required keys, and validate generated artifacts against it. Do not claim official compatibility until actually checked.
+When an input envelope wraps `digitizer_input` alongside root `case_id` and
+`output_contract`, `digitize.py` preserves `output_contract` verbatim in
+`result.json` and stops if root and inner `case_id` conflict.

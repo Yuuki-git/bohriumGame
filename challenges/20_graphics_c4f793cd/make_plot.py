@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """make_plot.py <raw.csv> <design.json> <output_dir>; no dependency installation."""
+import sys
+sys.dont_write_bytecode = True
+
 import json
 import math
 import os
-import sys
 import tempfile
 import textwrap
 from pathlib import Path
@@ -77,18 +79,33 @@ def render(pool, plt):
                              edgecolor='white', linewidth=.6, zorder=5)
             geometry['centers'].append({'group': g['id'], 'x': float(art.get_offsets()[0, 0]),
                                          'y': float(art.get_offsets()[0, 1])})
-        if g['lower'] is not None:
-            bars = ax.errorbar([sx], [g['center']],
-                               yerr=[[g['center'] - g['lower']], [g['upper'] - g['center']]],
-                               fmt='none', ecolor='#17232d', elinewidth=1.2, capsize=3, capthick=1, zorder=4)
-            line = bars.lines[2][0].get_segments()[0]
-            geometry['intervals'].append({'group': g['id'], 'x': float(line[0, 0]),
-                                           'lower': float(line[0, 1]), 'upper': float(line[1, 1])})
+        if g['lower'] is not None and g['upper'] is not None:
+            if g['lower'] <= g['center'] <= g['upper']:
+                bars = ax.errorbar([sx], [g['center']],
+                                   yerr=[[g['center'] - g['lower']], [g['upper'] - g['center']]],
+                                   fmt='none', ecolor='#17232d', elinewidth=1.2, capsize=3, capthick=1, zorder=4)
+                line = bars.lines[2][0].get_segments()[0]
+                geometry['intervals'].append({'group': g['id'], 'x': float(line[0, 0]),
+                                               'lower': float(line[0, 1]), 'upper': float(line[1, 1])})
+            else:
+                # Handles asymmetric intervals (e.g. IQR where mean lies outside [Q25, Q75]) without errorbar clipping.
+                bar_line, = ax.plot([sx, sx], [g['lower'], g['upper']], color='#17232d', linewidth=1.2, zorder=4)
+                ax.plot([sx - .04, sx + .04], [g['lower'], g['lower']], color='#17232d', linewidth=1.0, zorder=4)
+                ax.plot([sx - .04, sx + .04], [g['upper'], g['upper']], color='#17232d', linewidth=1.0, zorder=4)
+                ys_bar = list(map(float, bar_line.get_ydata()))
+                geometry['intervals'].append({'group': g['id'], 'x': float(sx),
+                                               'lower': ys_bar[0], 'upper': ys_bar[1]})
     labels = ['\n'.join(textwrap.wrap(g['label'], 20, break_long_words=True)) for g in groups]
     ax.set_xticks(range(ng), labels)
     ax.set_xlim(-.60, ng - .40)
     if d['scale'] == 'log10': ax.set_yscale('log', base=10)
-    ax.set_ylabel(f"{d['measure']} ({d['unit']})" if d['unit'] else d['measure'], fontsize=10)
+    if d['unit'] and f"({d['unit']})" not in d['measure']:
+        ylabel = f"{d['measure']} ({d['unit']})"
+    else:
+        ylabel = d['measure']
+    ax.set_ylabel(ylabel, fontsize=10)
+    if d.get('x_label'):
+        ax.set_xlabel(d['x_label'], fontsize=10)
     if d['title']:
         ax.set_title('\n'.join(textwrap.wrap(d['title'], max(45, ng*16))), fontsize=11, loc='left', pad=12, color='#17232d')
     extent = [s['value_display'] for g in groups for s in g['samples']]
@@ -103,10 +120,13 @@ def render(pool, plt):
     ax.set_ylim(*ylims)
     for i, g in enumerate(groups):
         ax.text(i, inverse(high+1.25*margin), f"n={g['n']}", ha='center', va='bottom', fontsize=8, color='#35414b')
+    err_lbl = d['error']['type']
+    if err_lbl == 'CI':
+        err_lbl = f"{100 * d['error']['level']:g}% CI"
     handles = [Line2D([], [], marker='o', color='none', markerfacecolor='#2878a5', markeredgecolor='white',
                       markersize=6, label='Biological sample'),
                Line2D([], [], marker='D', color='#17232d', linewidth=1, markersize=5,
-                      label='Center' + (' and '+d['error']['type'] if d['error']['type'] != 'none' else ''))]
+                      label='Center' + (' and ' + err_lbl if d['error']['type'] != 'none' else ''))]
     if d['pairing']['enabled']:
         handles.append(Line2D([], [], color='#9aa4ac', linewidth=.9, label='Matched pair'))
     ax.legend(handles=handles, loc='upper center', bbox_to_anchor=(.5, -.14), ncol=2,
@@ -134,6 +154,8 @@ def verify_exports(out, pool, expected_caption):
     svg = ET.parse(out/'figure.svg').getroot()
     require(svg.tag == '{http://www.w3.org/2000/svg}svg', 'Not a real SVG')
     require(not list(svg.iter('{http://www.w3.org/2000/svg}image')), 'SVG must not contain embedded raster images')
+    texts = list(svg.iter('{http://www.w3.org/2000/svg}text'))
+    require(bool(texts), 'SVG must contain editable <text> nodes')
     with Image.open(out/'figure.png') as im:
         require(im.format == 'PNG', 'Not a real PNG')
         dpi = list(im.info.get('dpi', (0, 0)))
@@ -143,7 +165,8 @@ def verify_exports(out, pool, expected_caption):
         im.verify()
     require((out/'caption.txt').read_text(encoding='utf-8') == expected_caption, 'Caption does not match pool')
     require(load_json(out/'numerical_pool.json') == pool, 'Saved numeric pool differs from plotted pool')
-    return {'svg': 'vector XML, no raster image', 'png_dpi': dpi, 'png_pixels': dimensions,
+    return {'svg': f'vector XML, {len(texts)} editable text nodes, no raster image',
+            'png_dpi': dpi, 'png_pixels': dimensions,
             'caption_and_saved_pool': 'exact match', 'geometry': pool['plot_geometry']['coverage_check']}
 
 
@@ -151,21 +174,25 @@ def main(argv):
     if len(argv) != 4:
         print('Usage: make_plot.py <raw.csv> <design.json> <output_dir>', file=sys.stderr); return 2
     raw, dp, out = [Path(p).resolve() for p in argv[1:]]
-    # Never write even a failure report into an existing populated directory.
-    if out.exists() and (not out.is_dir() or any(out.iterdir())):
-        print('Unsupported: output directory must be absent or empty; nothing changed', file=sys.stderr); return 1
+    if out.exists() and not out.is_dir():
+        print('Unsupported: output path exists and is not a directory; nothing changed', file=sys.stderr); return 1
     package = Path(__file__).resolve().parent
     if out == package or package in out.parents:
         print('Unsupported: output inside the submission package is forbidden', file=sys.stderr); return 1
     out.mkdir(parents=True, exist_ok=True)
-    report = {'case_id': None, 'parse_status': 'partial', 'case_status': 'partial',
+    preexisting = sorted(p.name for p in out.iterdir())
+    report = {'case_id': None, 'parse_status': 'partial', 'status': 'partial', 'case_status': 'partial',
               'task': 'S04 biological samples and uncertainty', 'inputs': [], 'resources': [],
               'output_contract': None, 'official_contract_available': False,
+              'diagnostics': {'schema_mode': 'pending', 'ignored_keys': [],
+                              'inferred_defaults': [], 'output_dir_preexisting_files': preexisting},
               'validation': [], 'failure': None, 'change_ledger': [], 'outputs': []}
     runtime_path = Path(str(dp) + '.runtime.json')
     contract_requested = runtime_path.is_file()
     runtime, stage = None, 'input_inventory'
+    written_this_run = set()
     def checkpoint(final=False):
+        report['status'] = report['case_status']
         write_json(out/'run_report.json', report)
         if contract_requested and runtime is None:
             return
@@ -191,9 +218,26 @@ def main(argv):
             report.update({'case_id': runtime['case_id'], 'task': runtime['task'], 'inputs': runtime['inputs'],
                            'resources': runtime['resources'], 'output_contract': runtime['output_contract'],
                            'official_contract_available': True, 'runtime_evidence': runtime})
+        else:
+            case_file = dp.parent / 'case.json'
+            if case_file.is_file():
+                try:
+                    cobj = load_json(case_file)
+                    if isinstance(cobj, dict) and 'case_id' in cobj:
+                        report['case_id'] = cobj['case_id']
+                except Exception:
+                    pass
         stage = 'design_adapter'
-        design, evidence = read_design(dp)
+        design, evidence = read_design(dp, raw_path=raw)
+        if report['case_id'] is None and isinstance(evidence.get('original_design'), dict):
+            cid = evidence['original_design'].get('case_id')
+            if isinstance(cid, (str, int)) and not isinstance(cid, bool) and cid != '':
+                report['case_id'] = cid
         report['design_evidence'] = evidence
+        report['diagnostics']['schema_mode'] = evidence.get('schema_mode', 's04/v1')
+        if isinstance(evidence.get('diagnostics'), dict):
+            report['diagnostics']['ignored_keys'] = evidence['diagnostics'].get('ignored_keys', [])
+            report['diagnostics']['inferred_defaults'] = evidence['diagnostics'].get('inferred_defaults', [])
         report['parse_status'] = 'ok'
         report['validation'].append({'id': 'design_supported', 'status': 'pass', 'evidence': evidence['source_sha256']})
         stage = 'statistical_analysis'
@@ -204,7 +248,7 @@ def main(argv):
         report['missing_information'] = [{'group': g, 'reason': 'No center or requested uncertainty can be estimated with available n'} for g in missing_error]
         checkpoint()
         stage = 'render_and_export'
-        # Isolate all matplotlib caches in this runtime output, not user/global settings.
+        # Isolate all matplotlib caches and stage exports atomically in this runtime output.
         old_config = os.environ.get('MPLCONFIGDIR')
         try:
             with tempfile.TemporaryDirectory(prefix='.s04-cache-', dir=out) as config:
@@ -217,15 +261,20 @@ def main(argv):
                                      'axes.spines.right': False, 'axes.spines.top': False})
                 fig = render(pool, plt)
                 try:
-                    fig.savefig(out/'figure.svg', format='svg', bbox_inches='tight')
-                    fig.savefig(out/'figure.png', format='png', dpi=600, bbox_inches='tight')
+                    stage_svg = Path(config) / 'figure.svg'
+                    stage_png = Path(config) / 'figure.png'
+                    fig.savefig(stage_svg, format='svg', bbox_inches='tight')
+                    fig.savefig(stage_png, format='png', dpi=600, bbox_inches='tight')
                 finally:
                     plt.close(fig)
+                os.replace(stage_svg, out/'figure.svg'); written_this_run.add('figure.svg')
+                os.replace(stage_png, out/'figure.png'); written_this_run.add('figure.png')
         finally:
             if old_config is None: os.environ.pop('MPLCONFIGDIR', None)
             else: os.environ['MPLCONFIGDIR'] = old_config
         cap = caption(pool)
-        atomic_text(out/'caption.txt', cap); write_json(out/'numerical_pool.json', pool)
+        atomic_text(out/'caption.txt', cap); written_this_run.add('caption.txt')
+        write_json(out/'numerical_pool.json', pool); written_this_run.add('numerical_pool.json')
         stage = 'export_validation'
         evidence_exports = verify_exports(out, pool, cap)
         report['validation'] += [
@@ -235,21 +284,23 @@ def main(argv):
             {'id': 'runtime_contract', 'status': 'pending' if runtime else 'unknown',
              'evidence': 'Explicit runtime projection validated against supplied schema; interpretation preserved' if runtime else 'No official contract supplied; this is a local execution report, not a guessed official schema'}]
         report['case_status'] = 'partial' if missing_error else 'completed'
+        report['status'] = report['case_status']
         report['outputs'] = [{'path': f, 'sha256': sha(out/f), 'bytes': (out/f).stat().st_size} for f in OUTPUTS]
         report['change_ledger'] = [{'file': f, 'action': 'created and verified from common numerical pool'} for f in OUTPUTS]
         stage = 'result_projection'
         checkpoint(final=True)
         return 0
     except Exception as exc:
-        # Remove owned partial artifacts so a failed run cannot masquerade as success.
-        for f in OUTPUTS:
+        # Remove only artifacts written during this failed run; never delete unrelated preexisting files.
+        for f in list(written_this_run):
             p = out/f
             if p.is_file(): p.unlink()
         report['case_status'] = 'blocked' if isinstance(exc, (Unsupported, ImportError)) else 'failed'
+        report['status'] = report['case_status']
         report['failure'] = {'stage': stage, 'type': type(exc).__name__, 'message': str(exc)}
         report['validation'].append({'id': stage, 'status': 'fail', 'evidence': str(exc)})
         report['outputs'] = []
-        report['change_ledger'].append({'action': 'removed any owned incomplete data/figure artifacts; retained truthful failure report'})
+        report['change_ledger'].append({'action': 'removed any incomplete artifacts from this run; retained truthful failure report'})
         write_json(out/'run_report.json', report)
         if not contract_requested or runtime is not None:
             try:

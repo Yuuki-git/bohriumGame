@@ -302,14 +302,15 @@ class PathsContractsAndPlan(MemoryOnly):
                 patch.object(Path, "is_dir", return_value=True):
             self.blocked("source_output_overlap", guard.validate_locations, "source", "out")
 
-    def test_output_must_be_empty(self):
+    def test_nonempty_output_directory_is_allowed_safely(self):
         parent = Path(guard.__file__).resolve().parent.parent
         source, output = parent / "__memory_source__", parent / "__memory_output__"
         with patch.object(guard, "absolute_path", side_effect=[source, output]), \
                 patch.object(Path, "is_dir", return_value=True), \
-                patch.object(Path, "exists", return_value=True), \
-                patch.object(Path, "iterdir", return_value=iter([output / "old.png"])):
-            self.blocked("output_not_empty", guard.validate_locations, "source", "out")
+                patch.object(Path, "exists", return_value=True):
+            resolved_source, resolved_output = guard.validate_locations("source", "out")
+        self.assertEqual(resolved_source, source)
+        self.assertEqual(resolved_output, output)
 
     def test_missing_runtime_contract_is_not_inferred(self):
         self.blocked("runtime_contract_missing", guard.read_runtime_context, None, None, None)
@@ -387,12 +388,12 @@ class AtomicAndConverterGates(MemoryOnly):
         sync.assert_called_once()
         replace.assert_called_once_with(str(root / ".xrd-memory"), root / "issues.json")
 
-    def test_atomic_rejects_unknown_file_and_existing_target(self):
+    def test_atomic_rejects_unknown_file_and_symlink_target(self):
         area = object.__new__(guard.OutputDirectory)
         area.path = Path("memory")
         self.blocked("invalid_output", area.atomic_write, "../escape", b"x")
-        with patch.object(guard, "no_link_components"), patch.object(Path, "exists", return_value=True):
-            self.blocked("output_exists", area.atomic_write, "issues.json", b"{}")
+        with patch.object(guard, "no_link_components"), patch.object(Path, "is_symlink", return_value=True):
+            self.blocked("unsafe_link", area.atomic_write, "issues.json", b"{}")
 
     def test_atomic_failed_replace_cleans_temporary_file(self):
         area = object.__new__(guard.OutputDirectory)

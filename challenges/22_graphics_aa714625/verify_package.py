@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Check package text-only, UTF-8, size, symlink and required-file rules."""
-import json,sys
+import json, sys
+sys.dont_write_bytecode = True
 from pathlib import Path
 if __package__ in (None, ""): sys.path.insert(0, str(Path(__file__).resolve().parent))
 from artwork_common import Invalid, no_links

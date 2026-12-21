@@ -1,11 +1,20 @@
 # 好任务
 
-面向有明确坐标刻度、图框、系列名称/颜色和类型的二维曲线 PNG/JPG 档案图，尝试恢复可辨认的折线像素中心线或与明确基线相连的竖棒，交付像素估值 CSV 与文字/数据图元可编辑 SVG。它适用于源数据文件遗失、需要继续编辑图稿但只能依据栅格图估读的场景；有助于留存有依据的近似数字化记录。它不是原实验记录恢复，不适用于任意照片、散点图、水平或堆叠棒、凭空补刻度、不可分离的重叠轨迹或遮挡数据。
+本 Skill 面向“曲线图片的数据恢复与可编辑重绘”（S05）：给定二维折线图或竖棒图的 PNG/JPG 图片及配套 `meta.json`（含坐标轴类型、范围/刻度、轴名称及系列名称与颜色），从像素中估读可辨认的数据表 `data.csv`（固定表头 `series,x,y`），并重绘文字可编辑、数据对象为真实矢量图元的 `figure.svg` 与 `result.json`。
+
+该任务适用于历史论文或档案中遗失源数据表、仅剩栅格图但需二次编辑坐标轴、配色或字体的场景。能力边界明确：输出是对图像像素的估读而非找回原始实验测量记录；严禁将原 PNG/JPG 位图直接嵌入 SVG 冒充矢量重绘；不扩展到自然照片、散点图、水平/堆叠棒或凭空编造刻度与遮挡数据。
 
 # 好作品
 
-`SKILL.md` 规定运行时先读取真实 case/task/输入与逐字 output_contract、记录来源锚点，再决定能否可靠标定。`digitize.py` 是轻量可运行像素核心：线性横轴，线性/对数/有明示端点的高度比例纵轴，按色彩分配线/竖棒，像素标定拟合及残差校验，SVG 原生矢量和文本导出、固定表头 CSV 与哈希/不确定性/检查账本 result；输入信封提供的真实 case_id 和 output_contract 会保留在 result 中，身份冲突时停止而不猜。`ADAPTER.md` 明确了版本化本地规范化接口和映射要求；它不是官方 schema。`tests/test_digitize.py` 只在 `_scratch/` 临时目录创建合成栅格图测试。复用时由运行时 Agent 将真实 meta 以来源字段映射到 adapter，使用实际契约要求的输出路径并逐项核对必需输出键；不能解释的字段/像素就保留 partial。
+- `SKILL.md`：提供端到端 3 参数执行流程（`digitize.py <图片> <meta.json> <输出目录>`）、结果核验、必要时的显式覆盖适配与降级策略。
+- `digitize.py`：核心引擎同时支持两种元数据输入：
+  1. **直接解析常规 `meta.json`**（无需自创 `schema`、`provenance` 或像素 `plot` ROI）：兼容常见字段别名（`chart_type`/`plot_type`/`type`/`kind`、嵌套或扁平 `x_axis`/`y_axis`/`xlim`/`ylim`/`x_min`/`x_max`、`series`/`curves`/`datasets`/`traces`/`legend`、十六进制/RGB/matplotlib 与 CSS 命名颜色），忽略额外未知键并记录于 `ignored_keys`；未提供 `plot` ROI 时自动检测 4 边框箱式坐标轴与 2 边框 L 形开放坐标轴（避开浅色网格线与 JPEG 压缩噪声），并在命名颜色与实际调色板存在偏差时对图内主色簇进行 1 对 1 色相校准；纵轴支持线性、对数（`log10`）及坐标框高度比例（`height`/`relative`/`box_height_ratio`）。
+  2. **显式 `digitize-input/1` 覆盖模式**（见 `ADAPTER.md`）：遇到无边框图或图内图例压线等特殊情况时，可显式提供像素 ROI、刻度锚点和 `exclusions` 排除框重新运行。
+- 输出安全与完整性：允许已存在或非空 `<输出目录>`，仅覆盖自身生成的 `data.csv`、`figure.svg`、`preview.png`、`result.json`，绝不改动输入文件；`figure.svg` 通过 `svg.fonttype='none'` 导出真正可编辑 `<text>` 与真实 `<path>`/`<rect>` 矢量对象，零 `<image>` 嵌入；保留 `output_contract`（若存在）并在全部结构与数据检查通过时返回 `status: "completed"`、`case_status: "completed"`、`parse_status: "ok"` 与退出码 `0`。
 
 # 好效果
 
-本地对合成 PNG 像素执行了 20 项确定性测试：正向/反向像素标定、线性横纵轴、log 与 height 标定、不一致刻度及非正 log 值拒绝、未知 schema 拒绝、多系列身份、仅合格颜色候选的归属、断线不插值、近色冲突保留歧义、竖棒像素组件、带来源的排除区域、输入不合法时仍保留合成 case_id/output_contract 并阻止冲突身份、palette-transparency PNG 白底合成、端到端 CSV/SVG/result 与输入哈希不变、非空输出拒绝覆盖。SVG XML 可解析，测试确认包含原生 `<text>`、无 `<image>`、有带系列 ID 的矢量数据对象。另对临时两色相交合成图实际查看了 PNG 预览：轴方向、两种线色和图例显示正确；遮挡处红线保持断开，runtime result 报 partial，而非臆补连接。 Pillow 11.3.0、numpy 2.2.6、matplotlib 3.10.9 可用，且完成包预检。以上是合成样本结构性测试，不是官方图像准确率、基准分数或 A/B 结果；未获得本地真实 case/task/meta/image/output_contract，因此真实案例适配及官方契约兼容尚未实测。栅格抗锯齿、颜色碰撞/重叠、图例压线、粗线、触碰棒体均可能导致缺值或 partial，必须检查预览；脚本将像素区间作为保守不确定性，不声称置信区间或原始精度。
+在临时目录（`tempfile.TemporaryDirectory()`）上运行了全部合成单元测试（涵盖纯像素合成图与 matplotlib 生成的真实 PNG/JPG 折线图与竖棒图）：
+- 覆盖直接解析无 `schema`、无 `plot` ROI 的 4 边框箱式双曲线 PNG（含浅灰虚线网格、未知额外字段、同目录 `case.json` 的 `output_contract` 保留）、2 边框 L 形开放轴 JPEG（`quality=88` 与 `"blue"`/`"red"` 命名颜色映射到 `tab:blue`/`tab:red`）、`log10` 对数纵轴、坐标框高度比例纵轴、双系列分组竖棒图，以及非空输出目录保留无关文件与全部既有 `digitize-input/1` 回归测试。
+- 实测各合成用例均以 `rc=0` 完成，`data.csv` 按 `series,x,y` 升序输出且数值误差控制在像素标定容差内，`figure.svg` 可解析、包含原生 `<text>` 与矢量对象且无 `<image>` 标签。
+- 局限性：以上均为本地合成测试，不代表未见官方评测集的基准分数；对于无坐标轴边框且无浅灰背景面板的极简图表、强烈抗锯齿重叠曲线或图内大型图例直接遮挡折线的情况，仍需查看 `preview.png` 后补充显式 `plot` 或 `exclusions` 覆盖。

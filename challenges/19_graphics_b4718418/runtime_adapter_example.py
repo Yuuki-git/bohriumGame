@@ -4,6 +4,9 @@ Read actual case/task/resources/output_contract FIRST. This template does not
 contain or invent an official schema. Do not copy it unchanged and expect a run.
 No code is ever imported from the input directory by the computation core.
 """
+import sys
+sys.dont_write_bytecode = True
+
 import json
 from pathlib import Path
 
