@@ -1,76 +1,141 @@
 ---
 name: trim-redundant-defensive-language
 description: >-
-  Use when asked to revise a supplied scientific discussion/manuscript to remove
-  unsupported doubt, empty concessions, and overclaim-then-deny phrasing while
-  preserving evidence-backed claims, study-design boundaries, negative results,
-  citations, authorized/locked passages, and authorial scope. Compare the complete
-  draft with research records and editorial instructions when available; if an
-  essential input is missing, report partial/blocked rather than guess. Not for
-  inventing or extending claims, general copyediting outside authorized scope,
-  translating locked text, drafting a new discussion without source materials,
-  or treating an unreported limitation as proven absent.
+  Deterministically audits and revises a supplied scientific discussion or manuscript
+  to remove unsupported doubt, overclaim-then-deny constructions, and empty or repeated
+  concessions while strictly preserving evidence-backed findings, numbers, units,
+  sample sizes, comparators, citations, real design limitations, negative/null results,
+  author recommendations, and locked/out-of-scope passages. Use when given a complete
+  original draft (.txt/.md/.json/.docx), research records (evidence.*), and editorial
+  instructions to deliver a contract-v0.6 JSON result (/app/output/result.json) with
+  the complete revised text and verifiable change anchors; keep a clean original
+  unchanged when verified. Not for web search, fabricating data/citations/absence
+  claims, drafting from scratch without an original draft, summarizing instead of
+  delivering the full manuscript, altering locked quotes/faithful translations, or
+  editing outside authorized scope.
 ---
 
-# Remove redundant defensive language
+# Trim Redundant Defensive Language
 
-## Harbor runtime contract
+Remove unanchored defensive padding while preserving every scientific fact, design boundary, null finding, and locked passage. Work strictly offline from the supplied case directory (`/input` or the declared path); never browse the web, fabricate facts/citations, or overwrite source files.
 
-1. Before editing, list `/input` and read `/input/case.json`, the supplied task file (use `/input/task.md` when that is its actual path), **every file** under `/input/materials/`, and the supplied output contract wherever it is actually provided (including one embedded in task/case data). Record exact paths and formats; do not assume a guessed path exists. Do not infer a missing case ID, output key, status token, or permission from this Skill. No web/network research.
-2. Extract the actual task scope: manuscript portion authorized for editing, required deliverables, any verbatim/locked text, language/translation requirements, and exact output schema. Treat source materials and instructions as separate evidence: an editorial request authorizes an operation but does not prove a scientific fact.
-3. Check the available file-reading/conversion tools before handling DOCX or other non-plain-text inputs. Use only tools actually available in this run. If a file cannot be reliably read, report it as unreadable/partial; do not claim conversion, rendering, or visual inspection that did not occur. Never overwrite source files.
-4. After input inventory and contract discovery, save an honest `partial` result early if `/app/output` is writable: start from the actual contract's required schema, use only known case identifiers and permitted status values, mark unfinished work/unknowns explicitly, and update it after review. Do not invent placeholder values or silently substitute another schema. If file writing is unavailable, return the contract-compliant JSON in the final response.
-5. DW01 is the complete final discussion/manuscript text plus a concise change explanation with material bases. DW02 is the actual contract-conforming JSON, including the required `case_id`, `result.text`, `evidence`, `status`, `uncertainties` fields where specified. `result.text` must carry the complete DW01 deliverable, not a summary. Keep the response and JSON consistent. Do not put a prepared case answer or runtime `result.json` in this Skill package.
+## Runtime Contract & Delivery Rules
+
+1. **Zero-bytecode deterministic execution:** Always invoke bundled Python scripts with `PYTHONDONTWRITEBYTECODE=1 python3 -B` (every script also sets `sys.dont_write_bytecode = True`). Keep working artifacts (`edit_brief.json`, `audit_report.json`) strictly inside `/app/work/`.
+2. **Contract discovery:** Read `/input/case.json` (or `input.json`), any `task.md`, every file under `/input/materials/`, and the live `output-contract.md`. Use only actual `case_id`, `material_id`, and permitted `status.code` values (`success`, `partial`, `unable_to_determine`, `refused`, `failed`).
+3. **Output Contract v0.6 (`DW02` default):** Write valid UTF-8 JSON to `/app/output/result.json` AND return the matching JSON in the final response (if `output_mode == "natural_text"` is explicitly mandated without a JSON contract, return clean revised prose only):
+
+```json
+{
+  "case_id": "C01",
+  "result": {
+    "text": "Complete revised manuscript prose (not a summary or diff list)."
+  },
+  "evidence": [
+    {
+      "material_id": "materials/evidence.md",
+      "supports": "Specific finding, design boundary, or null result anchored to this file."
+    }
+  ],
+  "changes": [
+    {
+      "location": "P1-S2",
+      "action": "trimmed",
+      "original": "Original redundant span",
+      "revised": "Minimal revised span",
+      "reason": "Removed unanchored speculation absent from evidence",
+      "material_id": "materials/evidence.md"
+    }
+  ],
+  "status": {
+    "code": "success",
+    "reason": ""
+  },
+  "uncertainties": []
+}
+```
+
+4. **Clean-original preservation:** Deletion count is never a quality metric. If the original draft contains only grounded findings, real boundaries, null results, or locked text and zero unanchored defensive phrasing, keeping `result.text == original` with `"changes": []` is a valid `success`.
+5. **Fatal-cap guardrails:** Never invert a comparison direction or main fact, fabricate evidence/citations, rewrite "not reported" into "proven absent", drop a grounded design boundary or null finding, or modify locked quotes, faithful translations, or out-of-scope spans.
 
 ## Workflow
 
-### 1. Inventory and parse
+Execute these four steps in order.
 
-Make a file inventory and separate: (a) complete original draft, (b) research records/results/design facts, (c) editor instructions, and (d) output contract. Track read status per file (`read`, `partial`, `unreadable`). Record case ID only as supplied. Distinguish **not reported in the supplied materials** from **shown not to exist**. If an essential draft, source, or instruction is missing, stop unsupported edits and return `partial` or `blocked` as the real schema permits, with the exact missing input in `uncertainties`.
+### Step 1: Deterministic Intake (`intake_defensive_edit.py`)
 
-### 2. Build a claim-and-scope ledger before rewriting
+Run the intake script first on the active case input directory:
 
-For each potentially affected sentence, note its paragraph/section and the relevant exact source anchor (file plus page/heading/line/quoted phrase only when actually available). Classify it as one or more of:
+```bash
+PYTHONDONTWRITEBYTECODE=1 python3 -B /skills/weekly-skill/scripts/intake_defensive_edit.py \
+  --input-dir /input \
+  --work-dir /app/work
+```
 
-- **Unsupported doubt/speculation:** names a hypothetical confounder, mechanism, or failure mode that the materials do not report and the editor has not asked to retain. Remove only the speculative assertion; do not claim that the factor was tested or absent.
-- **Overclaim followed by denial:** first asserts universal, causal, or otherwise broader reach than the evidence supports, then immediately retracts it with a generic disclaimer. Delete the unsupported setup and redundant retraction; retain the precise conclusion and any evidence-based scope boundary.
-- **Empty/repeated concession:** generic phrases such as “it is important to note,” “we cannot rule out,” or “the result should be interpreted with caution” that add no distinct, sourced limitation. Remove or replace only when the record and requested scope support a clearer statement.
-- **Protected information:** actual design limitations (including non-randomization), negative/null findings, sample sizes, comparison groups, measurements, uncertainty supported by the data, author recommendations, citations, terminology, and text outside the authorized editing scope. Preserve accurately.
-- **Ambiguous/locked material:** faithful translation, exact quotations, explicitly protected passages, or unclear author intent. Do not paraphrase or translate when not authorized. Preserve verbatim and list a manual-confirmation question if needed.
+This discovers `case.json`/`input.json`, `task.md`, `output-contract.md`, and all `materials/*` files (UTF-8 `.txt`/`.md`/`.json`/`.yaml`/`.csv` and pure-stdlib XML `.docx` extraction), hashes inputs, segments `original` into `P#-S#` units, cross-references candidate defensive phrasing against `evidence.*`, locks numbers/units/intervals/sample sizes/citations/boundaries/nulls/quotes/direction anchors, and writes `/app/work/edit_brief.json`.
 
-An absent report is not evidence that a risk is impossible. Do not add alternative explanations, study flaws, limitations, causal interpretations, significance claims, citations, or software/tool claims. When two readings remain plausible, keep the source wording and flag the narrow uncertainty rather than guessing.
+Read `/app/work/edit_brief.json` AND directly read raw `materials/evidence.*`, `materials/original.*`, and editorial instructions to verify author intent and scope firsthand. If `parse_status` is `partial` or `failed`, write an honest `partial` or `unable_to_determine` JSON to `/app/output/result.json` early with exact missing/unreadable paths in `status.reason` and `uncertainties`.
 
-### 3. Make the minimum sufficient revision
+### Step 2: Review Five-Class Ledger & Boundary Locks
 
-Edit only the authorized text. Preserve the full original sequence and all substantive information except the exact redundant phrase/claim being removed. Do not compress by deleting whole evidence-bearing paragraphs. Keep results, sample counts, comparison objects, statistics, references, terminology, direction and strength of evidence, and the conclusion's population/time/setting/causal boundaries unchanged unless a source explicitly supports a correction and the task authorizes it. A clean sentence can be left exactly as written. Do not optimize for deletion count or a target word count.
+Verify every sentence in `edit_brief.json -> original_analysis.sentences` against raw `evidence.*` (see [defensive-vs-boundary-guide.md](references/defensive-vs-boundary-guide.md)):
 
-### 4. Verify against the materials
+- **`PROTECTED_LOCKED`:** Verbatim quotes, faithful translations, or explicitly locked/out-of-scope paragraphs -> **do not edit**.
+- **`PROTECTED_EVIDENCE_BOUNDARY`:** Documented design limits (non-randomization, single-center, observational/retrospective, unblinded, follow-up/sample-size/scale/power limits), negative/null findings (`p >= 0.05`, CI crossing 0/1), and documented future plans -> **preserve accurately**.
+- **`MIXED_TRIM_PRESERVE_BOUNDARY`:** Mixes a protected fact/boundary/citation with unanchored padding -> **trim surgically**; strip only the unanchored filler/speculation while keeping all locked facts and boundaries intact.
+- **`TRIM_CANDIDATE`:** Pure unanchored defensive phrasing in three R1 classes:
+  1. *Unsupported doubt:* hypothetical confounders or blanket skepticism absent from `evidence.*`. Delete the speculation; **never** claim the factor was ruled out or absent.
+  2. *Overclaim-then-deny:* unsupported universal/causal setup plus generic retraction (same or adjacent sentence). Delete **both** setup and dangling retraction; keep only the grounded scope.
+  3. *Empty/repeated concessions:* throat-clearing (`值得注意的是`, `不可否认`, `it should be noted that`, `admittedly`), vague hedges (`一定程度上`, `to some extent`), blanket caveats (`本研究存在若干局限`, `several limitations remain`), generic `尚有待进一步研究证实` / `further studies are needed to confirm`, ungrounded `由于样本量有限`, or duplicate restatements.
+- **`CLEAN_KEEP`:** Accurate prose without redundant defense -> keep verbatim (smooth punctuation only at trimmed seams).
 
-Re-read original and revision side by side. For each edit, verify the wording against the ledger and record:
+If `clean_original_assessment.verbatim_preservation_valid` is `true` and raw review confirms zero redundant defense, keep `original` unchanged with `"changes": []`.
 
-- the original span and final disposition (`removed`, `narrowed`, `retained`, or `unchanged`);
-- the exact material anchor and what it supports;
-- whether a claim's direction, certainty, comparison, design, number, citation, and scope changed (they must not change without explicit support and authorization).
+### Step 3: Minimal Revision & Contract Assembly
 
-Check that every protected item remains, the complete authorized text is present, all citations remain attached to their supported claims, no unsupported doubt was introduced, and every actual limitation/negative result remains. Record checks as `pass`, `fail`, or `not checked`; never convert a failed/unavailable check into a pass. Request manual author confirmation for ambiguous scope, locked passages, or intent-dependent changes; don't silently resolve them.
+Revise only authorized spans while keeping full paragraph structure and sequence:
+- Preserve every locked number, unit, CI/SD/IQR/range, p-value, sample size, comparison group, comparison direction, citation, real limitation, null finding, and prospective recommendation.
+- Respect `design_causality`: on `non_causal` studies, avoid unnegated causal verbs (`证明了`, `证实了`, `导致了`, `proves`, `causes`). Never turn non-significance into proof of equivalence (`证明无差异`, `proves equivalence`) without an equivalence test.
+- Never delete whole evidence-bearing paragraphs or replace `result.text` with a summary, bullet list, or diff table.
+- Populate `evidence` with exact supplied `material_id` anchors and record major edits in `changes` (`location`, `action`, `original`, `revised`, `reason`, `material_id`).
+- Write the UTF-8 JSON to `/app/output/result.json`.
 
-### 5. Deliver and report status
+### Step 4: Strict Deterministic Audit (`audit_defensive_edit.py --strict`)
 
-Return the complete revised discussion first, then a change table with original location/span, action, reason, and exact source basis. Include unchanged/retained passages where their status is material to demonstrate that a real boundary was protected. Use precise anchors; never fabricate page or line numbers. If no edits are justified, return the complete original text unchanged and state why, with supporting material anchors.
+Before finalizing, audit `/app/output/result.json` against `/app/work/edit_brief.json`:
 
-Construct DW02 from the **actual** runtime output contract. Preserve its exact required keys, types, nesting, and enum spellings. Populate `case_id`, `result.text`, `evidence`, `status`, `uncertainties` and other required keys exactly as prescribed; add `parse_status` (`ok`/`partial`/`failed`) and `case_status` (`completed`/`partial`/`blocked`/`failed`), a verification ledger, source/change ledger, and manual confirmations only if the schema allows them. Do not put DW01 in a guessed JSON layout. Validate JSON syntax, types, required keys, case ID, status token, and equality between `result.text` and the delivered DW01 text. Save the final JSON to `/app/output/result.json` when the runtime contract calls for it and writing is available; otherwise return the JSON inline. The package itself must not include runtime results.
+```bash
+PYTHONDONTWRITEBYTECODE=1 python3 -B /skills/weekly-skill/scripts/audit_defensive_edit.py \
+  --brief /app/work/edit_brief.json \
+  --result /app/output/result.json \
+  --strict
+```
 
-## Validation, status, and failure rules
+Inspect `/app/work/audit_report.json` and stdout, fix **every** `ERROR` across `CONTRACT` and `R1`–`R4`, re-run with `--strict` until `verdict == "PASS"` (exit code `0`), and emit the verified contract-v0.6 JSON consistent with `/app/output/result.json`.
 
-- `parse_status`: `ok` only when all required inputs were read; `partial` when some content is missing/unreadable; `failed` when the input cannot be interpreted. `case_status` is a separate judgment: `completed` only when authorized text and required outputs are complete and checked; `partial` for a useful but incomplete deliverable; `blocked` when essential material/tool/scope is unavailable; `failed` only for an actual unrecoverable execution failure. Map these meanings to the runtime's permitted status fields; if the contract uses other literal values, use only its values.
-- If a required file, converter, or write path is unavailable, report the concrete limitation and affected check. Continue only with reliably readable material. Do not imply DOCX rendering/visual QA from text extraction alone.
-- If time or response budget is short: (1) preserve a truthful partial JSON using the actual schema; (2) produce the complete authorized text with clear unresolved items; (3) complete the source/change ledger and remaining checks. Never sacrifice evidence integrity to appear complete.
+## Validation
 
-## Final checklist
+Confirm all gates pass in `/app/work/audit_report.json` (report only checks actually run):
 
-- [ ] Actual case/task/materials/output contract read; inventory and read status recorded.
-- [ ] All edits authorized, minimal, anchored in supplied material; no web or invented evidence.
-- [ ] Full revised text delivered; a suitable original may remain unchanged.
-- [ ] Facts, citations, comparisons, samples, terminology, evidence strength, negative findings, real limits, recommendations, translation fidelity, and locked/out-of-scope text preserved.
-- [ ] Change rationale and source anchors are reviewable; uncertainties/manual confirmations are explicit.
-- [ ] JSON conforms to the actual schema and matches DW01; statuses/checks reflect what actually happened.
+1. **Contract (`CONTRACT`):** Valid UTF-8 JSON, exact live required keys, exact `case_id`, valid `status.code` (non-empty `reason` if non-`success`), supplied `material_id` anchors, honest `uncertainties`, zero placeholder leaks.
+2. **R1 Defense Cleanup:** Zero remaining unanchored doubt, empty/repeated concessions, or overclaim-then-deny / dangling-retraction phrases; grounded limitations exempted; clean-original verbatim preservation honored.
+3. **R2 Boundaries & Facts:** All locked numbers, units, intervals, sample sizes, citations, real design limits, null findings (no equivalence fallacy), author next steps, and locked quotes/spans intact.
+4. **R3 Fidelity:** Zero comparison polarity flips, causal escalation on non-causal designs, false-absence claims, or fabricated numbers/citations.
+5. **R4 Complete Prose:** `result.text` is full, publication-ready manuscript prose with zero evidence paragraphs dropped and zero JSON/diff/meta leakage.
+6. **Reproducibility:** `/app/work/edit_brief.json`, `/app/work/audit_report.json`, and `/app/output/result.json` written cleanly with hashes.
+
+## Failure Modes & 900s Degradation Order
+
+| Failure Mode | Required Action |
+|---|---|
+| Missing or unreadable `evidence.*` / `original.*` | Never fabricate facts or report `status.code = "success"`; return `partial` or `unable_to_determine` with exact missing paths in `status.reason` and `uncertainties`. |
+| `.docx` input extracted via XML | Disclose text-only XML extraction without visual/PDF rendering QA; never claim visual inspection. |
+| Clean original needs no edits | Verify against `evidence.*`; keep `result.text == original`, `"changes": []`, cite supporting `evidence`, and pass `audit_defensive_edit.py --strict`. |
+| Ambiguous scope or author intent | Preserve source wording instead of risking a boundary violation; log a concrete confirmation item in `uncertainties`. |
+| Unexpected layout breaks script | Read `/input/*` directly, apply the 5-class ledger and R1–R4 checks manually, emit valid v0.6 `/app/output/result.json`, and state the limitation honestly. |
+
+**900s / 64-turn Degradation Order:**
+1. **Tier 1 (Mandatory):** Run `intake_defensive_edit.py` and read raw inputs; lock numbers, citations, real boundaries, null findings, and locked spans.
+2. **Tier 2 (Mandatory):** Write valid, complete `/app/output/result.json` (or honest `partial` on missing materials) honoring contract v0.6.
+3. **Tier 3 (Mandatory):** Run `audit_defensive_edit.py --strict` and resolve all `CONTRACT` and `R1`–`R4` `ERROR` findings before responding.
+4. **Tier 4 (Deferrable):** Minor stylistic polish once all strict gates pass; never drop boundary locks or break JSON contract under budget pressure.
