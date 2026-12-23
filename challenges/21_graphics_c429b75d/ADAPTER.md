@@ -1,64 +1,63 @@
-# Metadata Interface: Flexible Ingestion & `digitize-input/1` Override
+# Metadata Interface: Official S05 Flat Contract & `digitize-input/1` Override
 
-`digitize.py` supports two complementary metadata layouts through the same CLI:
+`digitize.py` accepts both the official flat S05 `meta.json` contract (plus common
+nested organizer layouts) and the explicit `digitize-input/1` override schema via
+the same CLI:
 
 ```text
-PYTHONDONTWRITEBYTECODE=1 python -u -B digitize.py <PNG/JPG> <meta.json> <output_dir>
+PYTHONDONTWRITEBYTECODE=1 python -X utf8 -u -B digitize.py <PNG/JPG> <meta.json> <output_dir> [--preview]
 ```
 
-## 1. Direct Flexible `meta.json` (Default)
-
-Plain organizer `meta.json` files work directly without `schema`, `provenance`,
-or pixel `plot` coordinates. Unrecognized extra keys are safely ignored and
-listed in `result.json["ignored_keys"]`.
-
-Example plain organizer input:
+## 1. Official S05 Flat `meta.json` (Default)
 
 ```json
 {
-  "title": "Sample Response Curves",
-  "chart_type": "line",
-  "x_axis": {
-    "label": "Time (s)",
-    "scale": "linear",
-    "range": [0, 10],
-    "ticks": [0, 2, 4, 6, 8, 10]
-  },
-  "y_axis": {
-    "label": "Signal (mV)",
-    "scale": "linear",
-    "range": [0, 100],
-    "ticks": [0, 20, 40, 60, 80, 100]
-  },
+  "x_ticks": [0, 40, 80, 120, 160],
+  "y_ticks": [2.5, 3.0, 3.5, 4.0],
+  "y_scale": "linear",
+  "xlabel": "Specific capacity (mAh g⁻¹)",
+  "ylabel": "Voltage (V)",
+  "title": "Optional title",
   "series": [
-    {"name": "Control", "color": "blue"},
-    {"name": "Treated", "color": "#d62728"}
+    {"name": "0.1 C", "color": "#1f77b4", "kind": "line"},
+    {"name": "1 C", "color": "#ff7f0e", "kind": "line"}
   ]
 }
 ```
 
-### Supported field aliases
+### Supported semantics and aliases
 
-- **Chart type**: `chart_type`, `plot_type`, `type`, `kind`, `chart_kind`, `figure_type`
-  - Line: `line`, `lines`, `line_chart`, `curve`, `curves`, `xy`, `折线图`, `曲线图`
-  - Bar: `bar`, `bars`, `bar_chart`, `vertical_bar`, `column`, `columns`, `竖棒图`, `柱状图`
-- **Plot ROI (optional)**: `plot`, `plot_box`, `plot_bbox`, `plot_rect`, `plot_area`, `axes_box`, `bbox`, `roi`
-  - Accepts `[left, top, right, bottom]`, `{"left","top","right","bottom"}`, `{"x0","y0","x1","y1"}`, or `{"x","y","width","height"}`.
-  - When omitted, `digitize.py` auto-detects the plot frame from contiguous dark achromatic spines (both 4-spine boxed axes and 2-spine L-shaped open axes).
-- **Axes**: nested `x_axis`/`xaxis`/`x`/`axes.x` and `y_axis`/`yaxis`/`y`/`axes.y`, or flat top-level keys (`x_label`/`xlabel`, `x_ticks`/`xticks`, `x_range`/`xlim`/`x_min`/`x_max`, `x_scale`/`x_type`, and corresponding `y_*` keys).
-- **Y-axis scales**:
-  - `linear` (default)
-  - `log`, `log10`, `logarithmic`, `对数` (positive values fit in log10 space)
-  - `height`, `relative`, `normalized`, `fraction`, `ratio`, `height_ratio`, `box_height_ratio`, `坐标框高度比例` (maps bottom-to-top plot box height to `height_range`/`y_range`, defaulting to `[0.0, 1.0]`).
-- **Series**: `series`, `curves`, `datasets`, `traces`, `legend`, `items`, `lines`, `bars`, `data_series` (list of dicts or `{name: color}` dict).
-  - Name: `name`, `label`, `id`, `series`, `legend`, `title`.
-  - Color: `color`, `hex`, `rgb`, `colour`, `stroke_color`, `fill_color`, `line_color`, `bar_color` accepting `#RRGGBB`, `#RGB`, `[r, g, b]`, `rgb(...)`, matplotlib/CSS names (`tab:blue`, `navy`, `crimson`, `teal`, `gray`, `red`, `blue`, etc.), and common Chinese color names.
-  - Bar baseline (optional): `baseline_pixel` or `baseline_value`; defaults to `y=0` if within linear y-range, else bottom spine.
+- **Ticks & scales**:
+  - `x_ticks`, `y_ticks` (numeric or formatted strings such as `"10^2"`). When no
+    explicit `range`/`xlim`/`ylim` is provided, `digitize.py` detects outward (or
+    fallback inward) tick marks along the spines and fits exact pixel-to-value
+    calibration (handling default Matplotlib 5% margins and log10 minor ticks).
+  - `y_ticks: []` (empty list) explicitly maps bottom spine = `0.0` to top spine
+    = `1.0` (box height ratio) with no fake y-ticks emitted in `figure.svg`.
+  - `y_scale`: `"linear"` (default), `"log"` / `"log10"`, or `"height"` / `"box_height_ratio"`.
+- **Labels**: `xlabel` / `x_label`, `ylabel` / `y_label`, optional `title` / `chart_title`
+  (or nested `x_axis.label` / `y_axis.label`). Rendered verbatim as native `<text>`
+  with `parse_math=False`.
+- **Per-series `kind` / `type`**:
+  - `"line"` (`curve`, `xy`, `折线`, `曲线`): continuous or dashed/marked 2D curves.
+  - `"sticks"` (`stick`, `stem`, `stems`, `vlines`, `impulse`, `竖线`, `谱线`):
+    vertical peak sticks measured at subpixel `x`-centroid and subpixel top edge `y`,
+    redrawn as vertical vector lines from baseline to `(x, y)`.
+  - `"bar"` (`bars`, `column`, `竖棒`, `柱状图`): filled vertical rectangular bars.
+- **Colors**: `#RRGGBB`, `#RGB`, `[r, g, b]`, `rgb(...)`, Matplotlib/CSS names,
+  and common Chinese color names. Declared hex colors are preserved verbatim in
+  `figure.svg`.
+- **Optional plot ROI**: `plot`, `plot_box`, `plot_bbox`, `plot_rect`, `axes_box`,
+  `bbox`, `roi`. Omitting it triggers automatic 4-spine boxed, 2-spine L-shaped,
+  or gray-panel plot detection.
+- **Automatic in-plot legend masking**: framed and frameless in-plot legends
+  (vertical, horizontal `ncol >= 2`, or single-series) are automatically detected
+  and excluded from data extraction without masking real curves or sticks.
 
 ## 2. Explicit `digitize-input/1` Override Schema
 
-When a chart needs explicit pixel-level ROI, tick anchors, stroke tolerances,
-bar baseline pixels, or legend exclusion boxes, pass `"schema": "digitize-input/1"`:
+When an edge-case chart requires explicit pixel ROI, tick anchors, custom RGB
+tolerances, or manual `exclusions`, pass `"schema": "digitize-input/1"`:
 
 ```json
 {
@@ -91,7 +90,3 @@ bar baseline pixels, or legend exclusion boxes, pass `"schema": "digitize-input/
   }
 }
 ```
-
-When an input envelope wraps `digitizer_input` alongside root `case_id` and
-`output_contract`, `digitize.py` preserves `output_contract` verbatim in
-`result.json` and stops if root and inner `case_id` conflict.

@@ -573,6 +573,425 @@ class DigitizeTests(unittest.TestCase):
             self.assertIn('data-series-0-object-0', svg)
             self.assertIn('data-series-1-object-3', svg)
 
+    def _assert_official_svg(self, svg_path, meta, by_series):
+        import re
+        import xml.etree.ElementTree as ET
+        import numpy as np
+
+        txt = svg_path.read_text(encoding='utf-8')
+        root = ET.fromstring(txt)
+        tags = {e.tag.rsplit('}', 1)[-1] for e in root.iter()}
+        self.assertNotIn('image', tags)
+        self.assertNotIn('foreignObject', tags)
+        texts = [''.join(e.itertext()).strip() for e in root.iter() if e.tag.rsplit('}', 1)[-1] == 'text']
+        for req in (meta.get('xlabel'), meta.get('ylabel'), meta.get('title')):
+            if req:
+                self.assertIn(req, texts, f'Missing SVG <text>: {req!r}')
+        for s in meta['series']:
+            self.assertIn(s['name'], texts, f'Missing legend label: {s["name"]!r}')
+            self.assertIn(s['color'].lower(), txt.lower(), f'Missing series color: {s["color"]}')
+        num_texts = [float(t) for t in texts if re.fullmatch(r'[+-]?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?', t)]
+        for tv in meta.get('x_ticks', []):
+            self.assertTrue(any(abs(nt - float(tv)) < 1e-6 for nt in num_texts), f'Missing x_tick {tv}')
+        for tv in meta.get('y_ticks', []):
+            self.assertTrue(any(abs(nt - float(tv)) < 1e-6 for nt in num_texts), f'Missing y_tick {tv}')
+        if meta.get('y_ticks') == []:
+            # When y_ticks is explicitly empty, ensure no fake y-tick numbers were injected
+            self.assertEqual(len(num_texts), len(meta.get('x_ticks', [])))
+        # Verify SVG y-axis is upright (higher data y -> smaller SVG pixel y -> negative correlation)
+        for idx, s in enumerate(meta['series']):
+            if s.get('kind', 'line') != 'line':
+                continue
+            pts_data = by_series.get(s['name'], [])
+            if len(pts_data) < 5:
+                continue
+            ys_d = np.array([p[1] for p in pts_data])
+            if ys_d.max() - ys_d.min() < 1e-6:
+                continue
+            svg_pts = []
+            for e in root.iter():
+                if e.attrib.get('id', '').startswith(f'data-series-{idx}-object-'):
+                    for pe in e.iter():
+                        if pe.tag.rsplit('}', 1)[-1] == 'path' and 'd' in pe.attrib:
+                            pairs = re.findall(r'[ML]\s*([+-]?[0-9.]+)\s+([+-]?[0-9.]+)', pe.attrib['d'])
+                            svg_pts.extend([(float(a), float(b)) for a, b in pairs])
+            if len(svg_pts) == len(pts_data):
+                svg_ys = np.array([p[1] for p in svg_pts])
+                corr = float(np.corrcoef(ys_d, svg_ys)[0, 1])
+                self.assertLess(corr, -0.95, f'Inverted SVG y-orientation for {s["name"]}: corr={corr:.3f}')
+
+    def test_s05_official_margins_legend_grid_2series_png(self):
+        """Official Topic #228 meta.json with default 5% matplotlib margins, framed legend, dashed grid."""
+        import numpy as np
+        plt = _make_mpl_fig()
+        with tempfile.TemporaryDirectory(prefix='s05-arch1-') as tmp:
+            d = Path(tmp)
+            ip, mp, op = runtime_paths(d)
+            fig, ax = plt.subplots(figsize=(6.2, 4.2), dpi=100)
+            x1 = np.linspace(0, 158, 200)
+            y1 = 3.92 - 0.0022 * x1 - 0.85 * np.exp((x1 - 158) / 8.0)
+            x2 = np.linspace(0, 122, 160)
+            y2 = 3.78 - 0.0030 * x2 - 0.78 * np.exp((x2 - 122) / 7.0)
+            ax.plot(x1, y1, color='#1f77b4', linewidth=1.8, label='0.1 C')
+            ax.plot(x2, y2, color='#ff7f0e', linewidth=1.8, label='1 C')
+            # Deliberately NO set_xlim/set_ylim -> matplotlib default 5% margins!
+            ax.set_xticks([0, 40, 80, 120, 160])
+            ax.set_yticks([2.5, 3.0, 3.5, 4.0])
+            ax.set_xlabel('Specific capacity (mAh g\u207b\u00b9)')
+            ax.set_ylabel('Voltage (V)')
+            ax.set_title('Rate Capability')
+            ax.grid(True, linestyle='--', alpha=0.4)
+            ax.legend(loc='lower left')
+            fig.tight_layout()
+            fig.savefig(ip, dpi=100)
+            plt.close(fig)
+
+            meta = {
+                'x_ticks': [0, 40, 80, 120, 160],
+                'y_ticks': [2.5, 3.0, 3.5, 4.0],
+                'y_scale': 'linear',
+                'xlabel': 'Specific capacity (mAh g\u207b\u00b9)',
+                'ylabel': 'Voltage (V)',
+                'title': 'Rate Capability',
+                'series': [
+                    {'name': '0.1 C', 'color': '#1f77b4', 'kind': 'line'},
+                    {'name': '1 C', 'color': '#ff7f0e', 'kind': 'line'},
+                ],
+            }
+            mp.write_text(json.dumps(meta, ensure_ascii=False), encoding='utf-8')
+            self.assertEqual(digitize.execute(ip, mp, op), 0)
+            self.assertFalse((op / 'preview.png').exists())
+            rep = json.loads((op / 'result.json').read_text(encoding='utf-8'))
+            self.assertEqual(rep['calibration']['x']['calibration_source'], 'tick_mark_detection')
+            self.assertEqual(rep['calibration']['y']['calibration_source'], 'tick_mark_detection')
+            self.assertGreaterEqual(len(rep['auto_legend_boxes']), 1)
+
+            header, by_s = _read_csv_by_series(op / 'data.csv')
+            self.assertEqual(header, ['series', 'x', 'y'])
+            for name, gx, gy in (('0.1 C', x1, y1), ('1 C', x2, y2)):
+                pts = by_s[name]
+                rx = np.array([p[0] for p in pts])
+                ry = np.array([p[1] for p in pts])
+                mask = (rx >= gx.min() + 1.0) & (rx <= gx.max() - 1.0)
+                errs = np.abs(ry[mask] - np.interp(rx[mask], gx, gy))
+                self.assertLess(float(errs.mean()), 0.025 * 1.5, f'{name} MAE > 2.5%')
+                self.assertLess(float(errs.max()), 0.15, f'{name} legend spike detected')
+            self._assert_official_svg(op / 'figure.svg', meta, by_s)
+
+    def test_s05_official_log10_2series_margins_legend(self):
+        """Log10 y-axis 2-series line chart with minor ticks, margins, and in-plot legend."""
+        import numpy as np
+        plt = _make_mpl_fig()
+        with tempfile.TemporaryDirectory(prefix='s05-arch2-') as tmp:
+            d = Path(tmp)
+            ip, mp, op = runtime_paths(d)
+            fig, ax = plt.subplots(figsize=(6.2, 4.2), dpi=100)
+            x = np.linspace(0, 50, 150)
+            y1 = 0.03 * (10.0 ** (0.065 * x))
+            y2 = 60.0 * (10.0 ** (-0.055 * x))
+            ax.semilogy(x, y1, color='#1f77b4', linewidth=1.8, label='Growth')
+            ax.semilogy(x, y2, color='#d62728', linewidth=1.8, label='Decay')
+            ax.set_xticks([0, 10, 20, 30, 40, 50])
+            ax.set_yticks([0.01, 0.1, 1, 10, 100])
+            ax.set_xlabel('Time (min)')
+            ax.set_ylabel('Intensity (a.u.)')
+            ax.set_title('Log Kinetics')
+            ax.legend(loc='upper center')
+            fig.tight_layout()
+            fig.savefig(ip, dpi=100)
+            plt.close(fig)
+
+            meta = {
+                'x_ticks': [0, 10, 20, 30, 40, 50],
+                'y_ticks': [0.01, 0.1, 1, 10, 100],
+                'y_scale': 'log',
+                'xlabel': 'Time (min)',
+                'ylabel': 'Intensity (a.u.)',
+                'title': 'Log Kinetics',
+                'series': [
+                    {'name': 'Growth', 'color': '#1f77b4', 'kind': 'line'},
+                    {'name': 'Decay', 'color': '#d62728', 'kind': 'line'},
+                ],
+            }
+            mp.write_text(json.dumps(meta), encoding='utf-8')
+            self.assertEqual(digitize.execute(ip, mp, op), 0)
+            rep = json.loads((op / 'result.json').read_text(encoding='utf-8'))
+            self.assertEqual(rep['calibration']['y']['calibration_source'], 'tick_mark_detection')
+            _, by_s = _read_csv_by_series(op / 'data.csv')
+            for name, gy in (('Growth', y1), ('Decay', y2)):
+                pts = by_s[name]
+                rx = np.array([p[0] for p in pts])
+                ry = np.array([p[1] for p in pts])
+                mask = (rx >= 0.5) & (rx <= 49.5)
+                lmae = float(np.mean(np.abs(np.log10(ry[mask]) - np.interp(rx[mask], x, np.log10(gy)))))
+                self.assertLess(lmae, 0.06, f'{name} log10 MAE too high: {lmae}')
+            self._assert_official_svg(op / 'figure.svg', meta, by_s)
+
+    def test_s05_official_sticks_empty_yticks_2series(self):
+        """Sticks chart with y_ticks: [] (box height ratio [0, 1]), 2 XRD stick series, and legend."""
+        plt = _make_mpl_fig()
+        with tempfile.TemporaryDirectory(prefix='s05-arch3-') as tmp:
+            d = Path(tmp)
+            ip, mp, op = runtime_paths(d)
+            fig, ax = plt.subplots(figsize=(6.2, 4.2), dpi=100)
+            s1 = [(18.5, 0.35), (27.2, 0.92), (38.0, 0.55), (49.5, 0.70), (62.0, 0.28)]
+            s2 = [(22.0, 0.60), (33.4, 0.45), (44.1, 0.85), (56.8, 0.40)]
+            ax.vlines([p[0] for p in s1], 0, [p[1] for p in s1], colors='#1f77b4', linewidth=1.8, label='Phase A')
+            ax.vlines([p[0] for p in s2], 0, [p[1] for p in s2], colors='#ff7f0e', linewidth=1.8, label='Phase B')
+            ax.set_xlim(10, 70)
+            ax.set_ylim(0, 1)
+            ax.set_xticks([10, 20, 30, 40, 50, 60, 70])
+            ax.set_yticks([])
+            ax.set_xlabel('2theta (deg)')
+            ax.set_ylabel('Relative Intensity')
+            ax.set_title('XRD Reference')
+            ax.legend(loc='upper right')
+            fig.tight_layout()
+            fig.savefig(ip, dpi=100)
+            plt.close(fig)
+
+            meta = {
+                'x_ticks': [10, 20, 30, 40, 50, 60, 70],
+                'y_ticks': [],
+                'y_scale': 'linear',
+                'xlabel': '2theta (deg)',
+                'ylabel': 'Relative Intensity',
+                'title': 'XRD Reference',
+                'series': [
+                    {'name': 'Phase A', 'color': '#1f77b4', 'kind': 'sticks'},
+                    {'name': 'Phase B', 'color': '#ff7f0e', 'kind': 'sticks'},
+                ],
+            }
+            mp.write_text(json.dumps(meta), encoding='utf-8')
+            self.assertEqual(digitize.execute(ip, mp, op), 0)
+            rep = json.loads((op / 'result.json').read_text(encoding='utf-8'))
+            self.assertEqual(rep['calibration']['y']['type'], 'height')
+            _, by_s = _read_csv_by_series(op / 'data.csv')
+            for name, peaks in (('Phase A', s1), ('Phase B', s2)):
+                rec = by_s[name]
+                self.assertEqual(len(rec), len(peaks))
+                for (rx, ry), (gx, gy) in zip(rec, peaks):
+                    self.assertLess(abs(rx - gx), 0.015 * 60.0)
+                    self.assertLess(abs(ry - gy), 0.03)
+            self._assert_official_svg(op / 'figure.svg', meta, by_s)
+
+    def test_s05_official_lowres_jpeg_q70_lshape_2curves(self):
+        """Low-res JPEG (quality=70, dpi=80) L-shaped open-axis 2-curve chart with legend."""
+        import numpy as np
+        plt = _make_mpl_fig()
+        with tempfile.TemporaryDirectory(prefix='s05-arch4-') as tmp:
+            d = Path(tmp)
+            ip = d / 'input' / 'chart.jpg'
+            ip.parent.mkdir()
+            mp = d / 'input' / 'meta.json'
+            op = d / 'out'
+            fig, ax = plt.subplots(figsize=(6.2, 4.2), dpi=80)
+            x = np.linspace(0, 100, 120)
+            y1 = 20.0 + 60.0 * np.sin(x * np.pi / 120.0)
+            y2 = 75.0 - 0.5 * x + 8.0 * np.cos(x * np.pi / 35.0)
+            ax.plot(x, y1, color='#2ca02c', linewidth=1.8, label='Sample 1')
+            ax.plot(x, y2, color='#9467bd', linewidth=1.8, label='Sample 2')
+            ax.spines['top'].set_visible(False)
+            ax.spines['right'].set_visible(False)
+            ax.set_xticks([0, 20, 40, 60, 80, 100])
+            ax.set_yticks([0, 20, 40, 60, 80, 100])
+            ax.set_xlabel('Wavelength (nm)')
+            ax.set_ylabel('Transmittance (%)')
+            ax.legend(loc='lower right')
+            fig.tight_layout()
+            fig.savefig(ip, dpi=80, pil_kwargs={'quality': 70})
+            plt.close(fig)
+
+            meta = {
+                'x_ticks': [0, 20, 40, 60, 80, 100],
+                'y_ticks': [0, 20, 40, 60, 80, 100],
+                'y_scale': 'linear',
+                'xlabel': 'Wavelength (nm)',
+                'ylabel': 'Transmittance (%)',
+                'series': [
+                    {'name': 'Sample 1', 'color': '#2ca02c', 'kind': 'line'},
+                    {'name': 'Sample 2', 'color': '#9467bd', 'kind': 'line'},
+                ],
+            }
+            mp.write_text(json.dumps(meta), encoding='utf-8')
+            self.assertEqual(digitize.execute(ip, mp, op), 0)
+            rep = json.loads((op / 'result.json').read_text(encoding='utf-8'))
+            self.assertEqual(rep['plot_roi_info']['spines'], 'L')
+            self.assertGreaterEqual(len(rep['auto_legend_boxes']), 1)
+            _, by_s = _read_csv_by_series(op / 'data.csv')
+            for name, gy in (('Sample 1', y1), ('Sample 2', y2)):
+                pts = by_s[name]
+                rx = np.array([p[0] for p in pts])
+                ry = np.array([p[1] for p in pts])
+                mask = (rx >= 2.0) & (rx <= 98.0)
+                mae = float(np.mean(np.abs(ry[mask] - np.interp(rx[mask], x, gy))))
+                self.assertLess(mae, 1.5, f'{name} JPEG MAE too high: {mae}')
+            self._assert_official_svg(op / 'figure.svg', meta, by_s)
+
+    def test_s05_official_mixed_line_sticks_and_crossing_inward_ticks(self):
+        """Mixed line+sticks XRD (frameless legend) AND inward-tick sharp peak crossing black+red."""
+        import numpy as np
+        plt = _make_mpl_fig()
+        with tempfile.TemporaryDirectory(prefix='s05-arch5-') as tmp:
+            d = Path(tmp)
+            # Subcase A: Mixed line + sticks with y_ticks=[] and frameless legend
+            ip, mp, op = d / 'mix.png', d / 'mix.json', d / 'out_mix'
+            fig, ax = plt.subplots(figsize=(6.2, 4.2), dpi=100)
+            x = np.linspace(10, 80, 300)
+            y = 0.08 + 0.78 * np.exp(-((x - 28.5) / 1.4) ** 2) + 0.52 * np.exp(-((x - 47.3) / 1.8) ** 2)
+            peaks = [(28.5, 0.85), (47.3, 0.55)]
+            ax.plot(x, y, color='#1f77b4', linewidth=1.6, label='Experimental')
+            ax.vlines([p[0] for p in peaks], 0, [p[1] for p in peaks], colors='#d62728', linewidth=1.6, label='Reference')
+            ax.set_xlim(10, 80)
+            ax.set_ylim(0, 1)
+            ax.set_xticks([10, 20, 30, 40, 50, 60, 70, 80])
+            ax.set_yticks([])
+            ax.set_xlabel('2theta (deg)')
+            ax.set_ylabel('Normalized Intensity')
+            ax.legend(frameon=False, loc='upper right')
+            fig.tight_layout()
+            fig.savefig(ip, dpi=100)
+            plt.close(fig)
+            meta_mix = {
+                'x_ticks': [10, 20, 30, 40, 50, 60, 70, 80],
+                'y_ticks': [],
+                'y_scale': 'linear',
+                'xlabel': '2theta (deg)',
+                'ylabel': 'Normalized Intensity',
+                'series': [
+                    {'name': 'Experimental', 'color': '#1f77b4', 'kind': 'line'},
+                    {'name': 'Reference', 'color': '#d62728', 'kind': 'sticks'},
+                ],
+            }
+            mp.write_text(json.dumps(meta_mix), encoding='utf-8')
+            self.assertEqual(digitize.execute(ip, mp, op), 0)
+            _, by_mix = _read_csv_by_series(op / 'data.csv')
+            rx = np.array([p[0] for p in by_mix['Experimental']])
+            ry = np.array([p[1] for p in by_mix['Experimental']])
+            self.assertLess(float(np.mean(np.abs(ry - np.interp(rx, x, y)))), 0.02)
+            self.assertEqual(len(by_mix['Reference']), 2)
+            for (sx, sy), (gx, gy) in zip(by_mix['Reference'], peaks):
+                self.assertLess(abs(sx - gx), 1.0)
+                self.assertLess(abs(sy - gy), 0.03)
+            self._assert_official_svg(op / 'figure.svg', meta_mix, by_mix)
+
+            # Subcase B: Sharp peaks + crossing curves + inward ticks + black curve
+            ip2, mp2, op2 = d / 'cross.png', d / 'cross.json', d / 'out_cross'
+            fig, ax = plt.subplots(figsize=(6.2, 4.2), dpi=100)
+            xc = np.linspace(0, 10, 250)
+            y1 = 0.2 + 0.7 * np.exp(-((xc - 3.5) / 0.35) ** 2) + 0.4 * np.exp(-((xc - 7.5) / 0.5) ** 2)
+            y2 = 0.85 - 0.06 * xc
+            ax.plot(xc, y1, color='#000000', linewidth=1.8, label='Black Peak')
+            ax.plot(xc, y2, color='#d62728', linewidth=1.8, label='Red Trend')
+            ax.tick_params(direction='in')
+            ax.set_xticks([0, 2, 4, 6, 8, 10])
+            ax.set_yticks([0.0, 0.2, 0.4, 0.6, 0.8, 1.0])
+            ax.set_xlabel('Energy (eV)')
+            ax.set_ylabel('Absorbance')
+            ax.legend(loc='upper right')
+            fig.tight_layout()
+            fig.savefig(ip2, dpi=100)
+            plt.close(fig)
+            meta_cross = {
+                'x_ticks': [0, 2, 4, 6, 8, 10],
+                'y_ticks': [0.0, 0.2, 0.4, 0.6, 0.8, 1.0],
+                'y_scale': 'linear',
+                'xlabel': 'Energy (eV)',
+                'ylabel': 'Absorbance',
+                'series': [
+                    {'name': 'Black Peak', 'color': '#000000', 'kind': 'line'},
+                    {'name': 'Red Trend', 'color': '#d62728', 'kind': 'line'},
+                ],
+            }
+            mp2.write_text(json.dumps(meta_cross), encoding='utf-8')
+            self.assertEqual(digitize.execute(ip2, mp2, op2), 0)
+            rep2 = json.loads((op2 / 'result.json').read_text(encoding='utf-8'))
+            self.assertEqual(rep2['calibration']['x']['calibration_source'], 'tick_mark_detection')
+            self.assertEqual(rep2['calibration']['y']['calibration_source'], 'tick_mark_detection')
+            _, by_c = _read_csv_by_series(op2 / 'data.csv')
+            for name, gy in (('Black Peak', y1), ('Red Trend', y2)):
+                pts = by_c[name]
+                rx2 = np.array([p[0] for p in pts])
+                ry2 = np.array([p[1] for p in pts])
+                mask = (rx2 >= 0.2) & (rx2 <= 9.8)
+                self.assertLess(float(np.mean(np.abs(ry2[mask] - np.interp(rx2[mask], xc, gy)))), 0.025)
+            self._assert_official_svg(op2 / 'figure.svg', meta_cross, by_c)
+
+    def test_s05_official_jpeg_thin_sticks_and_seaborn_panel(self):
+        """JPEG q=70 thin sticks (y_ticks=[]) AND borderless gray-panel seaborn chart."""
+        import numpy as np
+        plt = _make_mpl_fig()
+        with tempfile.TemporaryDirectory(prefix='s05-arch6-') as tmp:
+            d = Path(tmp)
+            # Subcase A: JPEG q=70 thin sticks
+            ip = d / 'sticks.jpg'
+            mp = d / 'sticks.json'
+            op = d / 'out_sticks'
+            fig, ax = plt.subplots(figsize=(6.2, 4.2), dpi=85)
+            peaks = [(15.0, 0.42), (24.5, 0.95), (36.2, 0.63), (51.8, 0.78), (68.0, 0.31)]
+            ax.vlines([p[0] for p in peaks], 0, [p[1] for p in peaks], colors='#1f77b4', linewidth=1.2, label='MS Peaks')
+            ax.set_xlim(10, 80)
+            ax.set_ylim(0, 1)
+            ax.set_xticks([10, 20, 30, 40, 50, 60, 70, 80])
+            ax.set_yticks([])
+            ax.set_xlabel('m/z')
+            ax.set_ylabel('Rel Int')
+            ax.legend(loc='upper right')
+            fig.tight_layout()
+            fig.savefig(ip, dpi=85, pil_kwargs={'quality': 70})
+            plt.close(fig)
+            meta_st = {
+                'x_ticks': [10, 20, 30, 40, 50, 60, 70, 80],
+                'y_ticks': [],
+                'y_scale': 'linear',
+                'xlabel': 'm/z',
+                'ylabel': 'Rel Int',
+                'series': [{'name': 'MS Peaks', 'color': '#1f77b4', 'kind': 'sticks'}],
+            }
+            mp.write_text(json.dumps(meta_st), encoding='utf-8')
+            self.assertEqual(digitize.execute(ip, mp, op), 0)
+            _, by_st = _read_csv_by_series(op / 'data.csv')
+            self.assertEqual(len(by_st['MS Peaks']), 5)
+            for (rx, ry), (gx, gy) in zip(by_st['MS Peaks'], peaks):
+                self.assertLess(abs(rx - gx), 0.8)
+                self.assertLess(abs(ry - gy), 0.03)
+            self._assert_official_svg(op / 'figure.svg', meta_st, by_st)
+
+            # Subcase B: Borderless gray-panel seaborn style with white gridlines
+            ip2, mp2, op2 = d / 'sb.png', d / 'sb.json', d / 'out_sb'
+            fig, ax = plt.subplots(figsize=(6.0, 4.0), dpi=100)
+            ax.set_facecolor('#eaeaf2')
+            for sp in ax.spines.values():
+                sp.set_visible(False)
+            ax.grid(True, color='white', linewidth=1.0)
+            ax.tick_params(length=0)
+            xs = np.linspace(0, 10, 120)
+            ys = 20.0 + 6.0 * xs
+            ax.plot(xs, ys, color='#4c72b0', linewidth=2.0, label='Seaborn')
+            ax.set_xlim(0, 10)
+            ax.set_ylim(0, 100)
+            ax.set_xticks([0, 2, 4, 6, 8, 10])
+            ax.set_yticks([0, 20, 40, 60, 80, 100])
+            ax.set_xlabel('X')
+            ax.set_ylabel('Y')
+            fig.tight_layout()
+            fig.savefig(ip2, dpi=100)
+            plt.close(fig)
+            meta_sb = {
+                'x_ticks': [0, 2, 4, 6, 8, 10],
+                'y_ticks': [0, 20, 40, 60, 80, 100],
+                'y_scale': 'linear',
+                'xlabel': 'X',
+                'ylabel': 'Y',
+                'series': [{'name': 'Seaborn', 'color': '#4c72b0', 'kind': 'line'}],
+            }
+            mp2.write_text(json.dumps(meta_sb), encoding='utf-8')
+            self.assertEqual(digitize.execute(ip2, mp2, op2), 0)
+            _, by_sb = _read_csv_by_series(op2 / 'data.csv')
+            errs = [abs(y - (20.0 + 6.0 * x)) for x, y in by_sb['Seaborn'] if 0.5 <= x <= 9.5]
+            self.assertLess(sum(errs) / len(errs), 1.5)
+            self._assert_official_svg(op2 / 'figure.svg', meta_sb, by_sb)
+
 
 if __name__ == '__main__':
     unittest.main(verbosity=2)

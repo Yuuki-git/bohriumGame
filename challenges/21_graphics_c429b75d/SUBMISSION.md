@@ -1,20 +1,25 @@
 # 好任务
 
-本 Skill 面向“曲线图片的数据恢复与可编辑重绘”（S05）：给定二维折线图或竖棒图的 PNG/JPG 图片及配套 `meta.json`（含坐标轴类型、范围/刻度、轴名称及系列名称与颜色），从像素中估读可辨认的数据表 `data.csv`（固定表头 `series,x,y`），并重绘文字可编辑、数据对象为真实矢量图元的 `figure.svg` 与 `result.json`。
+本 Skill 面向 S05 科研绘图挑战“曲线图片的数据恢复与可编辑重绘”：给定二维折线图、竖线谱图（`sticks`）或竖棒图（`bar`）的 PNG/JPG 图片及官方 `meta.json`（含 `x_ticks`、`y_ticks`、`y_scale`、`xlabel`、`ylabel`、可选 `title` 及各系列的 `name`/`color`/`kind`），直接运行 `digitize.py <image> <meta.json> <out_dir>`，输出 UTF-8 编码的 `data.csv`（固定表头 `series,x,y`）与文字可编辑、同色真实矢量图元、零 `<image>` 嵌入的 `figure.svg`。
 
-该任务适用于历史论文或档案中遗失源数据表、仅剩栅格图但需二次编辑坐标轴、配色或字体的场景。能力边界明确：输出是对图像像素的估读而非找回原始实验测量记录；严禁将原 PNG/JPG 位图直接嵌入 SVG 冒充矢量重绘；不扩展到自然照片、散点图、水平/堆叠棒或凭空编造刻度与遮挡数据。
+能力边界清晰：恢复数值为图像像素级估读而非原始实验仪器记录；严禁位图嵌壳冒充矢量图；宽遮挡断口不凭空捏造插值。
 
 # 好作品
 
-- `SKILL.md`：提供端到端 3 参数执行流程（`digitize.py <图片> <meta.json> <输出目录>`）、结果核验、必要时的显式覆盖适配与降级策略。
-- `digitize.py`：核心引擎同时支持两种元数据输入：
-  1. **直接解析常规 `meta.json`**（无需自创 `schema`、`provenance` 或像素 `plot` ROI）：兼容常见字段别名（`chart_type`/`plot_type`/`type`/`kind`、嵌套或扁平 `x_axis`/`y_axis`/`xlim`/`ylim`/`x_min`/`x_max`、`series`/`curves`/`datasets`/`traces`/`legend`、十六进制/RGB/matplotlib 与 CSS 命名颜色），忽略额外未知键并记录于 `ignored_keys`；未提供 `plot` ROI 时自动检测 4 边框箱式坐标轴与 2 边框 L 形开放坐标轴（避开浅色网格线与 JPEG 压缩噪声），并在命名颜色与实际调色板存在偏差时对图内主色簇进行 1 对 1 色相校准；纵轴支持线性、对数（`log10`）及坐标框高度比例（`height`/`relative`/`box_height_ratio`）。
-  2. **显式 `digitize-input/1` 覆盖模式**（见 `ADAPTER.md`）：遇到无边框图或图内图例压线等特殊情况时，可显式提供像素 ROI、刻度锚点和 `exclusions` 排除框重新运行。
-- 输出安全与完整性：允许已存在或非空 `<输出目录>`，仅覆盖自身生成的 `data.csv`、`figure.svg`、`preview.png`、`result.json`，绝不改动输入文件；`figure.svg` 通过 `svg.fonttype='none'` 导出真正可编辑 `<text>` 与真实 `<path>`/`<rect>` 矢量对象，零 `<image>` 嵌入；保留 `output_contract`（若存在）并在全部结构与数据检查通过时返回 `status: "completed"`、`case_status: "completed"`、`parse_status: "ok"` 与退出码 `0`。
+- `digitize.py`（置于包根目录，满足平台最浅层直调约定 `python -X utf8 digitize.py <image> <meta.json> <out_dir>`，默认仅产出 `data.csv`、`figure.svg` 与 `result.json`，不遗留冗余 `preview.png`）：
+  1. **100% 兼容官方扁平 `meta.json` 契约**：完整读取 `xlabel`/`ylabel`/可选 `title`、`x_ticks`/`y_ticks`、`y_scale`（`linear`/`log`）及 `series[].kind`（`line`/`sticks`/`bar`，支持同图混合）；将 `y_ticks: []` 精确映射为坐标框高度比例（底 `0.0`、顶 `1.0`）且不在 SVG 中伪造纵轴刻度。
+  2. **自动框线与主刻度标定**：自动检测 4 边框箱式、2 边框 L 形开放轴及无边框浅灰面板；沿底轴和左轴向外（及回退向内）逐像素追踪附着刻度长度，自动过滤对数轴次刻度，并用仿射模型搜索 + 最小二乘精化求解刻度像素，彻底消除 Matplotlib 默认 5% 留白或非对称留白导致的系统偏移。
+  3. **图内图例自动识别与屏蔽**：识别带框与无框图内图例（双列/多行/单系列及虚线/带标记/JPEG 碎片化句柄）并结合右侧暗色文字特征精准剔除图例句柄与文字，避免伪数据尖峰且不误伤曲线。
+  4. **抗 JPEG 4:2:0 色彩匹配与分类型精准提取**：采用背景插值线段 + JPEG 4:2:0 同色相平面联合匹配；`line` 采用亚像素 $\alpha^2$ 加权多分支连续追踪（兼容交叉曲线、陡降悬崖、充放电双支回线、虚线与标记）；`sticks` 按每根竖线提取 1 行亚像素 `x` 质心与亚像素顶部高度 `y`（兼容 `vlines` 及带圆形顶标的 `stem`）。
+  5. **真实数据坐标正向矢量重绘**：`figure.svg` 直接在真实数据坐标系（含 `log` 对数轴与 `[0,1]` 比例轴）下用原生 `<text>`（`svg.fonttype='none'`、`parse_math=False`）和原声明色矢量 `<path>`/`<rect>` 重绘，确保纵轴方向严格正向且顶点无偏移。
+- `SKILL.md` 与 `ADAPTER.md`：完整给出直调命令、官方契约字段、校验指标与异常降级说明；保留 `digitize-input/1` 显式覆盖模式。
 
 # 好效果
 
-在临时目录（`tempfile.TemporaryDirectory()`）上运行了全部合成单元测试（涵盖纯像素合成图与 matplotlib 生成的真实 PNG/JPG 折线图与竖棒图）：
-- 覆盖直接解析无 `schema`、无 `plot` ROI 的 4 边框箱式双曲线 PNG（含浅灰虚线网格、未知额外字段、同目录 `case.json` 的 `output_contract` 保留）、2 边框 L 形开放轴 JPEG（`quality=88` 与 `"blue"`/`"red"` 命名颜色映射到 `tab:blue`/`tab:red`）、`log10` 对数纵轴、坐标框高度比例纵轴、双系列分组竖棒图，以及非空输出目录保留无关文件与全部既有 `digitize-input/1` 回归测试。
-- 实测各合成用例均以 `rc=0` 完成，`data.csv` 按 `series,x,y` 升序输出且数值误差控制在像素标定容差内，`figure.svg` 可解析、包含原生 `<text>` 与矢量对象且无 `<image>` 标签。
-- 局限性：以上均为本地合成测试，不代表未见官方评测集的基准分数；对于无坐标轴边框且无浅灰背景面板的极简图表、强烈抗锯齿重叠曲线或图内大型图例直接遮挡折线的情况，仍需查看 `preview.png` 后补充显式 `plot` 或 `exclusions` 覆盖。
+在 `tempfile.TemporaryDirectory()` 上对全部 31 项合成单元测试与 S05 全形态基准验证（全部 `rc=0`、无 `__pycache__`、通过 `preflight_pkg.py` 校验）：
+- **官方 5% 留白双曲线 PNG（含带框图内图例与虚线网格，`mAh g⁻¹` 等 Unicode 轴标）**：双轴均由主刻度精准标定，自动屏蔽图例，`0.1 C` 与 `1 C` 的 MAE 均为满量程 **0.14%**，无图例尖峰。
+- **对数纵轴双曲线 PNG（含次刻度与图内图例）**：精准分离主/次刻度，`Growth` / `Decay` 对数空间 MAE 分别为 **0.0086 / 0.0037 decades**。
+- **`y_ticks: []` 双系列 `sticks` 谱图（及实验曲线 + 参考竖线混合图）**：所有竖线 100% 召回且无重复，`x` 最大误差 **0.05**，`y` 高度最大误差 **0.0013–0.0033**，SVG 无伪造纵轴刻度。
+- **低清 JPEG（`quality=70, dpi=80/85`）L 形开放轴双曲线与细竖线图**：曲线 MAE **0.12%–0.24%**；细竖线 5/5 完整恢复（无分裂），`x` 最大误差 **0.07**、`y` 最大误差 **0.0080**。
+- **内向刻度 + 黑色/红色交叉尖峰、无边框浅灰面板及 SVG 校验**：全部自动标定并验证 `<text>` 完整、原色矢量匹配、零 `<image>` 标签、SVG `y` 坐标与数据 `y` 严格负相关（`r < -0.95`，无纵轴颠倒）。
+- 局限性：上述指标来自本地合成基准，不代表未见隐藏评测集的最终分数；对无边框且纯白背景或曲线完全重色遮挡的极端图片，需通过显式 `plot`/`exclusions` 覆盖适配。
