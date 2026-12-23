@@ -1,761 +1,549 @@
-"""Bounded, deterministic microscopy primitives with flexible OME-XML & sidecar support."""
+"""Microscopy TIFF/OME-XML/sidecar reader, LUT normalization, and scale-bar utilities.
+
+Uses only Python stdlib, Pillow (PIL.Image), and NumPy (no tifffile or scikit-image).
+"""
 import sys
 sys.dont_write_bytecode = True
 
-import hashlib
+import html
 import json
 import math
 from pathlib import Path
 import xml.etree.ElementTree as ET
 
-
-class Blocked(ValueError):
-    """Required metadata, mapping or supported operation is unavailable."""
-
-
-def require(condition, message):
-    if not condition:
-        raise Blocked(message)
-
-
-def sha(path):
-    h = hashlib.sha256()
-    with Path(path).open('rb') as stream:
-        for chunk in iter(lambda: stream.read(1024 * 1024), b''):
-            h.update(chunk)
-    return h.hexdigest()
-
-
-def source(root, name):
-    p = Path(name)
-    p = p.resolve() if p.is_absolute() else (Path(root) / p).resolve()
-    require(p.is_relative_to(Path(root).resolve()), f'Input path escapes input root: {name}')
-    require(p.is_file(), f'Missing input file: {p}')
-    return p
-
-
-def read_json(path):
-    def pairs(items):
-        d = {}
-        for key, value in items:
-            require(key not in d, f'Duplicate JSON key {key!r} in {path}')
-            d[key] = value
-        return d
-    try:
-        return json.loads(Path(path).read_text(encoding='utf-8-sig'),
-                          object_pairs_hook=pairs,
-                          parse_constant=lambda x: (_ for _ in ()).throw(Blocked(f'Nonfinite JSON: {x}')))
-    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
-        raise Blocked(f'Unreadable JSON {path}: {exc}') from exc
-
-
-def number(value, name, positive=False):
-    require(isinstance(value, (int, float)) and not isinstance(value, bool)
-            and math.isfinite(value), f'{name} must be finite numeric')
-    require(not positive or value > 0, f'{name} must be positive')
-    return float(value)
+import numpy as np
+from PIL import Image
 
 
 _UNIT_TO_UM = {
-    'um': 1.0, 'µm': 1.0, 'μm': 1.0, 'micrometer': 1.0, 'micrometers': 1.0,
-    'micrometre': 1.0, 'micrometres': 1.0, 'micron': 1.0, 'microns': 1.0,
-    'nm': 0.001, 'nanometer': 0.001, 'nanometers': 0.001, 'nanometre': 0.001, 'nanometres': 0.001,
-    'pm': 0.000001, 'picometer': 0.000001, 'picometers': 0.000001,
-    'mm': 1000.0, 'millimeter': 1000.0, 'millimeters': 1000.0, 'millimetre': 1000.0, 'millimetres': 1000.0,
-    'cm': 10000.0, 'centimeter': 10000.0, 'centimeters': 10000.0, 'centimetre': 10000.0, 'centimetres': 10000.0,
-    'm': 1e6, 'meter': 1e6, 'meters': 1e6, 'metre': 1e6, 'metres': 1e6,
-    'å': 0.0001, 'Å': 0.0001, 'angstrom': 0.0001, 'angstroms': 0.0001,
+    'um': 1.0,
+    '\u00b5m': 1.0,  # micro sign µm
+    '\u03bcm': 1.0,  # Greek small letter mu μm
+    'micrometer': 1.0,
+    'micrometers': 1.0,
+    'micrometre': 1.0,
+    'micrometres': 1.0,
+    'micron': 1.0,
+    'microns': 1.0,
+    'nm': 1e-3,
+    'nanometer': 1e-3,
+    'nanometers': 1e-3,
+    'nanometre': 1e-3,
+    'nanometres': 1e-3,
+    'mm': 1e3,
+    'millimeter': 1e3,
+    'millimeters': 1e3,
+    'millimetre': 1e3,
+    'millimetres': 1e3,
+    'cm': 1e4,
+    'centimeter': 1e4,
+    'centimeters': 1e4,
+    'centimetre': 1e4,
+    'centimetres': 1e4,
+    'm': 1e6,
+    'meter': 1e6,
+    'meters': 1e6,
+    'metre': 1e6,
+    'metres': 1e6,
 }
 
 
-def canonical_unit(unit):
-    if not isinstance(unit, str):
-        return unit
-    s = unit.strip()
-    if s in _UNIT_TO_UM:
-        return s
-    low = s.lower()
-    if low in _UNIT_TO_UM:
-        return low
-    return s
+def _clean_float(val: float) -> float:
+    """Remove trailing binary floating-point noise while keeping full precision."""
+    return float(f'{val:.12g}')
 
 
-def um(value, unit):
-    u = canonical_unit(unit)
-    require(u in _UNIT_TO_UM, f'Unknown physical unit: {unit!r}')
-    return number(value, 'physical size', True) * _UNIT_TO_UM[u]
-
-
-def calibrated(meta):
-    require(isinstance(meta, dict), 'Metadata must be an object')
-    require('physical_pixel_size' in meta and 'bit_depth' in meta and 'planes' in meta,
-            'Metadata needs physical_pixel_size, bit_depth, planes')
-    p = meta['physical_pixel_size']
-    require(isinstance(p, dict), 'physical_pixel_size must be an object')
-    x = um(p['x'], p.get('unit_x', p.get('unit')))
-    y = um(p['y'], p.get('unit_y', p.get('unit')))
-    bits = meta['bit_depth']
-    require(type(bits) is int and 1 <= bits <= 16, 'Meaningful bit_depth must be integer 1..16')
-    return x, y, bits
-
-
-def _iter_meta_dicts(meta):
-    """Yield meta and known nested metadata dicts for flexible organizer lookup."""
-    if not isinstance(meta, dict):
-        return
-    yield meta
-    for k in ('metadata', 'pixels', 'Pixels', 'calibration', 'microscope', 'acquisition', 'image', 'physical'):
-        sub = meta.get(k)
-        if isinstance(sub, dict):
-            yield sub
-
-
-def extract_pixel_size(meta):
-    """Extract canonical physical_pixel_size dict from flexible organizer metadata."""
-    if not isinstance(meta, dict):
-        return None
-    for d in _iter_meta_dicts(meta):
-        # 1. Canonical physical_pixel_size dict
-        pps = d.get('physical_pixel_size')
-        if isinstance(pps, dict) and 'x' in pps:
-            ux = pps.get('unit_x', pps.get('unit', d.get('pixel_size_unit', d.get('unit'))))
-            uy = pps.get('unit_y', pps.get('unit', ux))
-            vy = pps.get('y', pps['x'])
-            if ux is not None and uy is not None:
-                return {'x': number(pps['x'], 'pixel_size x', True),
-                        'y': number(vy, 'pixel_size y', True),
-                        'unit_x': str(ux), 'unit_y': str(uy)}
-        # 2. OME-style PhysicalSizeX / PhysicalSizeY
-        if 'PhysicalSizeX' in d or 'physical_size_x' in d:
-            vx = d.get('PhysicalSizeX', d.get('physical_size_x'))
-            vy = d.get('PhysicalSizeY', d.get('physical_size_y', vx))
-            ux = d.get('PhysicalSizeXUnit', d.get('physical_size_x_unit',
-                       d.get('PhysicalSizeUnit', d.get('pixel_size_unit', d.get('unit', 'µm')))))
-            uy = d.get('PhysicalSizeYUnit', d.get('physical_size_y_unit', ux))
-            if vx is not None:
-                return {'x': number(float(vx), 'PhysicalSizeX', True),
-                        'y': number(float(vy), 'PhysicalSizeY', True),
-                        'unit_x': str(ux), 'unit_y': str(uy)}
-        # 3. Unit-suffixed keys (um, nm, mm)
-        for suffix, unit in (
-            ('um', 'um'), ('µm', 'um'), ('μm', 'um'), ('micron', 'um'), ('microns', 'um'),
-            ('nm', 'nm'), ('mm', 'mm'), ('cm', 'cm'),
-        ):
-            kx = f'pixel_size_x_{suffix}'
-            ky = f'pixel_size_y_{suffix}'
-            if kx in d or ky in d:
-                vx = d.get(kx, d.get(ky))
-                vy = d.get(ky, vx)
-                return {'x': number(float(vx), kx, True), 'y': number(float(vy), ky, True), 'unit': unit}
-            for key in (f'pixel_size_{suffix}', f'{suffix}_per_pixel', f'voxel_size_{suffix}',
-                        f'spacing_{suffix}', f'pixel_spacing_{suffix}', f'physical_pixel_size_{suffix}'):
-                if key in d and d[key] is not None:
-                    val = d[key]
-                    if isinstance(val, (int, float)) and not isinstance(val, bool):
-                        v = number(val, key, True)
-                        return {'x': v, 'y': v, 'unit': unit}
-                    if isinstance(val, (list, tuple)) and len(val) >= 1:
-                        vx = number(val[0], key, True)
-                        vy = number(val[1] if len(val) >= 2 else val[0], key, True)
-                        return {'x': vx, 'y': vy, 'unit': unit}
-                    if isinstance(val, dict) and ('x' in val or 'dx' in val):
-                        vx = number(val.get('x', val.get('dx')), key, True)
-                        vy = number(val.get('y', val.get('dy', vx)), key, True)
-                        return {'x': vx, 'y': vy, 'unit': unit}
-        # 4. Generic pixel_size / pixel_spacing / voxel_size + sibling unit
-        for key in ('pixel_size', 'physical_pixel_size', 'pixel_spacing', 'voxel_size', 'spacing', 'resolution'):
-            if key not in d or d[key] is None:
-                continue
-            val = d[key]
-            sibling_unit = (d.get('pixel_size_unit') or d.get('physical_unit') or d.get('size_unit')
-                            or d.get('unit') or d.get('units'))
-            if isinstance(val, dict):
-                vx = val.get('x', val.get('dx', val.get('width', val.get('value', val.get('size')))))
-                vy = val.get('y', val.get('dy', val.get('height', vx)))
-                ux = val.get('unit_x', val.get('unit', val.get('units', sibling_unit)))
-                uy = val.get('unit_y', val.get('unit', val.get('units', ux)))
-                if vx is not None and ux is not None:
-                    return {'x': number(float(vx), key, True), 'y': number(float(vy), key, True),
-                            'unit_x': str(ux), 'unit_y': str(uy)}
-            elif isinstance(val, (int, float)) and not isinstance(val, bool) and sibling_unit is not None:
-                v = number(val, key, True)
-                return {'x': v, 'y': v, 'unit': str(sibling_unit)}
-            elif isinstance(val, (list, tuple)) and len(val) >= 1 and sibling_unit is not None:
-                vx = number(val[0], key, True)
-                vy = number(val[1] if len(val) >= 2 else val[0], key, True)
-                return {'x': vx, 'y': vy, 'unit': str(sibling_unit)}
-    return None
-
-
-def extract_bit_depth(meta, default=None):
-    """Extract meaningful integer bit depth 1..16 from flexible metadata."""
-    if not isinstance(meta, dict):
+def _ci_get(mapping: dict, *keys, default=None):
+    """Case-insensitive and underscore/hyphen-insensitive dictionary lookup."""
+    if not isinstance(mapping, dict):
         return default
-    for d in _iter_meta_dicts(meta):
-        for key in ('bit_depth', 'SignificantBits', 'significant_bits', 'effective_bit_depth',
-                    'effective_bits', 'bits_per_sample', 'BitsPerSample', 'bits',
-                    'dynamic_range_bits', 'sensor_bit_depth'):
-            if key in d and d[key] is not None:
-                val = d[key]
-                if isinstance(val, str) and val.strip().isdigit():
-                    val = int(val.strip())
-                require(type(val) is int and 1 <= val <= 16, 'Meaningful bit_depth must be integer 1..16')
-                return val
-        dtype = d.get('dtype') or d.get('Type') or d.get('pixel_type')
-        if isinstance(dtype, str):
-            low = dtype.strip().lower()
-            if low in ('uint16', 'u2', '16-bit', '16bit'):
-                return 16
-            if low in ('uint12', '12-bit', '12bit'):
-                return 12
+    lower_map = {}
+    norm_map = {}
+    for k, v in mapping.items():
+        ks = str(k)
+        kl = ks.lower()
+        kn = kl.replace('_', '').replace('-', '')
+        if kl not in lower_map:
+            lower_map[kl] = v
+        if kn not in norm_map:
+            norm_map[kn] = v
+    for key in keys:
+        kl = key.lower()
+        if kl in lower_map and lower_map[kl] is not None:
+            return lower_map[kl]
+        kn = kl.replace('_', '').replace('-', '')
+        if kn in norm_map and norm_map[kn] is not None:
+            return norm_map[kn]
     return default
 
 
-def _parse_int_page(val):
-    if isinstance(val, bool):
-        return None
-    if isinstance(val, int):
-        return val
-    if isinstance(val, str) and val.strip().isdigit():
-        return int(val.strip())
-    return None
-
-
-def extract_planes(meta, nframes=None):
-    """Extract canonical [{'page': int, 'channel': str, ...}] from flexible metadata."""
-    if not isinstance(meta, dict):
-        return None
-    for d in _iter_meta_dicts(meta):
-        for key in ('planes', 'channels', 'channel_names', 'channel_order', 'channel_list',
-                    'channel_map', 'plane_map', 'page_map'):
-            raw = d.get(key)
-            if raw is None:
-                continue
-            planes = []
-            if isinstance(raw, list) and raw:
-                if all(isinstance(item, str) and item.strip() for item in raw):
-                    planes = [{'page': i, 'channel': item.strip()} for i, item in enumerate(raw)]
-                elif all(isinstance(item, dict) for item in raw):
-                    for i, item in enumerate(raw):
-                        ch = (item.get('channel') or item.get('name') or item.get('id')
-                              or item.get('label') or item.get('marker') or item.get('fluor')
-                              or item.get('fluorophore'))
-                        if not isinstance(ch, str) or not ch.strip():
-                            continue
-                        pg = None
-                        for pk in ('page', 'ifd', 'index', 'page_index', 'channel_index', 'frame', 'slice', 'plane'):
-                            if pk in item and item[pk] is not None:
-                                pg = _parse_int_page(item[pk])
-                                break
-                        if pg is None:
-                            pg = i
-                        entry = {'page': pg, 'channel': ch.strip()}
-                        if 'sample_id' in item:
-                            entry['sample_id'] = item['sample_id']
-                        planes.append(entry)
-            elif isinstance(raw, dict) and raw:
-                # Could be {'DAPI': 0, 'GFP': 1} or {'0': 'DAPI', '1': 'GFP'} or {'DAPI': {'page': 0}}
-                keys_are_ints = all(_parse_int_page(k) is not None for k in raw)
-                if keys_are_ints:
-                    for k, v in raw.items():
-                        pg = _parse_int_page(k)
-                        ch = v.get('channel', v.get('name', v.get('id'))) if isinstance(v, dict) else v
-                        if isinstance(ch, str) and ch.strip():
-                            planes.append({'page': pg, 'channel': ch.strip()})
-                else:
-                    for i, (k, v) in enumerate(raw.items()):
-                        if not isinstance(k, str) or not k.strip():
-                            continue
-                        pg = _parse_int_page(v)
-                        if pg is None and isinstance(v, dict):
-                            for pk in ('page', 'ifd', 'index', 'page_index', 'channel_index', 'plane'):
-                                if pk in v and v[pk] is not None:
-                                    pg = _parse_int_page(v[pk])
-                                    break
-                        if pg is not None:
-                            planes.append({'page': pg, 'channel': k.strip()})
-            if planes:
-                # If all pages are 1..nframes and 0 is absent, normalize 1-based page indices.
-                if nframes is not None:
-                    pgs = [p['page'] for p in planes]
-                    if min(pgs) == 1 and max(pgs) == nframes and 0 not in pgs:
-                        for p in planes:
-                            p['page'] -= 1
-                planes.sort(key=lambda p: p['page'])
-                return planes
-    return None
-
-
-def normalize_sidecar_metadata(raw_meta, nframes=None, strict=True):
-    """Normalize local or organizer sidecar JSON into canonical metadata dict."""
-    require(isinstance(raw_meta, dict), 'Metadata must be an object')
-    if strict and {'physical_pixel_size', 'bit_depth', 'planes'} <= set(raw_meta):
-        return raw_meta
-    pps = extract_pixel_size(raw_meta)
-    bits = extract_bit_depth(raw_meta, default=None)
-    planes = extract_planes(raw_meta, nframes=nframes)
-    out = dict(raw_meta)
-    if pps is not None:
-        out['physical_pixel_size'] = pps
-    if bits is not None:
-        out['bit_depth'] = bits
-    if planes is not None:
-        out['planes'] = planes
-    return out
-
-
-def ome_metadata(xml, nframes=None):
-    """Single-file scalar-C OME, Z=T=1. Supports explicit TiffData or default sequential IFDs."""
-    require('<!DOCTYPE' not in xml.upper() and '<!ENTITY' not in xml.upper(),
-            'DTD/entities not accepted in OME-XML')
-    try:
-        root = ET.fromstring(xml)
-    except ET.ParseError as exc:
-        raise Blocked(f'Invalid OME XML: {exc}') from exc
-    local = lambda e: e.tag.split('}')[-1]
-    require(local(root) == 'OME', 'ImageDescription XML is not OME')
-    images = [e for e in root if local(e) == 'Image']
-    require(len(images) == 1, 'Multiple OME Images need runtime verified adaptation')
-    image = images[0]
-    pixels = [e for e in image if local(e) == 'Pixels']
-    require(len(pixels) == 1, 'OME requires one Pixels element')
-    px = pixels[0]
-    a = px.attrib
-    px_type = a.get('Type', 'uint16')
-    require(px_type.lower() == 'uint16', 'OME Type must be uint16')
-    size_z = int(a.get('SizeZ', '1'))
-    size_t = int(a.get('SizeT', '1'))
-    require(size_z == 1 and size_t == 1,
-            'OME Z/T >1 requires explicit runtime plane adaptation; no silent projection')
-    dim_order = a.get('DimensionOrder', 'XYCZT')
-    require(dim_order in ('XYZCT', 'XYZTC', 'XYCZT', 'XYCTZ', 'XYTCZ', 'XYTZC'),
-            'Invalid OME DimensionOrder')
-    channels = [e for e in px if local(e) == 'Channel']
-    size_c = int(a.get('SizeC', str(len(channels))))
-    if channels:
-        require(len(channels) == size_c, 'OME scalar channel count mismatch')
-        names = [e.attrib.get('Name') or e.attrib.get('Fluor') or e.attrib.get('ID') for e in channels]
-        require(all(names) and len(set(names)) == len(names), 'Ambiguous OME channel names')
-        require(all(int(e.attrib.get('SamplesPerPixel', '1')) == 1 for e in channels),
-                'OME packed RGB channels not supported')
+def parse_physical_size_um(value, unit=None) -> float:
+    """Convert a physical pixel size value and unit into micrometers."""
+    val = float(value)
+    if not math.isfinite(val) or val <= 0:
+        raise ValueError(f'Invalid positive physical pixel size: {value!r}')
+    if unit is None or str(unit).strip() == '':
+        unit_str = '\u00b5m'
     else:
-        require(size_c > 0, 'OME has no channels')
-        names = [f'Channel_{i}' for i in range(size_c)]
-    planes = []
-    td = [e for e in px if local(e) == 'TiffData']
-    if td:
-        for element in td:
-            for child in element:
-                if local(child) == 'UUID' and child.attrib.get('FileName'):
-                    raise Blocked('External UUID OME references require runtime adaptation')
-                elif local(child) != 'UUID':
-                    raise Blocked('External UUID OME references require runtime adaptation')
-            d = element.attrib
-            require(int(d.get('FirstZ', 0)) == 0 and int(d.get('FirstT', 0)) == 0,
-                    'OME FirstZ/FirstT must be zero')
-            start = int(d.get('IFD', d.get('FirstC', 0)))
-            first = int(d.get('FirstC', 0))
-            count = int(d.get('PlaneCount', 1 if ('IFD' in d or 'FirstC' in d) else len(names)))
-            require(start >= 0 and first >= 0 and count > 0 and first + count <= len(names),
-                    'OME TiffData channel bounds invalid')
-            planes.extend({'page': start + i, 'channel': names[first + i]} for i in range(count))
-    else:
-        planes = [{'page': i, 'channel': names[i]} for i in range(len(names))]
-    require(len(planes) == len(names) and len({p['page'] for p in planes}) == len(planes)
-            and len({p['channel'] for p in planes}) == len(names),
-            'OME TiffData incomplete or duplicated')
-    require('PhysicalSizeX' in a, 'OME missing PhysicalSizeX')
-    phys_x = float(a['PhysicalSizeX'])
-    phys_y = float(a.get('PhysicalSizeY', a['PhysicalSizeX']))
-    unit_x = a.get('PhysicalSizeXUnit', 'µm')
-    unit_y = a.get('PhysicalSizeYUnit', unit_x)
-    meta = {
-        'physical_pixel_size': {'x': phys_x, 'y': phys_y, 'unit_x': unit_x, 'unit_y': unit_y},
-        'bit_depth': int(a.get('SignificantBits', 16)),
-        'planes': planes,
-    }
-    if 'SizeY' in a and 'SizeX' in a:
-        meta['shape_yx'] = [int(a['SizeY']), int(a['SizeX'])]
-    calibrated(meta)
-    return meta
+        unit_str = html.unescape(str(unit).strip())
+    low = unit_str.lower()
+    if low in ('nm', 'nanometer', 'nanometers', 'nanometre', 'nanometres'):
+        return _clean_float(val / 1000.0)
+    if low in ('um', '\u00b5m', '\u03bcm', 'micrometer', 'micrometers',
+               'micrometre', 'micrometres', 'micron', 'microns'):
+        return _clean_float(val)
+    if low in _UNIT_TO_UM:
+        return _clean_float(val * _UNIT_TO_UM[low])
+    raise ValueError(f'Unsupported physical size unit: {unit!r}')
 
 
-def _parse_imagej_description(description, tag_v2, nframes):
-    """Parse ImageJ TIFF description + XResolution/YResolution when unit is explicitly present."""
-    if not description or 'ImageJ=' not in description:
-        return None
-    kv = {}
-    for line in description.splitlines():
-        if '=' in line:
-            k, v = line.split('=', 1)
-            kv[k.strip()] = v.strip()
-    unit = kv.get('unit')
-    if not unit or canonical_unit(unit) not in _UNIT_TO_UM:
-        return None
-    xres = tag_v2.get(282)
-    yres = tag_v2.get(283, xres)
-    if not xres:
-        return None
-    try:
-        xr = float(xres)
-        yr = float(yres) if yres else xr
-    except (TypeError, ValueError):
-        return None
-    if xr <= 0 or yr <= 0:
-        return None
-    px, py = 1.0 / xr, 1.0 / yr
-    meta = {
-        'physical_pixel_size': {'x': px, 'y': py, 'unit': unit},
-        'bit_depth': 16,
-    }
-    return meta
+def _parse_wavelength_nm(value, unit=None) -> float:
+    """Parse emission wavelength into nanometers."""
+    val = float(value)
+    if not math.isfinite(val) or val <= 0:
+        raise ValueError(f'Invalid emission wavelength: {value!r}')
+    if unit is not None and str(unit).strip():
+        u = html.unescape(str(unit).strip()).lower()
+        if u in ('um', '\u00b5m', '\u03bcm', 'micrometer', 'micrometers', 'micrometre', 'micrometres'):
+            return _clean_float(val * 1000.0)
+    return _clean_float(val)
 
 
-def _read_description_metadata(description, tag_v2, nframes):
-    """Parse OME-XML, embedded JSON, or ImageJ metadata from TIFF ImageDescription."""
+def _local_tag(elem) -> str:
+    tag = elem.tag
+    if '}' in tag:
+        return tag.split('}', 1)[1]
+    return tag
+
+
+def parse_ome_xml(description, n_frames: int):
+    """Parse OME-XML from TIFF ImageDescription tag 270; return None if not OME-XML."""
+    if isinstance(description, (tuple, list)):
+        description = description[0] if description else None
+    if description is None:
+        return None
     if isinstance(description, bytes):
         description = description.decode('utf-8', errors='replace')
-    if not isinstance(description, str) or not description.strip():
-        return None, None
-    s = description.strip()
-    if '<OME' in s or ':OME' in s:
-        return ome_metadata(s, nframes=nframes), ('OME-XML', s)
-    if s.startswith('{') and s.endswith('}'):
-        try:
-            obj = json.loads(s)
-            if isinstance(obj, dict):
-                norm = normalize_sidecar_metadata(obj, nframes=nframes, strict=False)
-                return norm, ('TIFF-JSON', s)
-        except json.JSONDecodeError:
-            pass
-    ij = _parse_imagej_description(s, tag_v2, nframes)
-    if ij is not None:
-        return ij, ('ImageJ-TIFF', s)
-    return None, None
-
-
-def _try_tifffile_open(path):
-    """Optional tifffile helper if installed (never required)."""
-    try:
-        import tifffile
-    except ImportError:
+    if not isinstance(description, str):
+        return None
+    text = description.replace('\x00', '').strip()
+    if not text or '<' not in text:
         return None
     try:
-        tf = tifffile.TiffFile(str(path))
-        return tf
-    except Exception:
+        root = ET.fromstring(text)
+    except ET.ParseError:
+        return None
+    if _local_tag(root) != 'OME':
         return None
 
+    image_elem = None
+    for child in root:
+        if _local_tag(child) == 'Image':
+            image_elem = child
+            break
+    if image_elem is None:
+        return None
 
-def probe_tiff_metadata(path, Image):
-    """Inspect a TIFF file's frame count, shape, and embedded OME/JSON/ImageJ metadata."""
-    path = Path(path)
-    nframes = 0
-    shape_yx = None
-    embedded = None
-    embedded_kind = None
-    try:
-        with Image.open(path) as im:
-            require(im.format == 'TIFF', f'Not TIFF: {path}')
-            nframes = im.n_frames
-            shape_yx = [im.size[1], im.size[0]]
-            desc = im.tag_v2.get(270, '')
-            embedded, kind_info = _read_description_metadata(desc, im.tag_v2, nframes)
-            if kind_info is not None:
-                embedded_kind = kind_info[0]
-    except Exception:
-        tf = _try_tifffile_open(path)
-        if tf is None:
-            raise
-        with tf:
-            nframes = len(tf.pages)
-            shape_yx = list(tf.pages[0].shape[:2])
-            desc = tf.ome_metadata or getattr(tf.pages[0], 'description', '') or ''
-            embedded, kind_info = _read_description_metadata(desc, {}, nframes)
-            if kind_info is not None:
-                embedded_kind = kind_info[0]
-    return {'nframes': nframes, 'shape_yx': shape_yx, 'embedded': embedded, 'embedded_kind': embedded_kind}
+    pixels_elem = None
+    for child in image_elem:
+        if _local_tag(child) == 'Pixels':
+            pixels_elem = child
+            break
+    if pixels_elem is None:
+        return None
+
+    attrs = pixels_elem.attrib
+    phys_raw = _ci_get(attrs, 'PhysicalSizeX', 'PhysicalSizeY')
+    if phys_raw is None:
+        raise ValueError('OME-XML Pixels element missing PhysicalSizeX')
+    phys_unit = _ci_get(attrs, 'PhysicalSizeXUnit', 'PhysicalSizeYUnit', default='\u00b5m')
+    pixel_size_um = parse_physical_size_um(phys_raw, phys_unit)
+
+    sig_bits_raw = _ci_get(attrs, 'SignificantBits', default=16)
+    bit_depth = int(round(float(sig_bits_raw)))
+
+    ch_elems = [el for el in pixels_elem if _local_tag(el) == 'Channel']
+    if not ch_elems:
+        raise ValueError('OME-XML Pixels element has no Channel children')
+
+    channels = []
+    for idx, ch_el in enumerate(ch_elems):
+        ca = ch_el.attrib
+        name = _ci_get(ca, 'Name', 'Fluor', 'ID', default=f'Channel {idx + 1}')
+        name = str(name).strip()
+        em_raw = _ci_get(ca, 'EmissionWavelength')
+        if em_raw is None:
+            raise ValueError(f'OME-XML Channel {name!r} missing EmissionWavelength')
+        em_unit = _ci_get(ca, 'EmissionWavelengthUnit', default='nm')
+        channels.append({
+            'name': name,
+            'emission_nm': _parse_wavelength_nm(em_raw, em_unit),
+            'page': idx,
+        })
+
+    # Respect explicit TiffData FirstC -> IFD mapping when complete and bijective.
+    td_elems = [el for el in pixels_elem if _local_tag(el) == 'TiffData']
+    if td_elems:
+        c_to_ifd = {}
+        explicit_valid = True
+        for td in td_elems:
+            ta = td.attrib
+            if 'IFD' not in ta or 'FirstC' not in ta:
+                explicit_valid = False
+                break
+            first_c = int(ta['FirstC'])
+            ifd = int(ta['IFD'])
+            plane_count = int(ta.get('PlaneCount', '1'))
+            if plane_count < 1:
+                explicit_valid = False
+                break
+            for offset in range(plane_count):
+                c_idx = first_c + offset
+                p_idx = ifd + offset
+                if c_idx in c_to_ifd or not (0 <= c_idx < len(channels)) or not (0 <= p_idx < n_frames):
+                    explicit_valid = False
+                    break
+                c_to_ifd[c_idx] = p_idx
+            if not explicit_valid:
+                break
+        if explicit_valid and len(c_to_ifd) == len(channels) and len(set(c_to_ifd.values())) == len(channels):
+            for c_idx, p_idx in c_to_ifd.items():
+                channels[c_idx]['page'] = p_idx
+
+    return {
+        'source': 'ome-xml',
+        'pixel_size_um': pixel_size_um,
+        'bit_depth': bit_depth,
+        'channels': channels,
+    }
 
 
-def _match_channel_name(target, available, strict=True):
-    """Match requested channel name against metadata channel name."""
-    if target == available:
-        return True
-    if not strict and isinstance(target, str) and isinstance(available, str):
-        return target.strip().lower() == available.strip().lower()
-    return False
+def strip_tiff_suffix(filename: str) -> str:
+    """Strip .ome.tiff / .ome.tif / .tiff / .tif suffix case-insensitively."""
+    low = filename.lower()
+    for ext in ('.ome.tiff', '.ome.tif', '.tiff', '.tif'):
+        if low.endswith(ext):
+            return filename[:-len(ext)]
+    return Path(filename).stem
 
 
-def _merge_metadata_layers(primary, secondary, nframes):
-    """Fill missing fields in primary metadata from secondary metadata (organizer mode only)."""
-    if primary is None:
-        return secondary
-    if secondary is None:
-        return primary
-    out = dict(secondary)
-    out.update({k: v for k, v in primary.items() if v is not None})
-    if 'physical_pixel_size' not in out:
-        pps = extract_pixel_size(primary) or extract_pixel_size(secondary)
-        if pps is not None:
-            out['physical_pixel_size'] = pps
-    if 'bit_depth' not in out:
-        bits = extract_bit_depth(primary) or extract_bit_depth(secondary)
-        if bits is not None:
-            out['bit_depth'] = bits
-    if 'planes' not in out:
-        planes = extract_planes(primary, nframes=nframes) or extract_planes(secondary, nframes=nframes)
-        if planes is not None:
-            out['planes'] = planes
-    return out
+def find_companion_json(tif_path: Path):
+    """Locate companion metadata JSON for a plain TIFF file."""
+    parent = tif_path.parent
+    base = strip_tiff_suffix(tif_path.name)
+    candidates = [
+        parent / f'{base}.json',
+        parent / f'{tif_path.stem}.json',
+        parent / f'{tif_path.name}.json',
+    ]
+    seen = set()
+    for cand in candidates:
+        key = str(cand).lower()
+        if key in seen or cand.name.lower() == 'figure.json':
+            continue
+        seen.add(key)
+        if cand.is_file():
+            return cand
+    # Case-insensitive fallback scan in same directory (important on Linux).
+    target_names = {
+        f'{base}.json'.lower(),
+        f'{tif_path.stem}.json'.lower(),
+        f'{tif_path.name}.json'.lower(),
+    }
+    target_names.discard('figure.json')
+    for entry in sorted(parent.iterdir()):
+        if entry.is_file() and entry.name.lower() in target_names:
+            return entry
+    return None
 
 
-def _read_page_array_pillow(im, page, key, np):
-    im.seek(page)
-    tag = im.tag_v2
-    bps = tag.get(258)
-    bps = tuple(bps) if isinstance(bps, (list, tuple)) else (bps,)
-    require(bps == (16,) and tag.get(277, 1) == 1 and tag.get(262, 1) == 1
-            and tag.get(274, 1) == 1 and tag.get(339, 1) in (1, (1,)),
-            f'Need unsigned 16-bit MINISBLACK scalar orientation=1 TIFF page: {key}')
+def parse_companion_json(json_path: Path, n_frames: int) -> dict:
+    """Parse companion metadata JSON with case-insensitive keys."""
+    raw = json.loads(json_path.read_text(encoding='utf-8-sig'))
+    if not isinstance(raw, dict):
+        raise ValueError(f'Companion metadata JSON must be an object: {json_path}')
+
+    phys_raw = _ci_get(raw, 'PhysicalSizeX', 'PhysicalSizeY', 'PixelSizeX', 'PixelSize')
+    if phys_raw is None:
+        raise ValueError(f'Metadata JSON missing PhysicalSizeX: {json_path}')
+    phys_unit = _ci_get(
+        raw,
+        'PhysicalSizeXUnit', 'PhysicalSizeYUnit', 'PhysicalSizeUnit', 'PixelSizeUnit', 'Unit',
+        default='\u00b5m',
+    )
+    pixel_size_um = parse_physical_size_um(phys_raw, phys_unit)
+
+    sig_bits_raw = _ci_get(raw, 'SignificantBits', 'BitDepth', 'BitsPerSample', default=16)
+    bit_depth = int(round(float(sig_bits_raw)))
+
+    raw_channels = _ci_get(raw, 'Channels')
+    if not isinstance(raw_channels, list) or not raw_channels:
+        raise ValueError(f'Metadata JSON missing non-empty Channels list: {json_path}')
+
+    channels = []
+    for idx, ch in enumerate(raw_channels):
+        if not isinstance(ch, dict):
+            raise ValueError(f'Channel entry {idx} in {json_path} must be an object')
+        name = _ci_get(ch, 'Name', 'Channel', 'ID', default=f'Channel {idx + 1}')
+        name = str(name).strip()
+        em_raw = _ci_get(ch, 'EmissionWavelength', 'Emission', 'Wavelength')
+        if em_raw is None:
+            raise ValueError(f'Channel {name!r} in {json_path} missing EmissionWavelength')
+        em_unit = _ci_get(ch, 'EmissionWavelengthUnit', default='nm')
+        page_raw = _ci_get(ch, 'Page', 'IFD', 'Index')
+        page = int(page_raw) if page_raw is not None else idx
+        if not (0 <= page < n_frames):
+            raise ValueError(f'Channel {name!r} page {page} out of range 0..{n_frames - 1}')
+        channels.append({
+            'name': name,
+            'emission_nm': _parse_wavelength_nm(em_raw, em_unit),
+            'page': page,
+        })
+
+    return {
+        'source': f'json:{json_path.name}',
+        'pixel_size_um': pixel_size_um,
+        'bit_depth': bit_depth,
+        'channels': channels,
+    }
+
+
+def _frame_to_uint16(im: Image.Image) -> np.ndarray:
+    """Convert a single PIL TIFF frame cleanly to a 2D native uint16 array."""
     arr = np.asarray(im)
-    require(arr.ndim == 2 and arr.dtype.kind == 'u' and arr.dtype.itemsize == 2,
-            f'Not uint16 gray array: {key}')
-    return np.array(arr, dtype=np.uint16, copy=True)
+    if arr.ndim != 2:
+        raise ValueError(f'Expected 2D grayscale TIFF page, got shape {arr.shape} (mode={im.mode})')
+    if arr.dtype.kind == 'u' and arr.dtype.itemsize == 2:
+        return np.array(arr, dtype=np.uint16, copy=True)
+    if arr.dtype.kind in ('i', 'u'):
+        min_v = int(arr.min())
+        max_v = int(arr.max())
+        if min_v < 0 or max_v > 65535:
+            raise ValueError(f'TIFF pixel range [{min_v}, {max_v}] outside uint16')
+        return np.array(arr, dtype=np.uint16, copy=True)
+    raise ValueError(f'Unsupported TIFF pixel dtype {arr.dtype} (mode={im.mode})')
 
 
-def _read_page_array_tifffile(tf, page, key, np):
-    pg = tf.pages[page]
-    require(pg.bitspersample == 16 and pg.samplesperpixel == 1,
-            f'Need unsigned 16-bit MINISBLACK scalar orientation=1 TIFF page: {key}')
-    arr = pg.asarray()
-    require(arr.ndim == 2 and arr.dtype.kind == 'u' and arr.dtype.itemsize == 2,
-            f'Not uint16 gray array: {key}')
-    return np.array(arr, dtype=np.uint16, copy=True)
+def read_tiff_sample(tif_path: Path, sample_name: str) -> dict:
+    """Load multi-page 16-bit TIFF and its OME-XML or companion JSON metadata via PIL."""
+    tif_path = Path(tif_path)
+    if not tif_path.is_file():
+        raise FileNotFoundError(f'Missing TIFF file: {tif_path}')
+
+    frames = []
+    desc_tag = None
+    with Image.open(tif_path) as im:
+        n_frames = getattr(im, 'n_frames', 1)
+        desc_tag = im.tag_v2.get(270) if hasattr(im, 'tag_v2') else None
+        for idx in range(n_frames):
+            im.seek(idx)
+            frames.append(_frame_to_uint16(im))
+
+    if not frames:
+        raise ValueError(f'TIFF contains zero frames: {tif_path}')
+
+    shape_yx = frames[0].shape
+    for idx, fr in enumerate(frames[1:], start=1):
+        if fr.shape != shape_yx:
+            raise ValueError(f'Frame {idx} shape {fr.shape} differs from frame 0 shape {shape_yx} in {tif_path}')
+
+    meta = parse_ome_xml(desc_tag, len(frames))
+    if meta is None:
+        json_path = find_companion_json(tif_path)
+        if json_path is None:
+            raise ValueError(f'Neither OME-XML nor companion JSON metadata found for {tif_path.name}')
+        meta = parse_companion_json(json_path, len(frames))
+
+    if len(meta['channels']) != len(frames):
+        raise ValueError(
+            f'Channel metadata count ({len(meta["channels"])}) != TIFF frame count ({len(frames)}) in {tif_path.name}'
+        )
+
+    channels_by_exact = {}
+    channels_by_lower = {}
+    for ch in meta['channels']:
+        page = ch['page']
+        if not (0 <= page < len(frames)):
+            raise ValueError(f'Invalid page index {page} for channel {ch["name"]!r} in {tif_path.name}')
+        rec = {
+            'name': ch['name'],
+            'emission_nm': ch['emission_nm'],
+            'page': page,
+            'array': frames[page],
+        }
+        channels_by_exact[ch['name']] = rec
+        channels_by_lower[ch['name'].strip().lower()] = rec
+
+    return {
+        'name': sample_name,
+        'file': tif_path.name,
+        'pixel_size_um': meta['pixel_size_um'],
+        'bit_depth': meta['bit_depth'],
+        'shape_yx': shape_yx,
+        'metadata_source': meta['source'],
+        'channels_list': meta['channels'],
+        'channels_by_exact': channels_by_exact,
+        'channels_by_lower': channels_by_lower,
+    }
 
 
-def load_sample(root, spec, used, np, Image, strict=True, shared_meta=None):
-    path = source(root, spec['file'])
-    evidence = [{'path': str(path), 'sha256': sha(path), 'kind': 'raw_tiff'}]
-    use_tifffile = False
-    tf_obj = None
-    try:
-        im = Image.open(path)
-        require(im.format == 'TIFF', f'Not TIFF: {path}')
-        nframes = im.n_frames
-        description = im.tag_v2.get(270, '')
-        if isinstance(description, bytes):
-            description = description.decode('utf-8', errors='replace')
-        tag_v2 = im.tag_v2
-    except (OSError, EOFError) as exc:
-        tf_obj = _try_tifffile_open(path)
-        if tf_obj is None:
-            raise Blocked(f'TIFF codec/read failure {path}: {exc}') from exc
-        use_tifffile = True
-        im = None
-        nframes = len(tf_obj.pages)
-        description = tf_obj.ome_metadata or getattr(tf_obj.pages[0], 'description', '') or ''
-        tag_v2 = {}
+def wavelength_to_rgb(emission_nm: float) -> tuple[float, float, float]:
+    """Map emission wavelength (nm) to colorblind-safe fluorescence pseudocolor RGB."""
+    if emission_nm < 490.0:
+        return (0.0, 0.0, 1.0)  # Blue
+    if emission_nm < 560.0:
+        return (0.0, 1.0, 0.0)  # Green
+    if emission_nm < 640.0:
+        return (1.0, 0.0, 1.0)  # Magenta (never red)
+    return (1.0, 1.0, 1.0)      # Gray / White
 
-    try:
-        om, embedded_info = _read_description_metadata(description, tag_v2, nframes)
-        if embedded_info is not None and embedded_info[0] != 'OME-XML':
-            embedded_non_ome = om
-            om = None
-        else:
-            embedded_non_ome = None
 
-        metadata = spec.get('metadata')
-        if metadata is not None:
-            refs = spec.get('metadata_sources', [])
-            if strict:
-                require(refs, 'Adapted metadata must name real metadata_sources')
-            for ref in refs:
-                rp = source(root, ref['path'])
-                require(bool(ref.get('anchor')), 'Adapted metadata source needs JSON/XML anchor')
-                evidence.append({'path': str(rp), 'sha256': sha(rp),
-                                 'anchor': ref['anchor'], 'kind': 'adapted_metadata'})
-            metadata = normalize_sidecar_metadata(metadata, nframes=nframes, strict=strict)
-        else:
-            if 'metadata_file' in spec:
-                candidates = [source(root, spec['metadata_file'])]
+def align_and_sort_channels(loaded_samples: list[dict]) -> list[dict]:
+    """Match channels across all samples by name and sort by EmissionWavelength ascending."""
+    if not loaded_samples:
+        raise ValueError('No samples loaded')
+
+    first = loaded_samples[0]
+    canonical = []
+    seen_lower = set()
+    for ch in first['channels_list']:
+        key_exact = ch['name']
+        key_lower = key_exact.strip().lower()
+        if key_lower in seen_lower:
+            raise ValueError(f'Duplicate channel name {key_exact!r} in sample {first["name"]!r}')
+        seen_lower.add(key_lower)
+        canonical.append({
+            'name': key_exact,
+            'key_lower': key_lower,
+            'emission_nm': ch['emission_nm'],
+            'rgb': wavelength_to_rgb(ch['emission_nm']),
+        })
+
+    # Verify every sample provides every canonical channel (regardless of TIFF page order).
+    for sample in loaded_samples:
+        if len(sample['channels_list']) != len(canonical):
+            raise ValueError(
+                f'Sample {sample["name"]!r} has {len(sample["channels_list"])} channels, '
+                f'expected {len(canonical)}'
+            )
+        for ch in canonical:
+            if ch['name'] not in sample['channels_by_exact'] and ch['key_lower'] not in sample['channels_by_lower']:
+                raise ValueError(f'Sample {sample["name"]!r} missing channel {ch["name"]!r}')
+
+    canonical.sort(key=lambda c: (c['emission_nm'], c['name']))
+    return canonical
+
+
+def get_sample_channel_array(sample: dict, channel: dict) -> np.ndarray:
+    """Retrieve the 2D uint16 pixel array of a canonical channel from a sample."""
+    rec = sample['channels_by_exact'].get(channel['name'])
+    if rec is None:
+        rec = sample['channels_by_lower'][channel['key_lower']]
+    return rec['array']
+
+
+def compute_shared_display_ranges(ordered_channels: list[dict], loaded_samples: list[dict]) -> dict[str, tuple[int, int]]:
+    """Compute one shared linear [display_min, display_max] per channel across all samples.
+
+    Guarantees:
+      - display_min <= pooled median
+      - display_max >= pooled 99th percentile
+      - display_max > display_min
+    """
+    ranges = {}
+    for ch in ordered_channels:
+        pooled = np.concatenate([
+            get_sample_channel_array(sample, ch).ravel()
+            for sample in loaded_samples
+        ])
+        p_med = float(np.median(pooled))
+        p_99 = float(np.percentile(pooled, 99.0))
+        p_low = float(np.percentile(pooled, 5.0))
+        p_high = float(np.percentile(pooled, 99.9))
+
+        dmin = max(0, min(int(math.floor(p_low)), int(math.floor(p_med))))
+        dmax = max(int(math.ceil(p_high)), int(math.ceil(p_99)))
+
+        if dmax <= dmin:
+            p_min = int(pooled.min())
+            p_max = int(pooled.max())
+            if p_max > p_min:
+                dmin = min(p_min, int(math.floor(p_med)))
+                dmax = max(p_max, int(math.ceil(p_99)))
             else:
-                cands = [path.with_suffix('.json'), Path(str(path) + '.json')]
-                if not strict:
-                    low_name = path.name.lower()
-                    for ome_ext in ('.ome.tif', '.ome.tiff'):
-                        if low_name.endswith(ome_ext):
-                            cands.append(path.parent / (path.name[:-len(ome_ext)] + '.json'))
-                candidates = list(dict.fromkeys(p for p in cands if p.is_file()))
-            require(len(candidates) <= 1, f'Ambiguous sidecars for {path.name}')
-            if candidates:
-                candidates[0] = source(root, str(candidates[0]))
-                raw_sidecar = read_json(candidates[0])
-                metadata = normalize_sidecar_metadata(raw_sidecar, nframes=nframes, strict=strict)
-                evidence.append({'path': str(candidates[0]), 'sha256': sha(candidates[0]),
-                                 'kind': 'sidecar', 'anchor': '/'})
+                dmin = p_min
+                dmax = p_min + 1
 
-        if not strict:
-            if embedded_non_ome is not None:
-                metadata = _merge_metadata_layers(metadata, embedded_non_ome, nframes)
-                evidence.append({'path': str(path), 'sha256': evidence[0]['sha256'],
-                                 'kind': embedded_info[0], 'anchor': 'ImageDescription'})
-            if om is not None and metadata is not None:
-                # Merge missing fields (e.g., sidecar has pixel_size while OME has planes/bit_depth or vice versa)
-                if ('physical_pixel_size' not in metadata or 'planes' not in metadata
-                        or 'bit_depth' not in metadata):
-                    metadata = _merge_metadata_layers(metadata, om, nframes)
-            if shared_meta is not None:
-                norm_shared = normalize_sidecar_metadata(shared_meta, nframes=nframes, strict=False)
-                if metadata is not None:
-                    metadata = _merge_metadata_layers(metadata, norm_shared, nframes)
-                elif om is None:
-                    metadata = norm_shared
-                if shared_meta.get('_source_path') and (metadata is not None or om is None):
-                    sp = source(root, shared_meta['_source_path'])
-                    evidence.append({'path': str(sp), 'sha256': sha(sp),
-                                     'kind': 'shared_metadata', 'anchor': '/'})
-            # In organizer mode, if planes still missing from metadata but spec['planes'] has explicit map:
-            if metadata is not None and 'planes' not in metadata and spec.get('planes'):
-                metadata = dict(metadata)
-                metadata['planes'] = [{'page': pg, 'channel': ch} for ch, pg in sorted(spec['planes'].items(), key=lambda kv: kv[1])]
-            if metadata is not None and 'bit_depth' not in metadata:
-                metadata = dict(metadata)
-                metadata['bit_depth'] = 16
+        # Final mathematical invariant assertions
+        if dmin > p_med or dmax < p_99 or dmax <= dmin:
+            dmin = int(math.floor(p_med))
+            dmax = max(int(math.ceil(p_99)), dmin + 1)
 
-        require(metadata is not None or om is not None, f'Missing OME/sidecar metadata: {path}')
-        if om is not None:
-            evidence.append({'path': str(path), 'sha256': evidence[0]['sha256'],
-                             'kind': 'OME-XML', 'anchor': 'Image/Pixels', 'xml': description})
-        meta = metadata if metadata is not None else om
-        x, y, bits = calibrated(meta)
-        if strict or 'sample_id' in meta:
-            if strict:
-                require(meta.get('sample_id', spec['id']) == spec['id'], 'Sidecar sample_id mismatch')
-            elif isinstance(meta.get('sample_id'), str) and meta['sample_id'].strip():
-                require(meta['sample_id'].strip().lower() == spec['id'].strip().lower()
-                        or meta['sample_id'].strip() == Path(spec['file']).stem,
-                        'Sidecar sample_id mismatch')
-        plist = meta['planes']
-        require(isinstance(plist, list) and plist, 'Metadata planes must be nonempty list')
-        require(all(type(p.get('page')) is int and 0 <= p['page'] < nframes
-                    and isinstance(p.get('channel'), str) and p['channel'] for p in plist),
-                'Invalid sidecar page/channel')
-        require(len({p['page'] for p in plist}) == len(plist), 'Duplicate metadata page')
-        bypage = {p['page']: p for p in plist}
-        if om is not None and metadata is not None:
-            ox, oy, obits = calibrated(om)
-            require(math.isclose(x, ox, rel_tol=1e-9) and math.isclose(y, oy, rel_tol=1e-9)
-                    and bits == obits, 'Conflicting OME/sidecar calibration or bit depth')
-            op = {p['page']: p['channel'] for p in om['planes']}
-            require(all(p['page'] in op and _match_channel_name(p['channel'], op[p['page']], strict=strict)
-                        for p in plist),
-                    'Conflicting OME/sidecar channel mapping')
-        arrays, records = {}, []
-        for channel, page in spec['planes'].items():
-            require(type(page) is int and 0 <= page < nframes, f'Invalid page for {channel}')
-            require(page in bypage and _match_channel_name(channel, bypage[page]['channel'], strict=strict),
-                    f'Channel/page mismatch: {spec["id"]}/{channel}/{page}')
-            if strict:
-                require(bypage[page].get('sample_id', spec['id']) == spec['id'],
-                        'Plane sample_id mismatch')
-            key = (str(path), page)
-            require(key not in used, f'Duplicate raw page reused across mappings: {key}')
-            used.add(key)
-            if use_tifffile:
-                arr = _read_page_array_tifffile(tf_obj, page, key, np)
-            else:
-                try:
-                    arr = _read_page_array_pillow(im, page, key, np)
-                except (OSError, EOFError) as exc:
-                    tf_fallback = _try_tifffile_open(path)
-                    if tf_fallback is None:
-                        raise Blocked(f'TIFF codec/read failure {path}: {exc}') from exc
-                    with tf_fallback:
-                        arr = _read_page_array_tifffile(tf_fallback, page, key, np)
-            require(int(arr.max()) < 2 ** bits, 'Pixels exceed declared meaningful bit depth')
-            require('shape_yx' not in meta or list(arr.shape) == meta['shape_yx'],
-                    'Sidecar shape mismatch')
-            require(om is None or 'shape_yx' not in om or list(arr.shape) == om['shape_yx'],
-                    'OME SizeX/SizeY mismatch')
-            require(not arrays or arr.shape == next(iter(arrays.values())).shape,
-                    'Channels of one sample must share shape; no implicit registration')
-            arrays[channel] = arr
-            records.append({'channel': channel, 'page': page, 'shape_yx': list(arr.shape),
-                            'dtype': 'uint16', 'storage_bits': 16, 'meaningful_bits': bits,
-                            'min': int(arr.min()), 'max': int(arr.max()),
-                            'array_sha256_le_u16': hashlib.sha256(arr.astype('<u2').tobytes()).hexdigest()})
-    except (OSError, EOFError) as exc:
-        raise Blocked(f'TIFF codec/read failure {path}: {exc}') from exc
-    finally:
-        if im is not None:
-            im.close()
-        if tf_obj is not None:
-            tf_obj.close()
-    require(arrays, 'Sample has no selected planes')
-    return arrays, {'id': spec['id'], 'source_file': str(path), 'frame_count': nframes,
-                    'unselected_pages': sorted(set(range(nframes)) - set(spec['planes'].values())),
-                    'bit_depth': bits,
-                    'channel_mapping': dict(spec['planes']),
-                    'physical_pixel_size_original': meta['physical_pixel_size'],
-                    'pixel_size_um': [x, y], 'planes': records, 'sources': evidence}
+        ranges[ch['name']] = (dmin, dmax)
+    return ranges
 
 
-def histogram_percentile(hist, q, np):
-    total = int(hist.sum())
-    position = (total - 1) * q / 100.
-    a, b = math.floor(position), math.ceil(position)
-    cum = np.cumsum(hist)
-    va = int(np.searchsorted(cum, a + 1))
-    vb = int(np.searchsorted(cum, b + 1))
-    return va + (vb - va) * (position - a)
+def normalize_linear(arr: np.ndarray, dmin: float, dmax: float) -> np.ndarray:
+    """Strictly linear [dmin, dmax] -> [0, 1] normalization (no gamma)."""
+    return np.clip((arr.astype(np.float64) - float(dmin)) / float(dmax - dmin), 0.0, 1.0)
 
 
-def display_ranges(channels, samples, np, allow_fallback=False):
-    out = {}
-    for ch in channels:
-        cid = ch['id']
-        rule = ch['range']
-        if isinstance(rule, list):
-            require(len(rule) == 2, 'Explicit range needs [lo,hi]')
-            lo, hi = [number(v, 'display bound') for v in rule]
-            policy = {'policy': 'explicit', 'bounds': [lo, hi]}
-        else:
-            require(rule['policy'] in ('pooled_minmax', 'pooled_percentile'), 'Unknown display policy')
-            hist = np.zeros(65536, dtype=np.int64)
-            for sample in samples:
-                hist += np.bincount(sample[cid].ravel(), minlength=65536)
-            if rule['policy'] == 'pooled_minmax':
-                nonzero = np.flatnonzero(hist)
-                lo, hi = float(nonzero[0]), float(nonzero[-1])
-                policy = dict(rule)
-            else:
-                q = rule['percentiles']
-                require(len(q) == 2, 'Percentiles need [low,high]')
-                q = [number(v, 'percentile') for v in q]
-                require(0 <= q[0] < q[1] <= 100, 'Invalid percentiles')
-                lo, hi = [histogram_percentile(hist, v, np) for v in q]
-                policy = dict(rule)
-                if allow_fallback and lo >= hi:
-                    nonzero = np.flatnonzero(hist)
-                    lo, hi = float(nonzero[0]), float(nonzero[-1])
-                    policy = {'policy': 'pooled_minmax', 'fallback_from': dict(rule)}
-        require(0 <= lo < hi <= 65535, f'Degenerate or out-of-uint16 display range: {cid}')
-        out[cid] = {'range': [lo, hi], 'policy': policy, 'gamma': ch.get('gamma', 1),
-                    'rgb': ch['rgb'], 'shared_across_samples': True}
-    return out
+def render_grayscale_rgb_u8(arr: np.ndarray, dmin: float, dmax: float) -> np.ndarray:
+    """Render single-channel linear grayscale as lossless RGB uint8 (R=G=B)."""
+    norm = normalize_linear(arr, dmin, dmax)
+    gray_u8 = np.floor(norm * 255.0 + 0.5).astype(np.uint8)
+    return np.stack([gray_u8, gray_u8, gray_u8], axis=-1)
 
 
-def colorize(arr, channel, np):
-    lo, hi = channel['range']
-    gray = np.clip((arr.astype(np.float64) - lo) / (hi - lo), 0, 1)
-    gray = gray ** (1. / channel['gamma'])
-    return gray[:, :, None] * np.asarray(channel['rgb'])[None, None, :]
+def render_merge_rgb_u8(
+    sample: dict,
+    ordered_channels: list[dict],
+    ranges: dict[str, tuple[int, int]],
+) -> np.ndarray:
+    """Render additive multi-channel Merge using the exact same shared display ranges."""
+    h, w = sample['shape_yx']
+    acc = np.zeros((h, w, 3), dtype=np.float64)
+    for ch in ordered_channels:
+        arr = get_sample_channel_array(sample, ch)
+        dmin, dmax = ranges[ch['name']]
+        norm = normalize_linear(arr, dmin, dmax)
+        r, g, b = ch['rgb']
+        if r:
+            acc[:, :, 0] += norm * r
+        if g:
+            acc[:, :, 1] += norm * g
+        if b:
+            acc[:, :, 2] += norm * b
+    acc = np.clip(acc, 0.0, 1.0)
+    return np.floor(acc * 255.0 + 0.5).astype(np.uint8)
 
 
-def compose(rgb_channels, panel, np):
-    values = [rgb_channels[c] for c in panel['channels']]
-    mode = panel['mode']
-    require(mode in ('single', 'add_clip', 'max'), f'Unknown merge mode {mode}')
-    require(mode != 'single' or len(values) == 1, 'single panel needs exactly one channel')
-    rgb = np.maximum.reduce(values) if mode == 'max' else np.clip(np.sum(values, axis=0), 0, 1)
-    return np.floor(rgb * 255 + .5).astype(np.uint8)
+def choose_scale_bar(width_px: int, pixel_size_um: float) -> tuple[float, float, str]:
+    """Select clean 1/2/5 x 10^n scale bar occupying 8%-40% of image width.
+
+    Returns (length_um, length_px, formatted_label) using 'µm' or 'nm'.
+    """
+    fov_w_um = float(width_px) * float(pixel_size_um)
+    candidates = []
+    for exp in range(-3, 6):
+        scale = 10.0 ** exp
+        for mult in (1, 2, 5):
+            val_um = mult * scale
+            ratio = val_um / fov_w_um
+            if 0.08 <= ratio <= 0.40:
+                candidates.append((val_um, ratio))
+
+    if not candidates:
+        raise ValueError(f'No 1/2/5 x 10^n scale bar fits 8%-40% of FOV width {fov_w_um:.4g} um')
+
+    # Prefer candidates comfortably inside [10%, 35%] and closest in log-space to 20% of image width.
+    inner = [c for c in candidates if 0.09 <= c[1] <= 0.36]
+    pool = inner if inner else candidates
+    best_um, _ = min(pool, key=lambda item: abs(math.log(item[1] / 0.20)))
+
+    length_px = best_um / float(pixel_size_um)
+    if best_um >= 1.0 - 1e-12:
+        label = f'{int(round(best_um))} \u00b5m'
+    else:
+        label = f'{int(round(best_um * 1000.0))} nm'
+    return _clean_float(best_um), length_px, label
