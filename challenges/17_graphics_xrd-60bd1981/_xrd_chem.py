@@ -134,7 +134,7 @@ def set_style_prop(el, prop: str, value: str | None) -> None:
             el.set(prop, value)
 
 
-def parse_css_length(raw: str | None, pt_per_unit: float = 1.0) -> float | None:
+def parse_css_length(raw: str | None, pt_per_unit: float = 1.0, base_fs_pt: float = 7.0) -> float | None:
     if not raw:
         return None
     m = re.match(r"^\s*([-+]?(?:\d+\.?\d*|\.\d+))\s*(px|pt|em|%)?\s*$", raw, re.I)
@@ -146,6 +146,10 @@ def parse_css_length(raw: str | None, pt_per_unit: float = 1.0) -> float | None:
         return val
     if unit in ("px", ""):
         return val * pt_per_unit
+    if unit == "em":
+        return val * base_fs_pt
+    if unit == "%":
+        return (val / 100.0) * base_fs_pt
     return None
 
 
@@ -284,6 +288,13 @@ def _parse_single_formula_piece(piece: str, series_prefixes: set[str]) -> list[b
                     any_sub = True
             return flags if any_sub else None
 
+    # Handle common hybrid perovskite organic-cation prefixes: MAPbI3, FAPbI3, MAPbBr3, FAPbBr3
+    for org_pref in ("MA", "FA"):
+        if piece.startswith(org_pref) and len(piece) > 2 and piece[2].isupper():
+            tail_res = _parse_single_formula_piece(piece[2:], series_prefixes)
+            if tail_res is not None:
+                return [False, False] + tail_res
+
     # Handle optional MXene termination suffix Tx (e.g. Ti3C2Tx) or oxygen deficiency -δ / -x
     suffix_len = 0
     if piece.endswith("Tx") and len(piece) > 2:
@@ -407,9 +418,21 @@ def _classify_hyphen_token(tok: str, series_prefixes: set[str]) -> list[bool]:
         if base_res is not None:
             return base_res + [False, False]
 
-    # Split on '-' and classify each hyphen-separated component independently
-    # (e.g., g-C3N4 -> 'g' + '-' + 'C3N4', TiO2-500 -> 'TiO2' + '-' + '500',
-    #  1T-MoS2 -> '1T' + '-' + 'MoS2', Cu2O-CuO -> 'Cu2O' + '-' + 'CuO')
+    # Handle internal non-stoichiometric deficiency like Cu2-xS, Li1-xCoO2, Fe1-xS, NixCo1-xO
+    m_mid_def = re.match(r"^([A-Za-z0-9.()]+?)-([δxy])([A-Z][A-Za-z0-9.()]*)$", tok)
+    if m_mid_def:
+        left_p, var_c, right_p = m_mid_def.group(1), m_mid_def.group(2), m_mid_def.group(3)
+        joined = left_p + right_p
+        # Allow standalone '1' right before '-x'/'-δ' (e.g. Li1-xCoO2 -> Li + 1-x + CoO2)
+        m_l1 = re.match(r"^([A-Z][a-z]?)1$", left_p)
+        if m_l1 and (_parse_single_formula_piece(right_p, series_prefixes) is not None or _is_element_only_formula(right_p)):
+            r_flags = _parse_single_formula_piece(right_p, series_prefixes) or [False] * len(right_p)
+            return [False] * len(m_l1.group(1)) + [True, False, False] + r_flags
+        joined_res = _parse_single_formula_piece(joined, series_prefixes)
+        if joined_res is not None:
+            return joined_res[:len(left_p)] + [False, False] + joined_res[len(left_p):]
+
+    # Handle single-atom metal-nitrogen coordination like Fe-N4, Co-N4, Ni-N4, Fe-N4-C
     parts = tok.split("-")
     flags: list[bool] = []
     for idx, part in enumerate(parts):
@@ -418,6 +441,8 @@ def _classify_hyphen_token(tok: str, series_prefixes: set[str]) -> list[bool]:
         res = _parse_single_formula_piece(part, series_prefixes)
         if res is not None:
             flags.extend(res)
+        elif idx > 0 and re.fullmatch(r"N[2-6]", part) and parts[idx - 1] in ELEMENTS:
+            flags.extend([False] + [True] * (len(part) - 1))
         else:
             flags.extend([False] * len(part))
     return flags
@@ -438,7 +463,7 @@ def expected_subscript_flags(text: str, all_sample_names: list[str] | None = Non
     # First, mark protected card-number spans so nothing inside them is ever subscripted
     protected = [False] * len(norm)
     for m in re.finditer(
-        r"(?:PDF|JCPDS|ICDD|COD|ICSD)\s*(?:No\.?\s*)?[#:]?\s*\d[\d-]*|\b\d{2}-\d{3,4}(?:-\d{4})?\b",
+        r"(?:PDF|JCPDS|ICDD|COD|ICSD)\s*(?:No\.?\s*)?[#:\-]?\s*\d[\d-]*|\b\d{2}-\d{3,4}(?:-\d{4})?\b",
         norm,
         re.IGNORECASE,
     ):
@@ -577,8 +602,16 @@ def extract_group_text_info(g_el, pt_per_unit: float = 1.0) -> dict | None:
     base_fs_pt = parse_css_length(base_fs_str, eff_pt_per_unit)
     font_family_raw = inherit_prop(text_el, "font-family") or "Arial"
     font_family = font_family_raw.strip().strip("'\"")
+    font_weight = inherit_prop(text_el, "font-weight")
+    font_style = inherit_prop(text_el, "font-style")
     text_anchor = inherit_prop(text_el, "text-anchor") or "start"
     fill_raw = inherit_prop(text_el, "fill")
+
+    def _first_float(val: str | None, default: float = 0.0) -> float:
+        if not val:
+            return default
+        m_f = re.search(r"[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?", val)
+        return float(m_f.group(0)) if m_f else default
 
     # Collect text runs with coordinates and font sizes
     tspans = [c for c in text_el if local_tag(c.tag) == "tspan"]
@@ -594,11 +627,11 @@ def extract_group_text_info(g_el, pt_per_unit: float = 1.0) -> dict | None:
             t_txt = "".join(ts.itertext())
             if not t_txt:
                 continue
-            sx = float(ts.attrib["x"])
-            sy = float(ts.attrib.get("y", text_el.attrib.get("y", "0")))
+            sx = _first_float(ts.attrib.get("x"), 0.0)
+            sy = _first_float(ts.attrib.get("y", text_el.attrib.get("y")), 0.0)
             wx, wy = apply_matrix(mat, sx, sy)
             fs_s = get_style_prop(ts, "font-size") or base_fs_str
-            fs_pt = parse_css_length(fs_s, eff_pt_per_unit) or base_fs_pt or 7.0
+            fs_pt = parse_css_length(fs_s, eff_pt_per_unit, base_fs_pt or 7.0) or base_fs_pt or 7.0
             ts_fill = get_style_prop(ts, "fill") or fill_raw
             bs = (get_style_prop(ts, "baseline-shift") or "").lower()
             span_entries.append({
@@ -627,27 +660,31 @@ def extract_group_text_info(g_el, pt_per_unit: float = 1.0) -> dict | None:
                     or r["bs"] == "sub"
                     or (r["ly"] > base_ly + 0.45 and r["fs_pt"] <= max_fs * 0.9)
                 )
+                is_sup = (
+                    (r["fs_pt"] < max_fs * 0.85 and r["ly"] < base_ly - 0.25)
+                    or r["bs"] == "super"
+                    or (r["ly"] < base_ly - 0.45 and r["fs_pt"] <= max_fs * 0.9)
+                )
                 for ch in r["text"]:
                     ch_sub = is_sub or (ch in UNICODE_SUB_CHARS)
                     char_records.append({
                         "ch": ch.translate(UNICODE_SUB_MAP),
                         "is_sub": ch_sub,
+                        "is_sup": is_sup and not ch_sub,
                         "fs_pt": r["fs_pt"],
                         "ly": r["ly"],
                     })
         # Anchor coords for explicit-pos text
         if has_mathtext_wrapper:
-            # For mathtext wrapper <g transform="translate(tx ty)">, anchor is world pos of (0, base_ly)
-            # We refine right/middle anchor via actual bbox in layout engine when needed
             ax, ay = apply_matrix(mat, 0.0, base_ly if span_entries else 0.0)
         else:
-            tx = float(text_el.attrib.get("x", span_entries[0]["lx"] if span_entries else 0.0))
-            ty = float(text_el.attrib.get("y", base_ly if span_entries else 0.0))
+            tx = _first_float(text_el.attrib.get("x"), span_entries[0]["lx"] if span_entries else 0.0)
+            ty = _first_float(text_el.attrib.get("y"), base_ly if span_entries else 0.0)
             ax, ay = apply_matrix(mat, tx, ty)
     else:
         # Standard <text> (possibly with relative dy / baseline-shift <tspan>s)
-        tx = float(text_el.attrib.get("x", "0"))
-        ty = float(text_el.attrib.get("y", "0"))
+        tx = _first_float(text_el.attrib.get("x"), 0.0)
+        ty = _first_float(text_el.attrib.get("y"), 0.0)
         ax, ay = apply_matrix(mat, tx, ty)
         cur_dy = 0.0
         cur_base_fs = base_fs_pt or 7.0
@@ -660,9 +697,15 @@ def extract_group_text_info(g_el, pt_per_unit: float = 1.0) -> dict | None:
                     or (dy_val > 0.35)
                     or (fs_pt < cur_base_fs * 0.82 and dy_val > 0.1)
                 )
+                is_sup = (
+                    bs_val == "super"
+                    or (dy_val < -0.35 and fs_pt < cur_base_fs * 0.9)
+                    or (fs_pt < cur_base_fs * 0.82 and dy_val < -0.1)
+                )
                 char_records.append({
                     "ch": ch.translate(UNICODE_SUB_MAP),
                     "is_sub": is_sub,
+                    "is_sup": is_sup and not is_sub,
                     "fs_pt": fs_pt,
                     "ly": ty + dy_val,
                 })
@@ -673,13 +716,13 @@ def extract_group_text_info(g_el, pt_per_unit: float = 1.0) -> dict | None:
             if local_tag(child.tag) == "tspan":
                 dy_attr = child.attrib.get("dy")
                 if dy_attr is not None:
-                    dy_len = parse_css_length(dy_attr, eff_pt_per_unit)
+                    dy_len = parse_css_length(dy_attr, eff_pt_per_unit, cur_base_fs)
                     if dy_len is not None:
                         cur_dy += dy_len
                 if "y" in child.attrib:
-                    cur_dy = float(child.attrib["y"]) - ty
+                    cur_dy = _first_float(child.attrib.get("y"), ty) - ty
                 fs_s = get_style_prop(child, "font-size")
-                fs_pt = parse_css_length(fs_s, eff_pt_per_unit) if fs_s else cur_base_fs
+                fs_pt = parse_css_length(fs_s, eff_pt_per_unit, cur_base_fs) if fs_s else cur_base_fs
                 bs = (get_style_prop(child, "baseline-shift") or "").lower()
                 c_txt = "".join(child.itertext())
                 if c_txt:
@@ -714,7 +757,10 @@ def extract_group_text_info(g_el, pt_per_unit: float = 1.0) -> dict | None:
 
     norm_text = "".join(r["ch"] for r in norm_records)
     sub_flags = [r["is_sub"] for r in norm_records]
-    non_sub_sizes = [r["fs_pt"] for r in norm_records if not r["is_sub"] and r["ch"].strip()]
+    non_sub_sizes = [
+        r["fs_pt"] for r in norm_records
+        if not r["is_sub"] and not r.get("is_sup") and r["ch"].strip()
+    ]
     if not non_sub_sizes:
         non_sub_sizes = [base_fs_pt or 7.0]
     non_sub_sizes_sorted = sorted(non_sub_sizes)
@@ -742,6 +788,8 @@ def extract_group_text_info(g_el, pt_per_unit: float = 1.0) -> dict | None:
         "base_font_size_pt": modal_base_fs,
         "non_sub_sizes_pt": non_sub_sizes,
         "font_family": font_family,
+        "font_weight": font_weight,
+        "font_style": font_style,
         "text_anchor": text_anchor,
         "logical_anchor": logical_anchor,
         "fill": fill_raw,
@@ -775,6 +823,8 @@ def rewrite_group_text(
     anchor: str,
     rotation_deg: float,
     width_measurer,
+    font_weight: str | None = None,
+    font_style: str | None = None,
 ) -> None:
     """Replace the text content inside <g id="..."> cleanly, preserving g_el's id.
 
@@ -791,15 +841,18 @@ def rewrite_group_text(
     fill_norm = None
     if fill and fill.strip().lower() not in ("", "none", "#000", "#000000", "black"):
         fill_norm = fill.strip()
-    elif fill and fill.strip().lower() in ("#000", "#000000", "black"):
-        # Only keep explicit black if fill was explicitly non-empty black? No, Matplotlib omits black fill
-        fill_norm = None
+
+    extra_font_style: list[str] = []
+    if font_weight and font_weight.strip().lower() not in ("normal", "400", ""):
+        extra_font_style.append(f"font-weight: {font_weight.strip()}")
+    if font_style and font_style.strip().lower() not in ("normal", ""):
+        extra_font_style.append(f"font-style: {font_style.strip()}")
 
     fs_str = f"{font_size_pt:g}px"
     has_sub = any(sub_flags)
 
     if not has_sub:
-        style_parts = [
+        style_parts = extra_font_style + [
             f"font-size: {fs_str}",
             f"font-family: '{font_family}'",
             f"text-anchor: {anchor}",
@@ -835,7 +888,7 @@ def rewrite_group_text(
     else:
         x_left = anchor_x
 
-    style_parts = [
+    style_parts = extra_font_style + [
         f"font-size: {fs_str}",
         f"font-family: '{font_family}'",
         "text-anchor: start",
@@ -854,7 +907,7 @@ def rewrite_group_text(
     for (r_txt, is_sub), w in zip(runs, widths):
         r_fs = sub_fs if is_sub else font_size_pt
         cy = anchor_y + sub_dy if is_sub else anchor_y
-        ts_style = [f"font-size: {r_fs:g}px", f"font-family: '{font_family}'"]
+        ts_style = extra_font_style + [f"font-size: {r_fs:g}px", f"font-family: '{font_family}'"]
         if fill_norm:
             ts_style.append(f"fill: {fill_norm}")
         ts = etree.SubElement(t_el, SVG_PREFIX + "tspan")

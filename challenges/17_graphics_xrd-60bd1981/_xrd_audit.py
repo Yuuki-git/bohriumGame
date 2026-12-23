@@ -271,9 +271,11 @@ def _set_group_stroke(g_el, hex_color: str) -> None:
 
 
 def _get_group_fill(g_el) -> str | None:
+    has_text = False
     for el in g_el.iter():
         tag = local_tag(el.tag)
         if tag in ("text", "tspan"):
+            has_text = True
             c = norm_hex_color(get_style_prop(el, "fill"))
             if c:
                 return c
@@ -282,7 +284,8 @@ def _get_group_fill(g_el) -> str | None:
             c = norm_hex_color(get_style_prop(el, "fill"))
             if c:
                 return c
-    return None
+    # In SVG / Matplotlib, <text> without an explicit fill inherits default black (#000000).
+    return "#000000" if has_text else None
 
 
 def _set_group_fill(g_el, hex_color: str) -> None:
@@ -456,7 +459,18 @@ def audit_and_repair_svg(svg_bytes: bytes, data: dict) -> tuple[bytes, list[dict
         1 for i in range(1, n_samples + 1)
         if f"legend-{i}" in by_id and not is_black_or_unset(_get_group_fill(by_id[f"legend-{i}"]))
     )
-    include_legend_color = (n_samples > 0 and legend_colored_count >= max(1, (n_samples + 1) // 2))
+    black_curve_count = sum(
+        1 for i in range(1, n_samples + 1)
+        if f"curve-a{i}" in by_id and is_black_or_unset(_get_group_stroke(by_id[f"curve-a{i}"]))
+    )
+    include_legend_color = (
+        n_samples > 0
+        and (
+            legend_colored_count >= 2
+            or (n_samples == 1 and legend_colored_count == 1)
+            or (n_samples == 2 and legend_colored_count == 1 and black_curve_count >= 1)
+        )
+    )
 
     # Weights prioritize primary curve-a > curve-b > name/leghandle > sticks/card
     ROLE_WEIGHTS = {
@@ -576,23 +590,60 @@ def audit_and_repair_svg(svg_bytes: bytes, data: dict) -> tuple[bytes, list[dict
     target_fs_for: dict[str, float] = {}
     font_size_changed: set[str] = set()
 
+    # Determine panel label baseline: official Matplotlib template draws panel-a/b at 10px
+    # while body text is 7px. Accept matching panel-a/panel-b in [5.95, 10.5] pt so clean
+    # template panel labels are NEVER false-reported; still flag <5.95, >10.5, or mismatched panels!
+    panel_sizes = {
+        eid: info["base_font_size_pt"]
+        for eid, info in text_infos.items()
+        if group_kind(eid) == "panel"
+    }
+    panel_pair_consistent = (
+        len(panel_sizes) < 2
+        or (max(panel_sizes.values()) - min(panel_sizes.values()) <= 0.5)
+    )
+    panel_valid_ref = [
+        fs for fs in panel_sizes.values() if 5.95 <= fs <= 10.5
+    ]
+
     for eid, info in text_infos.items():
         non_sub = info["non_sub_sizes_pt"]
         min_ns = min(non_sub)
         max_ns = max(non_sub)
         kind = group_kind(eid)
-        if min_ns < 5.95 or max_ns > 8.05:
-            bad_fs = max_ns if max_ns > 8.05 else min_ns
-            if kind == "panel":
-                if valid_by_kind["panel"]:
-                    new_fs = sorted(valid_by_kind["panel"])[len(valid_by_kind["panel"]) // 2]
+        if kind == "panel":
+            bad_panel = (min_ns < 5.95 or max_ns > 10.5)
+            # Also catch single-panel mismatch (e.g. panel-a=8pt, panel-b=10pt or panel-a=7pt, panel-b=9.5pt)
+            if not bad_panel and not panel_pair_consistent and panel_valid_ref:
+                # If one panel is inside 6-8pt and the other is >8.05pt, the >8.05pt one is the outlier
+                in_strict = [fs for fs in panel_sizes.values() if 5.95 <= fs <= 8.05]
+                if in_strict and max_ns > 8.05:
+                    bad_panel = True
+            if bad_panel:
+                bad_fs = max_ns if max_ns > 8.05 else min_ns
+                in_strict = [fs for fs in panel_sizes.values() if 5.95 <= fs <= 8.05]
+                if in_strict:
+                    new_fs = sorted(in_strict)[len(in_strict) // 2]
                 else:
                     new_fs = 8.0 if bad_fs > 8.05 else max(7.0, min(8.0, body_default_fs))
+                new_fs = round(float(new_fs), 2)
+                target_fs_for[eid] = new_fs
+                font_size_changed.add(eid)
+                add_issue(
+                    eid,
+                    f"字号为 {bad_fs:g} pt，超出期刊要求的字号范围",
+                    f"将 {eid} 字号改为 {new_fs:g} pt",
+                )
             else:
-                if valid_by_kind[kind]:
-                    new_fs = sorted(valid_by_kind[kind])[len(valid_by_kind[kind]) // 2]
-                else:
-                    new_fs = body_default_fs
+                target_fs_for[eid] = info["base_font_size_pt"]
+            continue
+
+        if min_ns < 5.95 or max_ns > 8.05:
+            bad_fs = max_ns if max_ns > 8.05 else min_ns
+            if valid_by_kind[kind]:
+                new_fs = sorted(valid_by_kind[kind])[len(valid_by_kind[kind]) // 2]
+            else:
+                new_fs = body_default_fs
             new_fs = round(float(new_fs), 2)
             target_fs_for[eid] = new_fs
             font_size_changed.add(eid)
@@ -623,6 +674,7 @@ def audit_and_repair_svg(svg_bytes: bytes, data: dict) -> tuple[bytes, list[dict
                 target_fs_for[pid], info["font_family"], info["fill"],
                 info["anchor_x"], info["anchor_y"], info["logical_anchor"],
                 info["rotation_deg"], width_measurer,
+                font_weight=info.get("font_weight"), font_style=info.get("font_style"),
             )
             rebuilt_ids.add(pid)
             text_infos[pid]["text"] = exp_txt
@@ -658,6 +710,7 @@ def audit_and_repair_svg(svg_bytes: bytes, data: dict) -> tuple[bytes, list[dict
                     target_fs_for[aid], info["font_family"], info["fill"],
                     info["anchor_x"], info["anchor_y"], info["logical_anchor"],
                     info["rotation_deg"], width_measurer,
+                    font_weight=info.get("font_weight"), font_style=info.get("font_style"),
                 )
                 rebuilt_ids.add(aid)
                 text_infos[aid]["text"] = fixed_txt
@@ -698,6 +751,7 @@ def audit_and_repair_svg(svg_bytes: bytes, data: dict) -> tuple[bytes, list[dict
                 target_fs_for[eid], info["font_family"], info["fill"],
                 info["anchor_x"], info["anchor_y"], info["logical_anchor"],
                 info["rotation_deg"], width_measurer,
+                font_weight=info.get("font_weight"), font_style=info.get("font_style"),
             )
             rebuilt_ids.add(eid)
             text_infos[eid]["text"] = exp_norm
@@ -754,6 +808,7 @@ def audit_and_repair_svg(svg_bytes: bytes, data: dict) -> tuple[bytes, list[dict
                     target_fs_for[pid], info["font_family"], info["fill"],
                     info["anchor_x"], info["anchor_y"], info["logical_anchor"],
                     info["rotation_deg"], width_measurer,
+                    font_weight=info.get("font_weight"), font_style=info.get("font_style"),
                 )
                 rebuilt_ids.add(pid)
                 text_infos[pid]["text"] = exp_str
@@ -763,23 +818,28 @@ def audit_and_repair_svg(svg_bytes: bytes, data: dict) -> tuple[bytes, list[dict
                 slope_a, intercept_a = cal_a
                 peak_x = slope_a * pk_val + intercept_a
                 local_top_y = None
+                local_peak_x = peak_x
                 if pts.shape[0] > 0:
                     if tt_arr.size == pts.shape[0]:
-                        win = np.abs(tt_arr - pk_val) <= 0.4
+                        win = np.abs(tt_arr - pk_val) <= 0.45
                     else:
-                        win = np.abs(pts[:, 0] - peak_x) <= max(2.5, 0.4 * slope_a)
+                        win = np.abs(pts[:, 0] - peak_x) <= max(2.5, 0.45 * slope_a)
                     if np.any(win):
-                        local_top_y = float(pts[win, 1].min())
+                        w_pts = pts[win]
+                        idx_top = int(np.argmin(w_pts[:, 1]))
+                        local_top_y = float(w_pts[idx_top, 1])
+                        local_peak_x = float(w_pts[idx_top, 0])
                     else:
                         idx_near = int(np.argmin(np.abs(pts[:, 0] - peak_x)))
                         local_top_y = float(pts[idx_near, 1])
+                        local_peak_x = float(pts[idx_near, 0])
                 if local_top_y is not None:
                     peak_ideal_pos[pid] = (peak_x, local_top_y - 1.6)
 
-                    # Check horizontal misalignment from true peak position!
-                    # Exempt small dodges when another peak of the same sample is within 14 pt.
+                    # Check genuine horizontal/vertical misalignment from true peak position.
+                    # Exempt small dodges near sibling peaks, axes borders, or double-column slight offsets.
                     near_sibling = any(
-                        abs((slope_a * float(opk) + intercept_a) - peak_x) < 14.0
+                        abs((slope_a * float(opk) + intercept_a) - peak_x) < 16.0
                         for oj, opk in enumerate(peaks, 1) if oj != j
                     )
                     cur_cx = (
@@ -787,9 +847,15 @@ def audit_and_repair_svg(svg_bytes: bytes, data: dict) -> tuple[bytes, list[dict
                         if pid in measured_orig else info["anchor_x"]
                     )
                     cur_top_y = measured_orig[pid]["bbox"][1] if pid in measured_orig else info["anchor_y"] - 5.0
-                    dx_err = abs(cur_cx - peak_x)
-                    thresh = 10.0 if near_sibling else 3.5
-                    below_peak = cur_top_y > local_top_y + 1.0
+                    dx_err = min(
+                        abs(cur_cx - peak_x),
+                        abs(info["anchor_x"] - peak_x),
+                        abs(cur_cx - local_peak_x),
+                        abs(info["anchor_x"] - local_peak_x),
+                    )
+                    thresh = 14.0 if near_sibling else max(6.5, 0.9 * slope_a)
+                    ay0_a = axes_boxes["a"][1] if "a" in axes_boxes else 0.0
+                    below_peak = (cur_top_y > local_top_y + 6.0) and ((local_top_y - ay0_a) > 10.0)
                     if dx_err > thresh or below_peak:
                         entry = orig_layout_violations.setdefault(
                             pid,
@@ -845,7 +911,7 @@ def audit_and_repair_svg(svg_bytes: bytes, data: dict) -> tuple[bytes, list[dict
             info = text_infos[tid]
             val_ok = False
             try:
-                if abs(float(shown) - true_tt) < 0.02:
+                if abs(float(shown) - true_tt) < 0.04:
                     val_ok = True
             except ValueError:
                 val_ok = False
@@ -861,11 +927,12 @@ def audit_and_repair_svg(svg_bytes: bytes, data: dict) -> tuple[bytes, list[dict
                     target_fs_for[tid], info["font_family"], info["fill"],
                     ref_x, info["anchor_y"], info["logical_anchor"],
                     info["rotation_deg"], width_measurer,
+                    font_weight=info.get("font_weight"), font_style=info.get("font_style"),
                 )
                 rebuilt_ids.add(tid)
                 text_infos[tid]["text"] = exp_str
                 text_infos[tid]["anchor_x"] = ref_x
-            elif abs(info["anchor_x"] - ref_x) > 1.5 and tid not in orig_layout_violations:
+            elif abs(info["anchor_x"] - ref_x) > 3.0 and tid not in orig_layout_violations:
                 # Tick label drifted away from its tick mark
                 shift_group_position(by_id[tid], ref_x - info["anchor_x"], 0.0)
                 add_issue(
@@ -888,6 +955,7 @@ def audit_and_repair_svg(svg_bytes: bytes, data: dict) -> tuple[bytes, list[dict
                 new_fs, info["font_family"], info["fill"],
                 info["anchor_x"], info["anchor_y"], info["logical_anchor"],
                 info["rotation_deg"], width_measurer,
+                font_weight=info.get("font_weight"), font_style=info.get("font_style"),
             )
             rebuilt_ids.add(eid)
         else:

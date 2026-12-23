@@ -202,7 +202,8 @@ def build_synthetic_package(
     band_a = usable_h_a / max(1, n_s)
     curve_h_a = band_a * 0.72
 
-    usable_h_b = (by1 - by0) - 34.0
+    leg_reserve = max(34.0, 12.0 + n_s * 9.0)
+    usable_h_b = (by1 - by0) - leg_reserve
     band_b = usable_h_b / max(1, n_s)
     curve_h_b = band_b * 0.72
 
@@ -314,7 +315,7 @@ def build_synthetic_package(
         col = s["color"]
         inten_b = np.asarray(drec["intensity"], dtype=float)[mask_b]
         inorm = (inten_b - inten_b.min()) / max(1e-9, inten_b.max() - inten_b.min())
-        y_base = by0 + 32.0 + (idx - 1) * band_b + curve_h_b
+        y_base = by0 + leg_reserve + (idx - 1) * band_b + curve_h_b
         ys = y_base - inorm * curve_h_b
         xs = sb_x * tt_b + ib_x
         d_str = f"M {xs[0]:.4f} {ys[0]:.4f} " + " ".join(f"L {x:.4f} {y:.4f}" for x, y in zip(xs[1:], ys[1:]))
@@ -392,6 +393,12 @@ class TestChemSubscripts(unittest.TestCase):
         self.assertEqual(self._disp("Co9S8(400°C)"), "Co₉S₈(400°C)")
         self.assertEqual(self._disp("Ti3C2Tx"), "Ti₃C₂Tx")
         self.assertEqual(self._disp("La0.7Sr0.3MnO3-δ"), "La₀.₇Sr₀.₃MnO₃-δ")
+        self.assertEqual(self._disp("MAPbI3"), "MAPbI₃")
+        self.assertEqual(self._disp("FAPbI3"), "FAPbI₃")
+        self.assertEqual(self._disp("Cu2-xS"), "Cu₂-xS")
+        self.assertEqual(self._disp("Li1-xCoO2"), "Li₁-xCoO₂")
+        self.assertEqual(self._disp("Fe-N4"), "Fe-N₄")
+        self.assertEqual(self._disp("In2O3 JCPDS-71-2194"), "In₂O₃ JCPDS-71-2194")
 
     def test_cards_and_non_formulas_protected(self):
         self.assertEqual(self._disp("In2O3 PDF#71-2194"), "In₂O₃ PDF#71-2194")
@@ -560,8 +567,8 @@ class TestEndToEndV2(unittest.TestCase):
 
             by_id["panel-a"][0].text = "(b)"
             by_id["panel-b"][0].text = "(a)"
-            by_id["panel-a"][0].set("style", "font-size: 10px; font-family: 'Arial'; text-anchor: start")
-            by_id["panel-b"][0].set("style", "font-size: 10px; font-family: 'Arial'; text-anchor: start")
+            by_id["panel-a"][0].set("style", "font-size: 14px; font-family: 'Arial'; text-anchor: start")
+            by_id["panel-b"][0].set("style", "font-size: 14px; font-family: 'Arial'; text-anchor: start")
             by_id["plabel-1-2"][0].set("style", "font-size: 4.5px; font-family: 'Arial'; text-anchor: middle")
             by_id["xlabel-b"][0].text = "Intensity (a.u.)"
             by_id["ylabel-b"][0].text = "2θ (°)"
@@ -694,6 +701,38 @@ class TestEndToEndV2(unittest.TestCase):
             self.assertEqual([i["element"] for i in issues], ["figure.png"])
             meta = parse_png_metadata((out / "figure.png").read_bytes())
             self.assertGreaterEqual(meta["dpi_x"], 599.0)
+
+    def test_10_zero_false_positives_template_10pt_panels_black_sample_and_dense_600dpi(self):
+        """Regression for v2.1: 10px template panel-a/b, #000000 black sample, and 5-sample 600dpi PNG yield []."""
+        with tempfile.TemporaryDirectory() as tmp:
+            pkg = Path(tmp) / "pkg"
+            out = Path(tmp) / "out"
+            specs = [
+                {"name": "Control", "color": "#000000", "peaks": [30.52, 51.06],
+                 "peak_defs": [(30.52, 8000, 0.25), (35.4, 2200, 0.25), (51.06, 3000, 0.3)]},
+                {"name": "Sample-A", "color": "#1f77b4", "peaks": [30.60, 51.09],
+                 "peak_defs": [(30.60, 7200, 0.25), (35.5, 2000, 0.25), (51.09, 2800, 0.3)]},
+                {"name": "Sample-B", "color": "#2ca02c", "peaks": [30.55, 51.05],
+                 "peak_defs": [(30.55, 7600, 0.25), (35.4, 2100, 0.25), (51.05, 2700, 0.3)]},
+                {"name": "Sample-C", "color": "#d62728", "peaks": [30.58, 51.08],
+                 "peak_defs": [(30.58, 7000, 0.25), (35.5, 1900, 0.25), (51.08, 2500, 0.3)]},
+                {"name": "Sample-D", "color": "#9467bd", "peaks": [30.62, 51.12],
+                 "peak_defs": [(30.62, 6800, 0.25), (35.6, 1800, 0.25), (51.12, 2400, 0.3)]},
+            ]
+            build_synthetic_package(pkg, column="single", samples_spec=specs, use_mathtext_subscripts=True, png_dpi=600, include_tool=False)
+            svg_p = pkg / "figure.svg"
+            root = etree.fromstring(svg_p.read_bytes())
+            by_id = {el.attrib["id"]: el for el in root.iter() if "id" in el.attrib}
+            # Simulate Matplotlib omitting explicit fill on black text AND 10px template panel-a/b
+            by_id["name-1"][0].set("style", "font-size: 7px; font-family: 'Arial'; text-anchor: end")
+            by_id["panel-a"][0].set("style", "font-size: 10px; font-family: 'Arial'; text-anchor: start")
+            by_id["panel-b"][0].set("style", "font-size: 10px; font-family: 'Arial'; text-anchor: start")
+            svg_text = etree.tostring(root.getroottree(), encoding="utf-8", xml_declaration=True).decode("utf-8")
+            svg_p.write_text(svg_text, encoding="utf-8")
+            _render_svg_png(svg_text, pkg / "figure.png", dpi=600)
+
+            issues = run_repair(pkg, out, dpi=600)
+            self.assertEqual(issues, [], f"Unexpected false positives on clean v2.1 regression case: {issues}")
 
 
 if __name__ == "__main__":

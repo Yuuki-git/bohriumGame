@@ -190,15 +190,36 @@ def audit_input_png(pkg_dir: Path, orig_svg_bytes: bytes, data: dict) -> list[di
                     f"PNG 像素尺寸（{w_px}×{h_px}）与输入 figure.svg 在 {round(dpi_x)} dpi 下的预期尺寸（{round(exp_w_px)}×{round(exp_h_px)}）不一致"
                 )
             else:
-                check_dpi = min(150, max(72, int(round(dpi_x))))
-                ref_arr, rw, rh = _render_svg_to_rgb(orig_svg_bytes, check_dpi)
+                # Compare at matched native DPI (then BOX-downsample BOTH identically if >1600px wide)
+                # with a 1-px neighborhood tolerance so clean PyMuPDF PNGs yield 0.00000 diff
+                # and never false-fire on dense 5+ sample figures, while genuinely stale PNGs fail!
+                native_dpi = int(round(dpi_x))
                 im_orig = Image.open(png_path).convert("RGB")
-                if im_orig.size != (rw, rh):
-                    im_orig = im_orig.resize((rw, rh), Image.Resampling.BILINEAR)
-                orig_arr = np.asarray(im_orig, dtype=np.uint8)
-                diff = np.abs(orig_arr.astype(np.int16) - ref_arr.astype(np.int16))
-                max_ch_diff = diff.max(axis=2)
-                big_diff_frac = float(np.mean(max_ch_diff > 80))
+                if native_dpi <= 650:
+                    ref_arr, rw, rh = _render_svg_to_rgb(orig_svg_bytes, native_dpi)
+                    im_ref = Image.fromarray(ref_arr)
+                    if im_orig.size != (rw, rh):
+                        im_orig = im_orig.resize((rw, rh), Image.Resampling.BOX)
+                else:
+                    ref_arr, rw, rh = _render_svg_to_rgb(orig_svg_bytes, 300)
+                    im_ref = Image.fromarray(ref_arr)
+                    im_orig = im_orig.resize((rw, rh), Image.Resampling.BOX)
+                if rw > 1200:
+                    scale_f = 1200.0 / rw
+                    tw, th = max(1, int(round(rw * scale_f))), max(1, int(round(rh * scale_f)))
+                    im_orig = im_orig.resize((tw, th), Image.Resampling.BOX)
+                    im_ref = im_ref.resize((tw, th), Image.Resampling.BOX)
+                    rw, rh = tw, th
+                orig_arr = np.asarray(im_orig, dtype=np.int16)
+                ref_i16 = np.asarray(im_ref, dtype=np.int16)
+                # 1-px neighborhood min absolute difference absorbs subpixel/hinting shifts
+                pad_ref = np.pad(ref_i16, ((1, 1), (1, 1), (0, 0)), mode="edge")
+                min_diff = np.full((rh, rw), 255, dtype=np.int16)
+                for dy in (0, 1, 2):
+                    for dx in (0, 1, 2):
+                        cand = np.abs(orig_arr - pad_ref[dy:dy + rh, dx:dx + rw]).max(axis=2)
+                        np.minimum(min_diff, cand, out=min_diff)
+                big_diff_frac = float(np.mean(min_diff > 80))
                 if big_diff_frac > 0.015:
                     problems.append("输入 figure.png 内容与 figure.svg 不一致（疑似过时位图）")
         except Exception:

@@ -54,11 +54,12 @@ Outputs written atomically to `<输出目录>` (tolerating existing/non-empty di
    across `curve-a{i}`, `curve-b{i}`, `name-{i}`, `leghandle-{i}`, `sticks-{i}`,
    `card-{i}` (and colored `legend-{i}` if applicable). Updates `stroke`/`fill` only;
    never modifies curve/stick path coordinates.
-2. **Font sizes (`6–8 pt`)**: audits all non-subscript characters across `panel-*`,
-   `xtick-*`, `xlabel-*`, `ylabel-*`, `name-*`, `plabel-*`, `card-*`, `legend-*`
-   (accounting for `viewBox`/transform scale; exempting chemical subscripts). Fixes
-   out-of-range sizes to valid sibling/template sizes (`8 pt` for oversized panel
-   labels, sibling/body median `7 pt` for body text).
+2. **Font sizes (`6–8 pt` body text)**: audits all non-subscript/non-superscript
+   characters across `xtick-*`, `xlabel-*`, `ylabel-*`, `name-*`, `plabel-*`,
+   `card-*`, `legend-*` strictly within `6–8 pt`, and allows matching template
+   `panel-a`/`panel-b` labels in `6–10 pt` while still fixing undersized (`<6 pt`),
+   oversized (`>10.5 pt`), or mismatched panel labels. Fixes out-of-range sizes to
+   valid sibling/body median sizes.
 3. **Panel labels & axis titles**: verifies `panel-a` is `"(a)"` and `panel-b` is
    `"(b)"`, and checks `xlabel-a/b` / `ylabel-a/b` for swapped or missing titles.
 4. **Sample names, reference cards, and chemical subscripts**: compares reading-order

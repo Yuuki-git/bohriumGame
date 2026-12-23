@@ -269,7 +269,7 @@ class LayoutEngine:
         )
         pm = pymupdf.open(stream=svg_s.encode("utf-8"), filetype="svg")[0].get_pixmap(dpi=self.dpi, alpha=False)
         arr = np.frombuffer(pm.samples, dtype=np.uint8).reshape(pm.height, pm.width, 3)
-        return np.any(arr < 225, axis=2)
+        return np.any(arr < 195, axis=2)
 
     def _build_obstacle_masks(self) -> None:
         cs_els = []
@@ -373,7 +373,7 @@ class LayoutEngine:
             clip = pymupdf.Rect(x0, y0, x1, y1)
             pm = page.get_pixmap(dpi=self.dpi, clip=clip, alpha=False)
             arr = np.frombuffer(pm.samples, dtype=np.uint8).reshape(pm.height, pm.width, 3)
-            mask = np.any(arr < 225, axis=2)
+            mask = np.any(arr < 195, axis=2)
             ys, xs = np.where(mask)
             if len(xs) == 0:
                 continue
@@ -436,16 +436,16 @@ class LayoutEngine:
             if by1 > self.H + 0.25:
                 ovf.append("bottom")
 
-            # Curve / stick collision: either >=3 ink pixels at 288dpi OR
+            # Curve / stick collision: either >=6 solid ink pixels at 288dpi OR
             # shrunk inner bbox intersected by a curve/stick segment (catches sticks cutting through spaces)
             ink_cs = self.ink_overlap_with_mask(rec, self.curves_sticks_mask)
-            inner_rect = (bx0 + 0.45, by0 + 0.45, bx1 - 0.45, by1 - 0.45)
+            inner_rect = (bx0 + 0.60, by0 + 0.60, bx1 - 0.60, by1 - 0.60)
             seg_cs = any_segment_hits_rect(self.curve_stick_segs, inner_rect)
-            curve_ov = (ink_cs >= 3) or seg_cs
+            curve_ov = (ink_cs >= 6) or seg_cs
 
             # Legend handle collision
             ink_lh = self.ink_overlap_with_mask(rec, self.leghandles_mask)
-            lh_ov = ink_lh >= 3
+            lh_ov = ink_lh >= 6
 
             text_ovs = []
             for other in eids:
@@ -454,7 +454,7 @@ class LayoutEngine:
                 obx0, oby0, obx1, oby1 = measured[other]["bbox"]
                 ix = min(bx1, obx1) - max(bx0, obx0)
                 iy = min(by1, oby1) - max(by0, oby0)
-                if ix > 0.35 and iy > 0.35:
+                if ix > 0.50 and iy > 0.50:
                     text_ovs.append(other)
 
             if ovf or curve_ov or lh_ov or text_ovs:
