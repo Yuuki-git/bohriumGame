@@ -1,179 +1,110 @@
 ---
 name: xrd-figure-check
 description: >-
-  Audit and minimally repair two-panel XRD artwork packages (figure.svg,
-  figure.png, data.json, tools/svg2png.py) using fix_figure.py. Detects and
-  fixes peak label errors (2theta and hkl), sample name confusions, PDF
-  standard card number typos, and legend-curve color mismatches while strictly
-  preserving experimental XRD curve geometry (d/points) and coordinates.
-  Re-exports figure.png via tools/svg2png.py and emits issues.json and
-  result.json. Not for unknown phase identification, crystal structure
-  refinement, or modifying measured XRD data.
+  Self-check and minimally repair two-panel XRD artwork packages (figure.svg,
+  figure.png, data.json, tools/svg2png.py) via fix_figure.py. Audits and repairs
+  sample names, chemical formula subscripts (protecting PDF/JCPDS card numbers),
+  peak 2theta values and alignment, curve-calibrated x-axis ticks, panel labels,
+  6-8 pt font sizes, per-sample color consistency, layout overlaps and canvas
+  overflow, and >=300 dpi PNG physical width while keeping canvas size, all
+  element IDs, and curve/stick coordinates strictly unchanged.
 ---
 
-# S01｜XRD 双面板图稿自查与最小修复
+# S01｜科研绘图·XRD 图稿自查与修复
 
 ## Scope and boundaries
 
-This Skill audits and repairs two-panel XRD artwork packages containing
-`figure.svg`, `figure.png`, `data.json`, and `tools/svg2png.py` via the
-standard two-argument CLI:
+This Skill executes deterministic pre-submission self-check and surgical repair on
+two-panel XRD artwork packages (`figure.svg`, `figure.png`, `data.json`,
+`tools/svg2png.py`) via the root CLI:
 
 ```sh
-PYTHONDONTWRITEBYTECODE=1 python3 -B /skills/weekly-skill/fix_figure.py <pkg_dir> <out_dir>
+PYTHONDONTWRITEBYTECODE=1 python -X utf8 -B fix_figure.py <图稿包目录> <输出目录>
 ```
 
-What this Skill covers:
-- **Peak labels (`peak_label`)**: wrong 2θ angle text, wrong `(hkl)` Miller
-  index, or mismatched peak annotation text relative to `data.json` and the
-  calibrated x-axis (`2θ <-> SVG x`).
-- **Sample names (`sample_name`)**: typos, swapped curve labels, or confused
-  legend names vs. `data.json`.
-- **PDF / JCPDS standard card numbers (`pdf_card`)**: digit typos in
-  `PDF#...` / `JCPDS ...` / standard card strings vs. `data.json`.
-- **Legend-curve color correspondence (`legend_curve`)**: legend swatch
-  `stroke`/`fill` (direct attribute or inline CSS `style`) disagreeing with the
-  corresponding experimental curve color / `data.json`.
-- **Strict curve immutability**: experimental XRD curve `<path d="...">` and
-  `<polyline points="...">`, element coordinates (`x`, `y`, `dx`, `dy`),
-  `transform`, and `viewBox` are NEVER modified and are SHA-256 verified before
-  and after repair.
-
-What this Skill explicitly does **not** do:
-- Identify unknown crystalline phases, refine crystal structures, or generate
-  new materials-science claims.
-- Modify measured XRD intensities, peak coordinates, curve paths, or axis
-  geometry to hide a label discrepancy.
-- Reconstruct arbitrary non-XRD scientific figures from scratch.
+Outputs written atomically to `<输出目录>` (tolerating existing/non-empty directories):
+- `figure.svg`: minimally repaired vector figure preserving canvas dimensions,
+  all `<g id>`s, exact curve (`curve-a{i}`, `curve-b{i}`) and reference stick
+  (`sticks-{i}`) coordinates, and exact text element count.
+- `figure.png`: freshly rendered from repaired `figure.svg` at 600 dpi (>= 300 dpi)
+  with valid `pHYs` DPI metadata so `pixel_width / dpi == width_cm` (8.3 cm single
+  column or 17.1 cm double column).
+- `issues.json`: top-level JSON array of `{"element", "problem", "fix"}` entries
+  listing only genuinely detected and repaired defects (empty `[]` on clean figures;
+  zero false positives).
 
 ## Workflow
 
-### Step 1: Inspect runtime inputs and contract (read-only)
+### Step 1: Audit input `figure.png` and parse `data.json` + `figure.svg`
+1. Parse `data.json` (`column`, `width_cm`, `panels.a/b.x_range`, `samples[i]` with
+   `name`, `two_theta`, `intensity`, `peaks`, and optional `card`).
+2. Inspect input `figure.png` raw `IHDR` + `pHYs` chunks (with CRC verification) for:
+   - missing or non-metric `pHYs` DPI tag,
+   - resolution `< 300 dpi` or non-square DPI,
+   - physical width `pixel_width / dpi * 2.54 != width_cm`,
+   - stale/inconsistent bitmap relative to input `figure.svg`.
+   Report `{"element": "figure.png", ...}` ONLY if an input PNG defect is actually present.
+3. Parse `figure.svg` safely via `lxml.etree` (entities/network disabled; rejects
+   `<script>`/`<foreignObject>`/`<!ENTITY>`), extract axes boxes from `<clipPath>`,
+   and calibrate `two_theta <-> svg_x` for panels (a) and (b) directly from immutable
+   curve vertices (`curve-a*`, `curve-b*`) with clipPath/endpoint fallback.
 
-1. List `<pkg_dir>` and inspect `data.json`, `figure.svg`, `figure.png`, and
-   `tools/svg2png.py`. Keep `<pkg_dir>` strictly read-only.
-2. Check `/input/case.json` and `task.md` (if present in the runtime container)
-   for `case_id`, exact output paths, and `output_contract` fields.
-3. Confirm what schema keys `data.json` uses (for example `samples`/`curves`/
-   `patterns`, `peaks`/`reflections`/`hkl_labels`, `pdf_cards`/`jcpds`/
-   `standards`, `legend`/`colors`, `panels`/`panel_a`/`panel_b`). Unknown
-   metadata keys are preserved in `data_summary.ignored_keys` and never block
-   execution.
+### Step 2: Run full 9-category audit and surgical repair
+1. **Color consistency per sample `i`**: weighted majority vote + global distinctness
+   across `curve-a{i}`, `curve-b{i}`, `name-{i}`, `leghandle-{i}`, `sticks-{i}`,
+   `card-{i}` (and colored `legend-{i}` if applicable). Updates `stroke`/`fill` only;
+   never modifies curve/stick path coordinates.
+2. **Font sizes (`6–8 pt`)**: audits all non-subscript characters across `panel-*`,
+   `xtick-*`, `xlabel-*`, `ylabel-*`, `name-*`, `plabel-*`, `card-*`, `legend-*`
+   (accounting for `viewBox`/transform scale; exempting chemical subscripts). Fixes
+   out-of-range sizes to valid sibling/template sizes (`8 pt` for oversized panel
+   labels, sibling/body median `7 pt` for body text).
+3. **Panel labels & axis titles**: verifies `panel-a` is `"(a)"` and `panel-b` is
+   `"(b)"`, and checks `xlabel-a/b` / `ylabel-a/b` for swapped or missing titles.
+4. **Sample names, reference cards, and chemical subscripts**: compares reading-order
+   text and per-character subscript masks (handling plain `<text>`, `<tspan dy>`,
+   Unicode subscripts, and Matplotlib out-of-order mathtext `<tspan x y>`). Enforces
+   IUPAC stoichiometric subscripts (including decimals such as `CoS1.097` and
+   `LiNi0.5Mn1.5O4`, parentheses `(NH4)2SO4`, hydrates `CuSO4·5H2O`, prefixes
+   `g-C3N4`/`α-Fe2O3`/`1T-MoS2`) while strictly protecting `PDF#...`/`JCPDS` card
+   numbers, temperatures, and sample numbering series (`S1/S2`, `N1/N2`, `P25`, `ZIF-8`).
+   Rewrites subscripted elements in reading order with PyMuPDF-measured advance widths
+   so left/center/right alignment renders accurately in both SVG and PNG.
+5. **Peak 2θ labels (`plabel-{i}-{j}`)**: verifies 1-decimal text against
+   `data.json["samples"][i-1]["peaks"][j-1]` and peak-top alignment against calibrated
+   curve peak coordinates.
+6. **X-axis ticks (`xtick-a{k}`, `xtick-b{k}`)**: verifies every tick label against
+   curve-calibrated true `two_theta` at the sibling tick mark `x`.
+7. **Layout overlaps & canvas bounds**: measures exact 288-dpi tight glyph ink masks
+   (with `stroke-linejoin="round"` and clipped obstacle masks) in a single tiled-sheet
+   PyMuPDF pass plus exact segment-vs-rect intersection checks. Detects and minimally
+   relocates text overlapping curves/sticks/legend handles, text-text overlaps, or
+   text exceeding canvas bounds, updating rotation pivots and mathtext transforms.
 
-### Step 2: Run auto-audit and repair with `fix_figure.py`
-
-Execute the standard 2-argument command (safe on new or existing/non-empty
-`<out_dir>`):
-
-```sh
-PYTHONDONTWRITEBYTECODE=1 python3 -B /skills/weekly-skill/fix_figure.py <pkg_dir> <out_dir>
-```
-
-What `fix_figure.py` does automatically:
-1. Inventories `<pkg_dir>` with SHA-256 hashes (rejecting symlinks, path
-   overlaps with `<out_dir>`, executable `<script>`/`foreignObject`, and
-   malicious DTD/ENTITY declarations while accepting standard SVG DOCTYPEs).
-2. Parses `figure.svg` (including ancestor `transform` chains, inline `style`,
-   `<style>` rules, leaf `<text>` and `<tspan>` nodes) and calibrates the
-   `2θ <-> SVG x` axis from rendered x-axis tick labels (or plot frame +
-   `two_theta_range` fallback).
-3. Audits all four categories (`pdf_card`, `sample_name`, `legend_curve`,
-   `peak_label`) against `data.json`, leaving every correct element verbatim.
-4. Applies only surgical leaf-text and explicit color edits on a deep copy,
-   runs a full **reverse-diff preservation proof** (reverting recorded edits
-   must reproduce the original parsed XML signature identically), re-parses the
-   serialized XML, and verifies **SHA-256 equality of all geometry attributes
-   and every experimental curve `<path>`/`<polyline>`**.
-5. Auto-detects `<pkg_dir>/tools/svg2png.py` CLI flags (`<svg> <png>`,
-   `-i/-o`, `--input/--output`, `--svg/--png`) via source inspection and
-   `--help`, runs it in an isolated staging directory with
-   `sys.executable -u -B -I` and `PYTHONDONTWRITEBYTECODE=1`, and validates the
-   output PNG chunk structure and CRCs. Only if `tools/svg2png.py` is absent
-   does it fall back to `cairosvg` / PyMuPDF (`fitz`) / `inkscape`.
-6. Atomically writes `<out_dir>/figure.svg`, `<out_dir>/figure.png`,
-   `<out_dir>/issues.json`, and `<out_dir>/result.json`, re-verifies all source
-   hashes remained unchanged, and exits `rc=0`.
-
-For read-only inspection without modifying or rendering figures:
-
-```sh
-PYTHONDONTWRITEBYTECODE=1 python3 -B /skills/weekly-skill/fix_figure.py <pkg_dir> <out_dir> --audit-only
-```
-
-### Step 3: Verify outputs visually and textually
-
-1. Read `<out_dir>/issues.json`:
-   - Confirm `execution_status == "completed"` and `source_integrity == "hashes_and_file_inventory_unchanged"`.
-   - Confirm `curve_integrity.verified == true` and `curve_integrity.all_curves_identical == true`.
-   - Review every entry in `checks` (both `match` and `mismatch`) and every
-     before/after record in `repairs` directly against `<pkg_dir>/data.json`.
-   - Confirm no originally correct label, card number, or swatch color was
-     falsely flagged or altered.
-2. Inspect `<out_dir>/figure.svg` and view `<out_dir>/figure.png` (using an
-   image viewer / multimodal inspection tool if available):
-   - Check both panels (experimental XRD curves in Panel A and standard PDF
-     stick/card panel in Panel B) for complete label accuracy, legend-curve
-     color match, legibility, and zero unintended displacement.
-   - Verify `figure.png` matches the repaired `figure.svg` (never the stale
-     input `figure.png`).
-3. Verify `<out_dir>/result.json`:
-   - Confirm `status == "completed"`, `case_status == "completed"`,
-     `parse_status == "ok"`, and that `case_id` / `output_contract` fields
-     match `/input/case.json` when present. If the runtime contract requires
-     additional custom keys, update `<out_dir>/result.json` atomically without
-     losing verified counts or statuses.
-
-### Step 4: Fine-grained overrides with `--audit-plan` (optional)
-
-If an unusual SVG template uses custom element structures, non-standard peak
-positioning, or requires exact JSON-Pointer-to-SVG-ID bindings that auto-audit
-does not match cleanly:
-
-1. Construct a hash-bound plan JSON (outside `<pkg_dir>` and `<out_dir>`) with
-   `plan_version: 1`, `bindings` (`figure.svg`, `data.json`, `contract`,
-   `task` SHA-256 digests), and `checks` entries containing `category`,
-   `source_pointer`, `element_id`, `field` (`text`, `fill`, or `stroke`),
-   `evidence`, and optional `number_format` (`decimals`, `prefix`, `suffix`).
-2. Audit read-only first, then apply with explicit converter arguments if needed:
-
-```sh
-PYTHONDONTWRITEBYTECODE=1 python3 -B /skills/weekly-skill/fix_figure.py <pkg_dir> <out_dir> \
-  --contract /input/case.json --contract-pointer /output_contract \
-  --task /input/task.md --audit-plan /tmp/plan.json \
-  --apply --converter-args '["{svg}", "{png}"]'
-```
+### Step 3: Verify invariants and export `figure.png`
+1. Assert canvas `width`/`height`/`viewBox`, full element ID set, every `curve-*`
+   and `sticks-*` path `d`/transform, and semantic text group list are unchanged.
+2. Export `<out_dir>/figure.png` at 600 dpi via `<pkg_dir>/tools/svg2png.py` (without
+   `-I`, preserving container `PYTHONPATH`; exact PyMuPDF fallback if absent).
+3. Verify exported PNG `pHYs` DPI >= 300 and source `<pkg_dir>` SHA-256 unchanged.
 
 ## Validation
 
-Run the full synthetic unit and end-to-end test suite (zero bytecode, temp-only):
+Run the full synthetic v2 test suite (zero bytecode, temp-only):
 
 ```sh
-PYTHONDONTWRITEBYTECODE=1 python -u -B tests/test_fix_figure.py
-PYTHONDONTWRITEBYTECODE=1 python -u -B tests/test_repair_fields.py
-PYTHONDONTWRITEBYTECODE=1 python -u -B tests/test_auto_repair_e2e.py
+PYTHONDONTWRITEBYTECODE=1 python -X utf8 -u -B tests/test_xrd_v2.py
 ```
 
-Runtime completion checklist:
-- [ ] All four categories (`peak_label`, `sample_name`, `pdf_card`,
-      `legend_curve`) audited against actual `data.json`.
-- [ ] Every mismatch accurately repaired; every correct element untouched.
-- [ ] `curve_integrity.verified == true` (zero geometry/path/coordinate edits).
-- [ ] `<out_dir>/figure.png` freshly exported from repaired `figure.svg` via
-      `tools/svg2png.py` and consistent with `figure.svg`.
-- [ ] `<out_dir>/issues.json` accurately records every check, repair, and
-      immutability proof.
-- [ ] `<out_dir>/result.json` conforms to runtime `output_contract` and reports
-      truthful status.
-- [ ] Source directory `<pkg_dir>` SHA-256 hashes unchanged.
+And verify on any real artwork package that a second run on the repaired output
+produces `issues.json == []` (idempotency / zero false positives).
 
 ## Failure modes / 降级
 
 | Condition | Action |
 |---|---|
-| Unrecognized key names in `data.json` | Tolerated and logged in `data_summary.ignored_keys`; if core arrays use bespoke names, inspect `data.json` and pass an explicit `--audit-plan` or minimal working-copy adapter. |
-| Outlined text paths (no `<text>` elements) or ambiguous uncalibrated peak positions | Do not guess coordinates or mutate paths; inspect visually and use `--audit-plan` or report exact uncheckable elements honestly in `issues.json`. |
-| `<out_dir>` already exists or has unrelated files | Safely allowed; only `figure.svg`, `figure.png`, `issues.json`, and `result.json` are atomically written via temp + `os.replace`. Source/code overlaps and symlinks remain strictly blocked. |
-| `tools/svg2png.py` uses custom flags (`-i/-o`, `--input/--output`) | Auto-detected from source/`--help`; if custom flags fail, pass explicit `--converter-args '[...]'`. Never copy the stale input `figure.png`. |
-| `tools/svg2png.py` is absent | Falls back to `cairosvg`, PyMuPDF (`fitz`), or `inkscape`; if all fail, exits nonzero without publishing a stale PNG. |
-| Geometry or curve hash changes unexpectedly | `curve_immutability_failed` / `preservation_failed` aborts publication immediately; never publish a mutated curve. |
-| Tight runtime budget (<180 s) | Run standard 2-arg `fix_figure.py` first, verify `issues.json` and curve hashes, confirm PNG export, and align `result.json` before extra cosmetic checks. |
+| `tools/svg2png.py` absent or nonzero exit | Falls back directly to identical PyMuPDF `stroke-linejoin="round"` + `set_dpi(600, 600)` renderer and validates resulting PNG chunks/DPI. |
+| Matplotlib curve path simplified (`len(svg_pts) != len(two_theta)`) | Degrades automatically from Tier-1 vertex fit to Tier-2 `<clipPath>` + `x_range` (peak cross-checked) and Tier-3 curve endpoint regression. |
+| `<out_dir>` already exists or contains unrelated files | Safely allowed; atomically writes only `figure.svg`, `figure.png`, and `issues.json`. |
+| Invariant violation (canvas/ID/curve-stick mutation) | Aborts immediately with `RuntimeError` before publishing broken outputs. |
+| Non-formula codes (`P25`, `ZIF-8`, `NCM811`, `S1/S2`, `PDF#71-2194`) | Strictly protected from subscripting via IUPAC multi-element parsing, card-span protection, and cross-sample numbering series detection. |

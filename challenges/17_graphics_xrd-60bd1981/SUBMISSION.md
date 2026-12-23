@@ -1,21 +1,22 @@
 # 好任务
 
-本作品面向约定双面板 XRD 图稿模板（包含 `figure.svg`、`figure.png`、`data.json` 及 `tools/svg2png.py`），通过可复用的标准两参数脚本 `fix_figure.py <图稿包目录> <输出目录>` 自动核验并最小修复四类典型标注错误：衍射峰位/晶面指数 `(hkl)` 标签错误、样品名称混淆、PDF 标准卡片编号拼写错误以及图例颜色与实验曲线不对应。任务聚焦于数据驱动的精确纠错与原样保留实验曲线几何，不做未知物相鉴定、晶体结构精修或新材料结论，也不扩展为任意科研图重建。
+本作品严格对照官方 v2 任务书与双面板 XRD 模板规范，提供根目录直调脚本 `fix_figure.py <图稿包目录> <输出目录>`，自动对照 `data.json` 与期刊要求完成全量自查、最小化 SVG 精确修复、高分辨率 PNG 重导及零误报 `issues.json`（顶层 JSON 数组）输出。全程保持画布尺寸、全部元素 `id`、全部实验曲线（`curve-a*`/`curve-b*`）和标准卡片竖线（`sticks-*`）坐标零改动，不增删文字元素。
 
 # 好作品
 
-- `SKILL.md`：定义标准运行工作流——先只读检查 `<pkg_dir>` 与真实合同，再运行两参数 CLI 自动完成核验、最小修复与位图重导，最后逐项核对 `issues.json`、`figure.svg`、`figure.png` 与 `result.json`，并说明在特殊模板下通过 `--audit-only` 或 `--audit-plan` 进行显式覆写的方法。
-- `fix_figure.py` 与 `_xrd_auto.py`（纯 Python 标准库，无第三方强依赖，启用 `sys.dont_write_bytecode = True`）：
-  1. 默认两参数模式自动解析多种常见 `data.json` 组织形式（如 `samples`/`curves`/`patterns`、`peaks`/`reflections`/`hkl_labels`、`pdf_cards`/`jcpds`/`standards`、`legend`/`colors`、`panels`/`panel_a`/`panel_b`），自动忽略未知元数据键并记录于 `data_summary.ignored_keys`。
-  2. 解析 SVG 变换链、内联 `style`/`<style>` 颜色、`<text>`/`<tspan>` 文本及 X 轴刻度标定（`2θ <-> SVG x`），对四类问题逐项核验并仅对确证错误的叶子文字或显式颜色执行最小替换，正确项保持原样。
-  3. 严格曲线不可变性验证：修改前后对全部几何/坐标/变换属性以及每条实验 XRD 曲线的 `<path d>` / `<polyline points>` 做 SHA-256 守恒校验，并做反向 diff 完整 XML 结构复原证明；任意几何改动立即中止发布。
-  4. 自动探测并调用 `<pkg_dir>/tools/svg2png.py`（支持位置参数及 `-i/-o`、`--input/--output` 等常见参数形式，仅当工具缺失时回退本地渲染器）由修复后的 `figure.svg` 重新导出 `figure.png`，支持已存在/非空输出目录的原子写入，同步产出 `figure.svg`、`figure.png`、`issues.json` 与 `result.json`（保留 `/input/case.json` 中的 `case_id` 与 `output_contract`）。
-  5. 保留 `--audit-only` / `--dry-run` 及 `--audit-plan` / `--apply` / `--converter-args` 显式接口，便于精细控制。
+- `fix_figure.py`：标准两参数入口，执行输入 `figure.png` 的 `IHDR`/`pHYs` CRC 与分辨率/物理宽度/过时位图审计，调用审计修复引擎原子写出 `figure.svg`、`figure.png`（优先经 `<图稿包目录>/tools/svg2png.py` 以 600 dpi 导出，不带破坏环境路径的 `-I` 参数，工具缺失时回退等价 PyMuPDF 渲染）与顶层数组 `issues.json`，兼容已存在/非空输出目录并校验输入包 SHA-256 零修改。
+- `_xrd_chem.py`：基于 118 种 IUPAC 元素表的化学式计量数下标识别与 SVG 排版模块，精准覆盖整数与小数计量数（`In2O3`、`Co9S8`、`CoS1.097`、`LiNi0.5Mn1.5O4`）、括号基团与水合物（`(NH4)2SO4`、`Na3V2(PO4)3`、`CuSO4·5H2O`）、晶型前缀与复合材料（`g-C3N4`、`α-Fe2O3`、`1T-MoS2`、`TiO2/g-C3N4`），同时严格保护 `PDF#...`/`JCPDS` 卡片号、温度条件及 `S1/S2`/`N1/N2`/`P25`/`ZIF-8`/`NCM811` 等非化学式编号不被误设为下标；支持读取并无损兼容 Matplotlib 乱序 mathtext `<tspan x y>`，重写时通过 PyMuPDF 批量测量字符步进宽度生成阅读顺序 `<tspan>`，彻底规避 PyMuPDF 对 `text-anchor: end` 与 `baseline-shift` 的渲染缺陷。
+- `_xrd_layout.py`：基于 PyMuPDF 单次拼版渲染的 288 dpi 紧致字形墨迹边界框与遮挡检测/无碰撞重排求解器，严格复现 `stroke-linejoin="round"` 与 `<clipPath>` 裁剪语义（杜绝噪声峰尖角引起的误报），结合矢量线段-矩形相交检测精准捕获文字压曲线/压竖线、文字互相重叠及超出画布问题，并采用 NumPy 掩码平移搜索实现最小位移、无重叠重排（同步更新旋转中心与 mathtext 平移变换）。
+- `_xrd_audit.py`：完整实现样品颜色加权投票与全局唯一性修复、6–8 pt 字号审计（豁免化学式下标）、分图编号 `(a)`/`(b)` 与轴标题核验、样品名/图例/卡片文本与下标双向核验、峰位一位小数与峰顶对齐核验、基于不可变曲线顶点三层标定的横轴刻度核验、修复前后布局检查以及硬性不变量守恒证明。
 
 # 好效果
 
-- 在临时目录与内存环境中实际执行全部 **80 项合成自测，全部通过**：
-  - `tests/test_fix_figure.py`（63 项）：覆盖严格 JSON/RFC 6901 指针、SVG 安全解析、PNG 块与 CRC 校验、路径重叠与软链防护、原子写与非空输出目录支持、转换器隔离及显式审计模式。
-  - `tests/test_repair_fields.py`（14 项）：覆盖显式字段最小修复、正确项原样保留、曲线与父变换守恒、幂等性、数字显示格式规则与转换失败不发布。
-  - `tests/test_auto_repair_e2e.py`（3 项端到端合成测试）：使用合成双面板 `figure.svg`、多种 `data.json` 变体及位置参数/标志参数合成 `tools/svg2png.py`，实测标准两参数 CLI 修复全部四类错误、保留正确标注与实验曲线字节一致、兼容非空输出目录与内联 CSS/`<tspan>`/标准 SVG DOCTYPE、验证幂等性与 `--audit-only` 模式，且输入源目录 SHA-256 全程未变。
-- 已知边界：所有测试均基于本地合成样例，未在官方测试图稿包上运行，亦未编造平台分数；若图稿文字已被转为轮廓路径（无 `<text>` 节点）或含高度自定义的非标准坐标布局，仍需运行时人工复核或显式 `--audit-plan` 覆写。本题无 GitHub 附加分，未放置 `GITHUB_URL.txt`。
+- 在官方真实 `示例图稿包`（只读外部目录）上实测，一次性精准检出并修复全部 5 项真实缺陷：
+  1. `panel-a` 字号 `10 pt` -> 改为 `8 pt`；
+  2. `panel-b` 字号 `10 pt` -> 改为 `8 pt`；
+  3. `card-3`（`In2O3 PDF#71-2194`）缺失化学式下标 -> 规范排版为 `In₂O₃ PDF#71-2194`（卡片号不作下标）；
+  4. `plabel-3-2` 峰值误标为 `52.0`（数据 `51.03`）-> 改为 `51.0`；
+  5. `figure.png` 仅 `150 dpi` -> 重新导出为 `1961×3050 px @ 600 dpi`（物理宽度 `8.3016 cm`）。
+  修复结果经视觉核查无重叠、下标清晰，且对修复产物执行二次幂等性重跑输出 `issues.json == []`（零漏报、零误报）。
+- 在临时目录执行全部 **12 项合成测试（`tests/test_xrd_v2.py`）全部通过**，覆盖全部化学式与非化学式边界用例、单栏上下与双栏左右布局、纯净图稿零误报、名称/小数下标/误下标卡片号修复、全角色颜色一致性、峰位数值与偏移对齐、曲线标定横轴刻度修复、分图编号/字号/轴标题修复、曲线/竖线/文字重叠与画布越界重排，以及低 DPI/缺 `pHYs`/物理宽度错误/过时位图与无工具回退导出。
+- 严格遵守提交规范：纯 UTF-8 文本源码，无 `.svg`/`.png` 附件，无 `__pycache__`/`.pyc`，无 `GITHUB_URL.txt`，通过 `preflight_pkg.py --no-github` 零错误零警告校验。
