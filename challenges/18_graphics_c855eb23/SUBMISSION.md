@@ -1,22 +1,29 @@
 # 好任务
 
-本作品面向电池充放电与循环性能作图任务（输入为电池测试记录 CSV 与 JSON 作图配置文件，运行接口为 `plot_cycles.py <数据.csv> <要求.json> <输出目录>`），目标是在不伪造缺失测量值、不擅自更改配置口径的前提下，稳定产出可编辑矢量图 `figure.svg`（可选 `figure.png` 预览）与符合平台约定的 `result.json`。
+本作品面向电化学与电池测试中的**充放电曲线与循环性能自动成图**任务（入口：`python -X utf8 plot_cycles.py <数据.csv> <要求.json> <输出目录>`，产出可直接投稿的矢量图 `figure.svg` 与可选预览 `figure.png`）。实验室常见的新威（Neware）、蓝电（Land）、Arbin、Biologic 等测试仪导出的 CSV 在列名、单位写法（`V`/`mV`、`A`/`mA`、`mAh`/`Ah`/`mA.h`）、容量记法（单列每工步清零 vs 充/放双列每圈累计）、工步列有无（含中文/英文工步名或缺失需按电流正负判别）以及静置段穿插等方面差异显著；同时不同体系对活性物质质量单位、目标圈号、保持率基准圈与口径（充电/放电）、库仑效率定义（`discharge/charge` 或 `charge/discharge`）及单双栏图宽（8.3 / 17.1 cm）各有要求。
 
-真实电池测试记录常混用中英文列名、括号内嵌单位（`mAh`/`Ah`/`uAh`/`mAh/g`/`mAh g-1`/`V`/`mV`）、独立或共享容量列、正负号及 CC-CV 多工步重置；同时不同案例的活性物质量、目标循环、保持率基准、容量类型和库仑效率定义各异。本 Skill 优先把工步识别、单位换算、Decimal 指标计算与缺失数据断线处理固化为可复用流程，不推断新机理、不插补拟合、不承诺支持所有私有二进制仪器格式。
+本 Skill 将多仪器原始 CSV 解析、CC+CV 工步拼接、比容量与循环指标精确计算、缺圈/半圈诚实处理和 Nature 规范 SVG 排版固化为确定性可复用脚本，避免人工重复改代码导致的换算错误、静置混入、标注压线或点位裁切。能力边界明确：不插值伪造缺失循环或缺失半圈，不篡改 JSON 指定计算口径，不承诺解析未公开的仪器私有二进制文件。
 
 # 好作品
 
-- `SKILL.md`：按标准工作流指导运行时 Agent 先读真实输入与合同、核对六项核心参数与单位换算、直接调用三参数 CLI `plot_cycles.py <csv> <req.json> <out_dir>`，再抽检数值与图稿并说明特殊案例适配路径。
-- `plot_cycles.py`：三参数入口（启用 `sys.dont_write_bytecode = True`），同时支持真实组织方灵活 `requirements.json` 与显式 `battery-cycles/1` 适配器；使用 matplotlib Agg 实际渲染并检查物理图宽、字体字形、标签边界与图例净空，跨缺失循环插入 `NaN` 断线，支持已存在/非空输出目录的原子发布（保留目录中无关既有文件），并把完整行/指标账本写入 SVG 元数据。
-- `_flexible.py`：灵活配置与 CSV 适配层，兼容 `active_mass`/`active_mass_mg`/`mass_g`/`mass_unit`、`target_cycles`/`cycles`/`selected_cycles`/`plot_cycles`/`charge_discharge_cycles`、`retention_base_cycle`/`baseline_cycle`/`reference_cycle`、`capacity_type`、`ce_definition`/`coulombic_efficiency_definition`、`figure_width_mm`/`width_cm`/`width_in`/`fig_width` 等别名；不拒绝未知元数据键并记录于 `ignored_keys`；自动匹配中英文电池测试列名与表头单位，识别充放电/静置工步、容量正负号与 CC-CV 重置。
-- `_battery.py`：50 位精度 `Decimal` 确定性算术账本，支持 `mAh`/`Ah`/`uAh`/`C` 及 `mAh/g`/`Ah/kg`/`Ah/g`/`mAh/mg`/`C/g` 单位换算（已是比容量时绝不二次除质量）、行守恒核验、缺失循环与缺失半循环诚实标记（绝不插值或替换基准）。
-- `_contract.py`：零第三方 schema 强依赖——若环境已安装 `jsonschema` 则使用之，缺失时无缝回退内置纯标准库 JSON-Schema 子集校验器（支持 `type`、`required`、`enum`、`const`、`properties`、`items`、`minimum`/`maximum`、`minLength`/`maxLength`、`minItems`/`maxItems`、`pattern`、`additionalProperties`、`anyOf`/`oneOf`/`allOf` 与本地 `$ref`），保证在无 `jsonschema` 环境中稳定运行。
-- `references/CONFIG.md`、`references/CONTRACT.md` 与 `tests/test_cycles.py`：配置说明、合同说明与全临时目录合成自测。
+提交包位于根目录，结构精简清晰，仅依赖 Python 标准库与预装科学计算包（`matplotlib`、`numpy`、`pandas`、`scipy`，无 `jsonschema` 等额外依赖），且全部 `.py` 文件显式设置 `sys.dont_write_bytecode = True`：
+
+- `SKILL.md`：完整定义三参数 CLI 契约、`<要求.json>` 字段说明、多仪器解析与 CC+CV 拼接规则、SVG `gid` 命名与排版规范、验证流程及异常降级策略。
+- `plot_cycles.py`：根目录唯一主入口脚本，安全兼容新建或已有非空输出目录，通过临时暂存目录与 `os.replace` 原子写出 `figure.svg`（及 `figure.png` 预览），保持源输入和输出目录内无关文件不变。
+- `_parser.py`：多仪器电池测试 CSV 解析与电化学指标引擎：
+  - 兼容 UTF-8 / UTF-8-BOM、乱序表头、多余列（如 `Temperature(C)`、`dV/dt(V/s)`、`Energy(Wh)`），精准识别中英文圈号/电压/电流/工步/单双容量列及 `()`/`[]`/`/`/后缀内嵌单位（避免将 `Temperature(C)` 误判为库仑容量或将 `half cycle` 误判为圈号）。
+  - 工步列存在且取值有效时优先按工步分类（兼容放电电流记为正数的新威格式），缺失或为纯数值 `mode` 列时自动按电流正负判别并严格剔除全部静置段。
+  - 自动切分子工步并智能拼接 CC+CV：单列清零型自动累加偏置接成一条从 0 比容量起的连续曲线，双列圈内累计型不重复叠加；同时支持先充后放与先放后充半电池、缺圈、首圈仅放电与末圈仅充电等半圈缺失场景，仅对同时具备有效充/放电的圈计算库仑效率，仅对具备目标半圈的圈计算容量保持率。
+- `_layout.py`：Nature 规范双联图矢量渲染与布局自检引擎：
+  - 严格锁定物理图宽等于 `width_cm`（不启用 `bbox_inches='tight'`），单栏（8.3 cm）自动采用上下双联，双栏（17.1 cm）采用左右双联；设置 `svg.fonttype='none'`、`path.simplify=False`、Arial 字体（5.5–7.0 pt，上标除外）、线性坐标轴及清晰单位（`Specific capacity (mAh g⁻¹)`、`Voltage (V)`、`Cycle number`、`Capacity retention (%)`、`Coulombic efficiency (%)`）。
+  - 严格按评测契约设置 `gid`：`chg-<n>`、`dchg-<n>`、`cyclabel-<n>`（置于面板 a 上方图例中并配高区分度调色板，保证与曲线和其余文字零重叠，不存在的圈完全跳过）、`retention` 与 `ce`（在缺圈处插入 `NaN` 断线，按数据极值动态留白防止低首效或 >100% 库仑效率点位被坐标范围裁切）。
+  - 保存前通过 Agg 渲染器迭代测量所有可见文字包围盒，自动微调边距确保零文字裁切、零面板碰撞与零重叠。
+- `tests/test_cycles.py`：覆盖 7 类仪器/数据原型的端到端自动化测试与 SVG-XML 坐标反演验收器。
 
 # 好效果
 
-- 在本地**未安装 `jsonschema`** 的环境中实际运行 `tests/test_cycles.py` 全部 **42 项合成自测，全部通过**：
-  - 覆盖三参数 CLI 与结构化合同绑定（经纯标准库 JSON-Schema 校验器通过）、`case_id` 类型保真、非空输出目录保留无关文件、未知配置键记录于 `ignored_keys`。
-  - 覆盖灵活 `requirements.json`（别名、未知元数据键、可选 PNG 预览）、中文列名与表头单位（`圈数`/`工步`/`电压(mV)`/`充电容量(uAh)`/`放电容量(uAh)` 与反向 `charge/discharge` 库仑效率）、英文内嵌比容量表头（`Specific_Capacity (mAh g-1)` 不二次除质量）、缺失整数循环与缺失半循环诚实记录与断线处理、以及纯标准库 JSON-Schema 校验器单测。
-  - 覆盖原有全部 Decimal 单位换算、phase/incremental/run 计数器、formation 排除、技术重复隔离、完成标记、超长标题边界拦截与输入哈希不变校验。
-- 已知边界：所有测试均基于临时目录中的合成样例，未在官方评测数据集上运行，未编造任何平台分数；高度非标准的私有测试仪导出格式或特殊非对象合同仍需运行时小范围适配，且脚本自动验收不替代人工目视检查（`visual_review: "not_performed_by_script"`）。本题无 GitHub 附加分，未放置 `GITHUB_URL.txt`。
+- **公开示例实测（`example.csv` 17,608 行 / 100 圈 + `example_request.json`）**：
+  - 分别在 `width_cm = 8.3`（耗时约 6 s）和 `width_cm = 17.1`（耗时约 6 s）下实跑 `plot_cycles.py`，通过独立 SVG-XML 解析与坐标轴刻度反演校验：物理图宽精确为 `8.3000 cm` / `17.1000 cm`（误差 `0.00000 cm`）；全部文本为可编辑 Arial（正文字号 `5.5 / 6.5 / 7.0 pt`，上标 `−1` 为 `4.55 pt`）；全部 6 圈（1, 2, 5, 10, 50, 100）的 `chg-<n>`、`dchg-<n>`、`cyclabel-<n>` 与 100 个 `retention`、`ce` 点位（`<path>` 顶点与 `<use>` 标记数量完全一致）反演数值与独立 pandas 计算结果误差 `< 0.000001`；并目视核查了生成的 `figure.png`，确认上标清晰无缺字、图例与曲线零压盖、颜色区分明显。
+- **合成多仪器全场景测试（`tests/test_cycles.py` 共 8 组测试，全部通过）**：
+  - 覆盖：新威单列 CC+CV 拼接（8.3 cm）；Arbin 双列 `Ah` + `mV` + `g` + `Temperature(C)` + 无工步列按电流判别（17.1 cm）；Biologic 乱序表头 + UTF-8 BOM + 数值 `mode` + `<I>/mA` + `Q charge/mA.h`；蓝电/中文表头与中文工步（`循环号`/`工步状态`/`恒流充电`/`恒压充电`/`恒流放电`/`静置`）；先放后充负极半电池（首圈仅放电、末圈仅充电、第 5 圈缺失、48% 低首效、107.5% 高库仑效率、反向 `charge/discharge` 与 `retention_of="charge"`、跳过不存在的第 500 圈）；无工步列无工步号单列值突变 CC+CV 拼接与非空输出目录保护；300 圈 / 30,600 行 / 9 圈图例性能与零重叠压测（8.3 cm & 17.1 cm 均在数秒内完成且文字重叠数为 0）；以及完全一致的子进程 CLI 调用。
+- **已知限制**：尚未在平台隐藏的 7 份评测数据集上运行，不预估或编造平台得分；若遇到未在表头标注任何单位且数值量纲歧义、或未按标准逗号分隔 UTF-8 导出的私有仪器原始文件，脚本将诚实报错退出。本题无 GitHub 附加分，未放置 `GITHUB_URL.txt`。

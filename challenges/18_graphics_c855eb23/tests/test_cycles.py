@@ -1,697 +1,840 @@
-"""Synthetic-only integration tests; never reads official or user case files."""
+"""Comprehensive synthetic test suite for plot_cycles.py (official v2 contract).
+
+Tests all 7 multi-instrument & electrochemical archetypes plus an SVG-XML
+Harbor-replica verifier checking exact width, Arial 5-7 pt typography,
+mandatory gid naming, curve/metric numerical parity, clipping, and performance.
+
+Run with:
+    PYTHONDONTWRITEBYTECODE=1 python -u -B tests/test_cycles.py
+"""
 from __future__ import annotations
 
-import copy
-import hashlib
 import json
+import math
 import os
+from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 import xml.etree.ElementTree as ET
-from decimal import Decimal
-from pathlib import Path
 
-import sys
 sys.dont_write_bytecode = True
 
-PKG = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(PKG))
-from _battery import Blocked, compute, unit_to_specific, from_specific
-from _contract import Context, _StdlibSchemaValidator, exact_json, loads, read_json
-
-
-class Fixture:
-    def __init__(self, root):
-        self.root = Path(root)
-        self.inputs = self.root / "inputs"
-        self.inputs.mkdir()
-        self.output = self.root / "out"
-        (self.inputs / "task.md").write_text("Synthetic test task only; explicit test contract.\n", encoding="utf-8")
-        schema = {"type": "object", "required": ["parse_status", "case_status", "figure", "capacity"], "properties": {"parse_status": {"enum": ["ok", "partial", "failed"]}, "case_status": {"enum": ["completed", "partial", "blocked", "failed"]}, "figure": {"type": "object", "required": ["file", "width_mm"], "properties": {"file": {"const": "figure.svg"}, "width_mm": {"type": "number"}}, "additionalProperties": False}, "capacity": {"type": "array", "items": {"type": "object"}}}, "additionalProperties": False}
-        case = {"output_contract": {"schema": schema, "figure": "figure.svg", "result": "result.json"}, "resources": [{"kind": "tool", "name": "synthetic_test_only"}]}
-        design = {"mass": {"value": 2, "unit": "mg"}, "cycles": {"include": [0, 1]}, "figures": {"width_mm": 120}}
-        case["case_id"] = "SYNTHETIC-BATTERY-CASE"
-        schema["required"].append("case_id")
-        schema["properties"]["case_id"] = {"type": ["string", "integer"]}
-        self.case_path = self.inputs / "case.json"
-        self.case_path.write_text(json.dumps(case), encoding="utf-8")
-        self.design_path = self.inputs / "design.json"
-        self.design_path.write_text(json.dumps(design), encoding="utf-8")
-        self.csv_path = self.inputs / "synthetic.csv"
-        self.write_csv()
-        evidence = {}
-        for section in ("csv", "columns", "identity", "steps", "stages", "completion", "capacity", "mass", "cycles", "retention", "efficiency", "plot"):
-            evidence[section] = {"source": "design", "pointer": "", "explanation": "Synthetic test fixture declares this explicitly; not a platform mapping."}
-        self.cfg = {
-            "schema_version": "battery-cycles/1",
-            "csv": {"encoding": "utf-8", "delimiter": ",", "decimal": ".", "missing": ["", "NA"], "trim": True},
-            "columns": {"cycle": "Cycle", "step": "Step", "voltage": {"column": "Voltage", "unit": "V"}, "series": None, "stage": None, "segment": None, "complete": None, "sequence": "Sequence", "capacity": {"column": "Capacity", "unit": "mAh"}},
-            "identity": {"kind": "single_cell", "single_series": "synthetic-cell", "no_hidden_replicates": True},
-            "steps": {"charge": ["CC Charge"], "discharge": ["CC Discharge"], "ignore": ["Rest"]},
-            "stages": None,
-            "completion": {"mode": "declared_complete", "complete_values": [], "incomplete_values": []},
-            "capacity": {"layout": "shared", "recording": "phase_counter", "sign": {"charge": 1, "discharge": 1}, "phase_metric": "last_minus_first", "segment_merge": "reject_multiple", "curve_origin": "subtract_first"},
-            "mass": {"value": 2, "unit": "mg"},
-            "cycles": {"include": [0, 1], "counter": {"mode": "offset", "offset": 1, "order": "numeric", "ordinal_start": 1}, "targets": [2], "target_space": "display", "validity": "both_phases", "incomplete": "omit_metrics"},
-            "retention": {"phase": "discharge", "baseline_raw": 0, "factor": 100, "unit": "%"},
-            "efficiency": {"numerator": "discharge", "denominator": "charge", "factor": 100, "unit": "%"},
-            "plot": {"width_mm": 120, "panels": ["curves", "capacity", "retention", "efficiency"], "capacity_phases": ["charge", "discharge"], "capacity_unit": "mAh/g", "curve_capacity_unit": "mAh/g", "voltage_unit": "V", "precision": 4, "title": "Synthetic test only — not measured data", "font_family": "DejaVu Sans"},
-            "runtime": {"input_root": str(self.inputs), "case": str(self.case_path), "task": str(self.inputs / "task.md"), "design": str(self.design_path), "resources_pointer": "/resources", "resource_bindings": {"/resources/0": {"paths": [], "review": "Synthetic tool declaration; no data resource.", "available": True}}},
-            "contract": {"source_pointer": "/output_contract", "schema_pointer": "/schema", "figure_pointer": "/figure", "result_pointer": "/result", "fields": {"/parse_status": {"report": "/parse_status"}, "/case_status": {"report": "/case_status"}, "/figure/file": {"report": "/figure/file"}, "/figure/width_mm": {"report": "/figure/width_mm"}, "/capacity": {"report": "/audit/metrics"}}},
-            "adaptation": {"design_coverage": {k: "Synthetic fixture declares this key for an isolated test; never a platform inference." for k in design}, "evidence": evidence},
-        }
-        self.cfg["contract"]["fields"]["/case_id"] = {"report": "/case_id"}
-        self.cfg_path = self.root / "requirements.json"
-        self.write_config()
-
-    def write_config(self):
-        self.cfg_path.write_text(json.dumps(self.cfg, ensure_ascii=False), encoding="utf-8")
-
-    def write_csv(self, final_discharge="16"):
-        rows = ["Cycle,Step,Voltage,Capacity,Sequence"]
-        n = 0
-        for cycle, phase, records in ((0, "CC Charge", ("0", "10", "20")), (0, "CC Discharge", ("0", "8", "16")), (1, "CC Charge", ("0", "10", "20")), (1, "CC Discharge", ("0", "8", final_discharge))):
-            for i, value in enumerate(records):
-                n += 1
-                voltage = ("3.0", "3.7", "4.2")[i] if phase == "CC Charge" else ("4.2", "3.6", "2.8")[i]
-                rows.append(f"{cycle},{phase},{voltage},{value},{n}")
-        self.csv_path.write_text("\n".join(rows) + "\n", encoding="utf-8")
-
-    def config_context(self):
-        return Context(copy.deepcopy(self.cfg), self.csv_path, self.cfg_path, self.output)
-
-
-class BatteryCycleTests(unittest.TestCase):
-    def setUp(self):
-        self.temp = tempfile.TemporaryDirectory(prefix="battery-synthetic-")
-        self.fixture = Fixture(self.temp.name)
-
-    def tearDown(self):
-        self.temp.cleanup()
-
-    def test_full_cli_output_is_contract_bound_and_exact(self):
-        f = self.fixture
-        before = {p: hashlib.sha256(p.read_bytes()).hexdigest() for p in f.inputs.iterdir() if p.is_file()}
-        f.output.mkdir()  # Real runtimes may pre-create an empty output mount.
-        command = [sys.executable, "-u", "-B", str(PKG / "plot_cycles.py"), str(f.csv_path), str(f.cfg_path), str(f.output)]
-        env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
-        proc = subprocess.run(command, capture_output=True, text=True, encoding="utf-8", env=env, timeout=60)
-        self.assertEqual(proc.returncode, 0, proc.stderr)
-        self.assertEqual({p.name for p in f.output.iterdir()}, {"figure.svg", "result.json"})
-        result = json.loads((f.output / "result.json").read_text(encoding="utf-8"), parse_float=Decimal)
-        self.assertEqual(result["case_id"], "SYNTHETIC-BATTERY-CASE")
-        self.assertEqual(result["parse_status"], "ok")
-        self.assertEqual(result["case_status"], "completed")
-        self.assertEqual(result["capacity"][1]["display_cycle"], 2)
-        self.assertEqual(result["capacity"][1]["phases"]["charge"]["capacity_mAh_g"], Decimal("10000"))
-        self.assertEqual(result["capacity"][1]["phases"]["discharge"]["capacity_mAh_g"], Decimal("8000"))
-        self.assertEqual(result["capacity"][1]["retention"]["value"], Decimal("100"))
-        self.assertEqual(result["capacity"][1]["efficiency"]["value"], Decimal("80"))
-        svg = ET.parse(f.output / "figure.svg").getroot()
-        self.assertEqual(svg.tag.rsplit("}", 1)[-1], "svg")
-        all_text = " ".join(x.text or "" for x in svg.iter())
-        self.assertIn("source_row_ledger", all_text)
-        self.assertIn("not_performed_by_script", all_text)
-        after = {p: hashlib.sha256(p.read_bytes()).hexdigest() for p in f.inputs.iterdir() if p.is_file()}
-        self.assertEqual(before, after)
-
-    def test_missing_actual_case_id_is_not_fabricated(self):
-        f = self.fixture
-        case = json.loads(f.case_path.read_text(encoding="utf-8"))
-        del case["case_id"]
-        f.case_path.write_text(json.dumps(case), encoding="utf-8")
-        with self.assertRaisesRegex(Blocked, "case_id is missing"):
-            f.config_context()
-
-    def test_integer_case_id_type_is_preserved(self):
-        f = self.fixture
-        case = json.loads(f.case_path.read_text(encoding="utf-8"))
-        case["case_id"] = 731
-        f.case_path.write_text(json.dumps(case), encoding="utf-8")
-        report = compute(f.csv_path, f.cfg)
-        report["figure"] = {"file": "figure.svg", "width_mm": Decimal(120)}
-        result = f.config_context().bind(report)
-        self.assertEqual(result["case_id"], 731)
-        self.assertIs(type(result["case_id"]), int)
-
-    def test_mismatching_report_case_id_is_rejected(self):
-        f = self.fixture
-        report = compute(f.csv_path, f.cfg)
-        report["case_id"] = "wrong-synthetic-case"
-        with self.assertRaisesRegex(Blocked, "case_id does not match"):
-            f.config_context().bind(report)
-
-    def test_case_id_binding_must_be_present(self):
-        f = self.fixture
-        del f.cfg["contract"]["fields"]["/case_id"]
-        report = compute(f.csv_path, f.cfg)
-        report["figure"] = {"file": "figure.svg", "width_mm": Decimal(120)}
-        with self.assertRaisesRegex(Blocked, "bind the actual case_id"):
-            f.config_context().bind(report)
-
-    def test_missing_endpoint_is_not_interpolated_and_status_is_partial(self):
-        f = self.fixture
-        f.write_csv(final_discharge="NA")
-        report = compute(f.csv_path, f.cfg)
-        self.assertEqual(len(report["audit"]["metrics"]), 2)
-        cycle = next(e for e in report["audit"]["metrics"] if e["raw_cycle"] == 1)
-        self.assertIsNone(cycle["phases"]["discharge"]["capacity_mAh_g"])
-        self.assertIsNone(cycle["efficiency"]["value"])
-        self.assertEqual(report["case_status"], "partial")
-        self.assertTrue(any(i["code"] == "missing_measurement" for i in report["issues"]))
-
-    def test_cycle_id_reappearance_is_blocked_not_joined(self):
-        f = self.fixture
-        f.csv_path.write_text("Cycle,Step,Voltage,Capacity,Sequence\n0,CC Charge,3,0,1\n1,CC Charge,3,0,2\n0,CC Discharge,3,0,3\n", encoding="utf-8")
-        with self.assertRaisesRegex(Blocked, "reappears"):
-            compute(f.csv_path, f.cfg)
-
-    def test_unknown_config_key_is_recorded_in_ignored_keys(self):
-        f = self.fixture
-        extra = copy.deepcopy(f.cfg)
-        extra["capacity"]["guess_reset"] = True
-        extra["organizer_meta"] = "preserved"
-        report = compute(f.csv_path, extra)
-        self.assertIn("capacity.guess_reset", report["ignored_keys"])
-        self.assertIn("organizer_meta", report["ignored_keys"])
-        self.assertEqual(report["case_status"], "completed")
-
-    def test_output_inside_input_tree_is_rejected_and_no_input_changed(self):
-        f = self.fixture
-        before = hashlib.sha256(f.csv_path.read_bytes()).hexdigest()
-        with self.assertRaisesRegex(Blocked, "inside inputs"):
-            Context(copy.deepcopy(f.cfg), f.csv_path, f.cfg_path, f.inputs / "out")
-        self.assertEqual(hashlib.sha256(f.csv_path.read_bytes()).hexdigest(), before)
-
-    def test_nonempty_output_directory_preserves_unrelated_files(self):
-        f = self.fixture
-        f.output.mkdir()
-        sentinel = f.output / "keep.txt"
-        sentinel.write_text("existing", encoding="utf-8")
-        command = [sys.executable, "-u", "-B", str(PKG / "plot_cycles.py"), str(f.csv_path), str(f.cfg_path), str(f.output)]
-        proc = subprocess.run(command, capture_output=True, text=True, encoding="utf-8", env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"), timeout=60)
-        self.assertEqual(proc.returncode, 0, proc.stderr)
-        self.assertEqual(sentinel.read_text(encoding="utf-8"), "existing")
-        self.assertTrue((f.output / "figure.svg").is_file())
-        self.assertTrue((f.output / "result.json").is_file())
-
-    def test_decimal_json_keeps_exact_number_token(self):
-        rendered = exact_json({"x": Decimal("1.2345678901234567890123")})
-        self.assertIn("1.2345678901234567890123", rendered)
-        self.assertEqual(json.loads(rendered, parse_float=Decimal)["x"], Decimal("1.2345678901234567890123"))
-
-
-    def metric(self, raw=1, cfg=None):
-        report = compute(self.fixture.csv_path, cfg or self.fixture.cfg)
-        return next(e for e in report["audit"]["metrics"] if e["raw_cycle"] == raw)
-
-    def edit_csv(self, transform):
-        import csv
-        f = self.fixture
-        with f.csv_path.open(encoding="utf-8", newline="") as handle:
-            records = list(csv.DictReader(handle))
-        headers, records = transform(list(records[0]), records)
-        with f.csv_path.open("w", encoding="utf-8", newline="") as handle:
-            writer = csv.DictWriter(handle, fieldnames=headers)
-            writer.writeheader()
-            writer.writerows(records)
-
-    def test_all_supported_capacity_unit_algebra_round_trips(self):
-        pairs = [("mAh", "20", "10000"), ("Ah", "0.02", "10000"), ("C", "72", "10000"), ("mAh/g", "10", "10"), ("Ah/kg", "10", "10"), ("Ah/g", "0.01", "10"), ("mAh/mg", "0.01", "10"), ("C/g", "36", "10")]
-        for unit, raw, expected in pairs:
-            with self.subTest(unit=unit):
-                observed = unit_to_specific(Decimal(raw), unit, Decimal("0.002"))
-                self.assertEqual(observed, Decimal(expected))
-                self.assertEqual(from_specific(observed, unit, Decimal("0.002")), Decimal(raw))
-
-    def test_specific_capacity_is_not_normalized_by_mass_twice(self):
-        f = self.fixture
-        f.cfg["columns"]["capacity"]["unit"] = "mAh/g"
-        self.assertEqual(self.metric()["phases"]["charge"]["capacity_mAh_g"], Decimal(20))
-        self.assertEqual(self.metric()["phases"]["charge"]["capacity_mAh"], Decimal("0.04"))
-
-    def test_microgram_mass_and_millivolt_mapping(self):
-        f = self.fixture
-        f.cfg["mass"] = {"value": 2000, "unit": "ug"}
-        f.cfg["columns"]["voltage"]["unit"] = "mV"
-        def change(headers, records):
-            for row in records:
-                row["Voltage"] = str(Decimal(row["Voltage"]) * 1000)
-            return headers, records
-        self.edit_csv(change)
-        report = compute(f.csv_path, f.cfg)
-        self.assertEqual(report["audit"]["mass_g"], Decimal("0.002"))
-        self.assertEqual(report["audit"]["segments"][0]["points"][0]["voltage_V"], Decimal(3))
-        self.assertEqual(self.metric()["phases"]["charge"]["capacity_mAh_g"], Decimal(10000))
-
-    def test_charge_over_discharge_fraction_is_not_replaced_or_clipped(self):
-        f = self.fixture
-        f.cfg["efficiency"] = {"numerator": "charge", "denominator": "discharge", "factor": 1, "unit": "fraction"}
-        self.assertEqual(self.metric()["efficiency"]["value"], Decimal("1.25"))
-
-    def test_requested_retention_baseline_is_not_first_valid_cycle(self):
-        f = self.fixture
-        f.write_csv(final_discharge="8")
-        f.cfg["retention"]["baseline_raw"] = 1
-        self.assertEqual(self.metric(0)["retention"]["value"], Decimal(200))
-        self.assertEqual(self.metric(1)["retention"]["value"], Decimal(100))
-
-    def test_zero_baseline_is_missing_ratio_not_zero_measurement(self):
-        def change(headers, records):
-            records[5]["Capacity"] = "0"
-            records[4]["Capacity"] = "0"
-            return headers, records
-        self.edit_csv(change)
-        m = self.metric(0)
-        self.assertEqual(m["phases"]["discharge"]["capacity_mAh_g"], 0)
-        self.assertEqual(m["efficiency"]["value"], 0)
-        self.assertIsNone(self.metric(1)["retention"]["value"])
-
-    def test_available_phase_policy_preserves_measured_charge(self):
-        f = self.fixture
-        f.write_csv(final_discharge="NA")
-        f.cfg["cycles"]["validity"] = "available_phases"
-        self.assertEqual(self.metric()["phases"]["charge"]["capacity_mAh_g"], 10000)
-        self.assertIsNone(self.metric()["phases"]["discharge"]["capacity_mAh_g"])
-
-    def test_incremental_capacity_sum_and_missing_increment_propagation(self):
-        f = self.fixture
-        f.cfg["capacity"].update(recording="incremental", phase_metric="sum", curve_origin="recorded")
-        self.assertEqual(self.metric()["phases"]["charge"]["capacity_mAh_g"], 15000)
-        def change(headers, records):
-            records[10]["Capacity"] = "NA"
-            return headers, records
-        self.edit_csv(change)
-        report = compute(f.csv_path, f.cfg)
-        discharge = [g for g in report["audit"]["segments"] if g["raw_cycle"] == 1 and g["phase"] == "discharge"][0]
-        self.assertIsNone(discharge["points"][-1]["q_mAh_g"])
-        self.assertIsNone(discharge["metric_mAh_g"])
-
-    def test_run_counter_uses_previous_record_without_invented_zero(self):
-        f = self.fixture
-        f.cfg["capacity"].update(recording="run_counter", phase_metric="last_minus_previous", curve_origin="previous_record")
-        f.cfg["retention"]["baseline_raw"] = 1
-        values = [0, 10, 20, 20, 28, 36, 36, 46, 56, 56, 64, 72]
-        def change(headers, records):
-            for row, value in zip(records, values):
-                row["Capacity"] = str(value)
-            return headers, records
-        self.edit_csv(change)
-        self.assertEqual(self.metric(1)["phases"]["charge"]["capacity_mAh_g"], 10000)
-        self.assertEqual(self.metric(1)["efficiency"]["value"], 80)
-        self.assertIsNone(self.metric(0)["phases"]["charge"]["capacity_mAh_g"])
-
-    def test_phase_counter_reset_is_not_hidden_by_max(self):
-        f = self.fixture
-        f.cfg["capacity"].update(phase_metric="max", curve_origin="recorded")
-        def change(headers, records):
-            records[2]["Capacity"] = "5"
-            return headers, records
-        self.edit_csv(change)
-        with self.assertRaisesRegex(Blocked, "reset"):
-            compute(f.csv_path, f.cfg)
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-    def test_separate_signed_columns_preserve_phase_identity(self):
-        f = self.fixture
-        f.cfg["capacity"]["layout"] = "separate"
-        f.cfg["capacity"]["sign"]["discharge"] = -1
-        f.cfg["columns"].pop("capacity")
-        f.cfg["columns"].update(charge_capacity={"column": "Qcharge", "unit": "mAh"}, discharge_capacity={"column": "Qdischarge", "unit": "mAh"})
-        def change(headers, records):
-            headers.remove("Capacity")
-            headers += ["Qcharge", "Qdischarge"]
-            for row in records:
-                q = row.pop("Capacity")
-                row["Qcharge"] = q if row["Step"] == "CC Charge" else "inactive"
-                row["Qdischarge"] = str(-Decimal(q)) if row["Step"] == "CC Discharge" else "inactive"
-            return headers, records
-        self.edit_csv(change)
-        self.assertEqual(self.metric()["phases"]["discharge"]["capacity_mAh_g"], 8000)
-        self.assertEqual(self.metric()["efficiency"]["value"], 80)
-
-    def test_technical_replicates_are_separate_series_not_cycles(self):
-        f = self.fixture
-        f.cfg["columns"]["series"] = "Cell"
-        f.cfg["identity"] = {"kind": "technical_replicates", "single_series": None, "no_hidden_replicates": True}
-        def change(headers, records):
-            result = []
-            for sid, scale in (("replicate-A", 1), ("replicate-B", 2)):
-                for row in records:
-                    r = dict(row, Cell=sid)
-                    r["Capacity"] = str(Decimal(r["Capacity"]) * scale)
-                    result.append(r)
-            return headers + ["Cell"], result
-        self.edit_csv(change)
-        report = compute(f.csv_path, f.cfg)
-        self.assertEqual(len(report["audit"]["metrics"]), 4)
-        self.assertEqual(report["audit"]["series"], ["replicate-A", "replicate-B"])
-        self.assertEqual(report["audit"]["metrics"][0]["phases"]["charge"]["capacity_mAh_g"], 10000)
-        self.assertEqual(report["audit"]["metrics"][2]["phases"]["charge"]["capacity_mAh_g"], 20000)
-
-    def test_formation_exclusion_is_explicit_and_row_conserving(self):
-        f = self.fixture
-        f.cfg["columns"]["stage"] = "Stage"
-        f.cfg["stages"] = {"include": ["cycling"], "exclude": ["formation"]}
-        def change(headers, records):
-            result = [dict(row, Stage="cycling") for row in records]
-            formation = dict(result[0], Cycle="99", Sequence="0", Stage="formation")
-            return headers + ["Stage"], [formation] + result
-        self.edit_csv(change)
-        report = compute(f.csv_path, f.cfg)
-        self.assertEqual(report["audit"]["row_count"], 13)
-        self.assertEqual(report["audit"]["included_rows"], 12)
-        self.assertEqual(report["audit"]["excluded_rows"], 1)
-        self.assertEqual(report["audit"]["row_decisions"][0]["decision"], "stage_excluded")
-        self.assertEqual(self.metric()["display_cycle"], 2)
-
-    def test_explicit_completion_marker_excludes_incomplete_metrics(self):
-        f = self.fixture
-        f.cfg["columns"]["complete"] = "Complete"
-        f.cfg["completion"] = {"mode": "column", "complete_values": ["yes"], "incomplete_values": ["no"]}
-        def change(headers, records):
-            for row in records:
-                row["Complete"] = "yes"
-            records[-1]["Complete"] = "no"
-            return headers + ["Complete"], records
-        self.edit_csv(change)
-        self.assertIsNone(self.metric()["phases"]["discharge"]["capacity_mAh_g"])
-        f.cfg["cycles"]["incomplete"] = "use_recorded"
-        self.assertEqual(self.metric()["phases"]["discharge"]["capacity_mAh_g"], 8000)
-        self.assertFalse(self.metric()["phases"]["discharge"]["complete"])
-
-    def test_explicit_step_instances_are_aggregated_without_curve_joining(self):
-        f = self.fixture
-        f.cfg["columns"]["segment"] = "Segment"
-        f.cfg["capacity"]["segment_merge"] = "sum"
-        f.cfg["cycles"].update(include=[0], targets=[1])
-        f.csv_path.write_text("Cycle,Step,Voltage,Capacity,Sequence,Segment\n0,CC Charge,3,0,1,A\n0,CC Charge,4,5,2,A\n0,CC Charge,4,0,3,B\n0,CC Charge,4.2,7,4,B\n0,CC Discharge,4.2,0,5,C\n0,CC Discharge,3,8,6,C\n", encoding="utf-8")
-        report = compute(f.csv_path, f.cfg)
-        self.assertEqual(len(report["audit"]["segments"]), 3)
-        self.assertEqual(report["audit"]["metrics"][0]["phases"]["charge"]["capacity_mAh_g"], 6000)
-        f.cfg["capacity"]["segment_merge"] = "reject_multiple"
-        with self.assertRaisesRegex(Blocked, "Multiple step segments"):
-            compute(f.csv_path, f.cfg)
-
-    def test_unknown_step_and_duplicate_header_are_blocked(self):
-        f = self.fixture
-        original = f.csv_path.read_text(encoding="utf-8")
-        f.csv_path.write_text(original.replace("CC Charge", "ambiguous", 1), encoding="utf-8")
-        with self.assertRaisesRegex(Blocked, "Unknown charge/discharge"):
-            compute(f.csv_path, f.cfg)
-        f.csv_path.write_text(original.replace("Voltage,Capacity", "Voltage,Voltage", 1), encoding="utf-8")
-        with self.assertRaisesRegex(Blocked, "duplicated"):
-            compute(f.csv_path, f.cfg)
-
-    def test_ordinal_counter_and_display_target_are_exact(self):
-        f = self.fixture
-        f.cfg["cycles"]["counter"] = {"mode": "ordinal", "offset": 0, "order": "configured", "ordinal_start": 10}
-        f.cfg["cycles"].update(include=[1, 0], targets=[10])
-        report = compute(f.csv_path, f.cfg)
-        self.assertEqual(report["audit"]["target_raw"], [1])
-        self.assertEqual(report["audit"]["cycle_map"], [{"raw": 1, "display": 10}, {"raw": 0, "display": 11}])
-
-    def test_decimal_comma_and_column_name_variants_need_explicit_mapping(self):
-        f = self.fixture
-        original = f.csv_path.read_text(encoding="utf-8").splitlines()
-        rows = [line.replace(",", ";").replace(".", ",") for line in original]
-        rows[0] = rows[0].replace("Capacity", "specific q")
-        f.csv_path.write_text("\n".join(rows) + "\n", encoding="utf-8")
-        f.cfg["csv"].update(delimiter=";", decimal=",")
-        f.cfg["columns"]["capacity"]["column"] = "specific q"
-        self.assertEqual(self.metric()["efficiency"]["value"], 80)
-
-    def test_all_input_json_is_read_not_only_named_files(self):
-        f = self.fixture
-        (f.inputs / "unused-resource.json").write_text('{"broken":', encoding="utf-8")
-        with self.assertRaisesRegex(Blocked, "Invalid JSON"):
-            f.config_context()
-
-    def test_resources_must_be_accounted_for_and_available(self):
-        f = self.fixture
-        f.cfg["runtime"]["resource_bindings"]["/resources/0"]["available"] = False
-        with self.assertRaisesRegex(Blocked, "unavailable"):
-            f.config_context()
-        f.cfg["runtime"]["resource_bindings"] = {}
-        with self.assertRaisesRegex(Blocked, "Every actual resource"):
-            f.config_context()
-
-    def test_actual_contract_required_fields_are_not_auto_filled(self):
-        f = self.fixture
-        case = json.loads(f.case_path.read_text(encoding="utf-8"))
-        case["output_contract"]["schema"]["required"].append("measurements")
-        case["output_contract"]["schema"]["properties"]["measurements"] = {"type": "integer"}
-        f.case_path.write_text(json.dumps(case), encoding="utf-8")
-        context = f.config_context()
-        report = compute(f.csv_path, f.cfg)
-        report["figure"] = {"file": "figure.svg", "width_mm": Decimal(120)}
-        with self.assertRaisesRegex(Blocked, "does not satisfy"):
-            context.bind(report)
-
-    def test_input_hash_snapshot_detects_mutation(self):
-        f = self.fixture
-        context = f.config_context()
-        self.assertTrue(context.unchanged())
-        f.csv_path.write_text(f.csv_path.read_text(encoding="utf-8") + "\n", encoding="utf-8")
-        self.assertFalse(context.unchanged())
-
-    def test_duplicate_json_keys_nonfinite_and_remote_schema_are_blocked(self):
-        for raw in ('{"x":1,"x":2}', '{"x":NaN}', '{"x":Infinity}'):
-            with self.subTest(raw=raw), self.assertRaises(Blocked):
-                loads(raw)
-        f = self.fixture
-        case = json.loads(f.case_path.read_text(encoding="utf-8"))
-        case["output_contract"]["schema"]["$ref"] = "https://invalid.example/schema.json"
-        f.case_path.write_text(json.dumps(case), encoding="utf-8")
-        with self.assertRaisesRegex(Blocked, "External JSON Schema"):
-            f.config_context()
-
-
-    def test_binary_nul_input_is_blocked_without_corrupting_source(self):
-        f = self.fixture
-        (f.inputs / "invalid-text.txt").write_bytes(b"not-text" + bytes([0]))
-        with self.assertRaisesRegex(Blocked, "Binary NUL"):
-            f.config_context()
-        for path in PKG.rglob("*.py"):
-            self.assertNotIn(bytes([0]), path.read_bytes())
-
-    def test_excluded_stage_still_supplies_previous_physical_run_counter(self):
-        f = self.fixture
-        f.cfg["columns"]["stage"] = "Stage"
-        f.cfg["stages"] = {"include": ["cycling"], "exclude": ["formation"]}
-        f.cfg["capacity"].update(recording="run_counter", phase_metric="last_minus_previous", curve_origin="previous_record")
-        def change(headers, records):
-            result = [dict(r, Stage="cycling") for r in records[:6]]
-            for row, value in zip(result, (0, 10, 20, 20, 28, 36)):
-                row["Capacity"] = str(value)
-            result.append({"Cycle": "0", "Step": "Rest", "Voltage": "NA", "Capacity": "38", "Sequence": "7", "Stage": "formation"})
-            for index, (r, value) in enumerate(zip(records[6:], (38, 48, 58, 58, 66, 74)), start=8):
-                row = dict(r, Stage="cycling", Sequence=str(index), Capacity=str(value))
-                result.append(row)
-            return headers + ["Stage"], result
-        self.edit_csv(change)
-        self.assertEqual(self.metric()["phases"]["charge"]["capacity_mAh_g"], Decimal("10000"))
-
-    def test_missing_voltage_breaks_actual_requested_curve(self):
-        from plot_cycles import draw
-        f = self.fixture
-        f.cfg["plot"]["panels"] = ["curves"]
-        self.edit_csv(lambda h, rs: (h, [dict(r, Voltage=("NA" if r["Sequence"] == "8" else r["Voltage"])) for r in rs]))
-        report = compute(f.csv_path, f.cfg)
-        target = Path(self.temp.name) / "missing-voltage.svg"
-        draw(report, f.cfg, target)
-        self.assertEqual(report["case_status"], "partial")
-        self.assertEqual(report["verification"]["finite_points"], 5)
-        group = next(n for n in ET.parse(target).getroot().iter() if n.attrib.get("id") == "battery-line-1")
-        data_paths = [n.attrib["d"] for n in group.iter() if n.tag.endswith("path") and "clip-path" in n.attrib]
-        self.assertTrue(data_paths)
-        self.assertTrue(all("L" not in d for d in data_paths), data_paths)
-
-    def test_unfittable_title_stays_blocked_instead_of_disabling_bounds(self):
-        from plot_cycles import draw
-        f = self.fixture
-        f.cfg["plot"]["panels"] = ["capacity"]
-        f.cfg["plot"]["title"] = "Synthetic excessively long title " * 20
-        report = compute(f.csv_path, f.cfg)
-        target = Path(self.temp.name) / "must-not-exist.svg"
-        with self.assertRaisesRegex(Blocked, "exceeds figure canvas"):
-            draw(report, f.cfg, target)
-        self.assertFalse(target.exists())
-        import matplotlib.pyplot as plt
-        plt.close("all")
-
-    def test_flexible_req_json_with_unknown_keys_and_nonempty_outdir(self):
-        root = Path(self.temp.name) / "flex_case"
-        root.mkdir()
-        csv_p = root / "cycler.csv"
-        csv_p.write_text(
-            "Cycle_Index,Step_Type,Voltage (V),Capacity (mAh),Test_Time (s)\n"
-            "1,CC Charge,3.0,0.0,0\n"
-            "1,CC Charge,4.2,0.5,100\n"
-            "1,Rest,4.18,0.0,110\n"
-            "1,CC Discharge,4.15,0.0,120\n"
-            "1,CC Discharge,2.8,0.45,220\n"
-            "2,CC Charge,3.0,0.0,230\n"
-            "2,CC Charge,4.2,0.46,330\n"
-            "2,CC Discharge,4.15,0.0,340\n"
-            "2,CC Discharge,2.8,0.44,440\n",
-            encoding="utf-8",
+PKG_DIR = Path(__file__).resolve().parent.parent
+if str(PKG_DIR) not in sys.path:
+    sys.path.insert(0, str(PKG_DIR))
+
+import numpy as np
+import pandas as pd
+
+import plot_cycles
+
+
+# ---------------------------------------------------------------------------
+# Harbor-replica SVG-XML verifier
+# ---------------------------------------------------------------------------
+
+def _parse_svg_path_points(d: str) -> list[tuple[float, float]]:
+    pts: list[tuple[float, float]] = []
+    tokens = re.findall(r"[MLZmlz]|[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?", d)
+    i = 0
+    cmd = None
+    while i < len(tokens):
+        if tokens[i] in "MLZmlz":
+            cmd = tokens[i]
+            i += 1
+            if cmd in "Zz":
+                continue
+        if cmd in ("M", "L"):
+            pts.append((float(tokens[i]), float(tokens[i + 1])))
+            i += 2
+        else:
+            i += 1
+    return pts
+
+
+def _calibrate_axis(axis_el: ET.Element, is_x: bool) -> tuple[float, float]:
+    prefix = "xtick_" if is_x else "ytick_"
+    pairs: list[tuple[float, float]] = []
+    for child in axis_el:
+        if not child.attrib.get("id", "").startswith(prefix):
+            continue
+        use_el = next((el for el in child.iter() if el.tag.endswith("use")), None)
+        txt_el = next((el for el in child.iter() if el.tag.endswith("text")), None)
+        if use_el is None or txt_el is None:
+            continue
+        raw_txt = "".join(txt_el.itertext()).strip().replace("\u2212", "-")
+        try:
+            val = float(raw_txt)
+        except ValueError:
+            continue
+        coord = float(use_el.attrib["x" if is_x else "y"])
+        pairs.append((coord, val))
+    assert len(pairs) >= 2, f"Insufficient ticks to calibrate axis: {pairs}"
+    c = np.array([p[0] for p in pairs], dtype=float)
+    v = np.array([p[1] for p in pairs], dtype=float)
+    slope, intercept = np.polyfit(c, v, 1)
+    # Confirm linear scale fit is exact
+    pred = slope * c + intercept
+    max_resid = float(np.max(np.abs(pred - v)))
+    v_span = max(float(np.max(v) - np.min(v)), 1.0)
+    assert max_resid / v_span < 1e-4, f"Non-linear tick mapping detected: resid={max_resid}"
+    return float(slope), float(intercept)
+
+
+def _find_axis_child(axes_el: ET.Element, tick_prefix: str) -> ET.Element:
+    for child in axes_el:
+        if child.attrib.get("id", "").startswith("matplotlib.axis_"):
+            if any(c.attrib.get("id", "").startswith(tick_prefix) for c in child):
+                return child
+    raise AssertionError(f"Could not find axis with {tick_prefix} in {axes_el.attrib.get('id')}")
+
+
+def verify_svg_contract(
+    svg_path: Path,
+    expected_width_cm: float,
+    expected_chg: dict[int, tuple[np.ndarray, np.ndarray]],
+    expected_dchg: dict[int, tuple[np.ndarray, np.ndarray]],
+    expected_labels: list[int],
+    forbidden_cycles: list[int],
+    expected_ret: dict[int, float],
+    expected_ce: dict[int, float],
+) -> None:
+    """Strictly verify all Harbor v2 SVG grading criteria."""
+    assert svg_path.is_file(), f"Missing SVG: {svg_path}"
+    root = ET.parse(svg_path).getroot()
+    assert root.tag.endswith("svg")
+
+    # 1. Exact physical width
+    w_pt = float(root.attrib["width"].removesuffix("pt"))
+    w_cm = w_pt * 2.54 / 72.0
+    assert abs(w_cm - expected_width_cm) < 0.05, f"SVG width {w_cm:.4f} cm != {expected_width_cm} cm"
+
+    # 2. Editable <text>, Arial font, 5-7 pt (superscripts exempted)
+    texts = [el for el in root.iter() if el.tag.endswith("text")]
+    assert len(texts) >= 15, f"Too few <text> elements ({len(texts)}); was svg.fonttype='none' set?"
+    all_text_joined = []
+    for t in texts:
+        tspans = [el for el in t if el.tag.endswith("tspan")]
+        if tspans:
+            txt_clean = "".join((ts.text or "") for ts in tspans).replace("\xa0", " ")
+        else:
+            txt_clean = "".join(t.itertext()).replace("\xa0", " ")
+        all_text_joined.append(txt_clean)
+        st = t.attrib.get("style", "")
+        if st:
+            m_sz = re.search(r"font-size:\s*([0-9.]+)", st)
+            assert m_sz, f"Missing font-size on <text>: {st}"
+            sz = float(m_sz.group(1))
+            assert 5.0 <= sz <= 7.0, f"<text> font-size {sz} outside [5, 7] pt"
+            assert "arial" in st.lower(), f"Arial missing in <text> font-family: {st}"
+        for ts in t.iter():
+            if ts.tag.endswith("tspan"):
+                ts_st = ts.attrib.get("style", "")
+                if "font-family:" in ts_st:
+                    assert "arial" in ts_st.lower(), f"Arial missing in <tspan>: {ts_st}"
+                m_sz = re.search(r"font-size:\s*([0-9.]+)", ts_st)
+                if m_sz:
+                    sz = float(m_sz.group(1))
+                    # Main text 5-7 pt; superscript -1 at ~4.55 pt allowed
+                    y_val = float(ts.attrib.get("y", "0"))
+                    if abs(y_val) < 1.0:
+                        assert 5.0 <= sz <= 7.0, f"Non-superscript <tspan> font-size {sz} outside [5, 7] pt"
+
+    joined = " ".join(all_text_joined)
+    for required_tok in ("Specific capacity", "mAh", "Voltage", "V", "Cycle number", "Capacity retention", "Coulombic efficiency", "%"):
+        assert required_tok in joined, f"Missing required axis text token {required_tok!r}"
+
+    # 3. Map clipPaths and element IDs
+    clips: dict[str, tuple[float, float, float, float]] = {}
+    for cp in root.iter():
+        if cp.tag.endswith("clipPath"):
+            rect = next((c for c in cp if c.tag.endswith("rect")), None)
+            if rect is not None:
+                x0 = float(rect.attrib["x"])
+                y0 = float(rect.attrib["y"])
+                clips[cp.attrib["id"]] = (x0, y0, x0 + float(rect.attrib["width"]), y0 + float(rect.attrib["height"]))
+
+    id_map = {el.attrib["id"]: el for el in root.iter() if "id" in el.attrib}
+
+    # 4. Calibrate axes
+    axes_els = [el for el in root.iter() if el.attrib.get("id", "").startswith("axes_")]
+    assert len(axes_els) == 3, f"Expected 3 axes groups (ax1, ax2, ax2_r), found {len(axes_els)}"
+    ax1, ax2, ax3 = axes_els[0], axes_els[1], axes_els[2]
+    ax1_x = _calibrate_axis(_find_axis_child(ax1, "xtick_"), True)
+    ax1_y = _calibrate_axis(_find_axis_child(ax1, "ytick_"), False)
+    ax2_x = _calibrate_axis(_find_axis_child(ax2, "xtick_"), True)
+    ax2_y = _calibrate_axis(_find_axis_child(ax2, "ytick_"), False)
+    ax3_y = _calibrate_axis(_find_axis_child(ax3, "ytick_"), False)
+
+    # 5. Verify forbidden cycles have ZERO gids
+    for fc in forbidden_cycles:
+        for pref in ("chg", "dchg", "cyclabel"):
+            assert f"{pref}-{fc}" not in id_map, f"Forbidden gid {pref}-{fc} found in SVG!"
+
+    # 6. Verify expected charge & discharge curves
+    p1_clip_box = None
+    for pref, expected_map in (("chg", expected_chg), ("dchg", expected_dchg)):
+        for cyc, (q_gt, v_gt) in expected_map.items():
+            gid = f"{pref}-{cyc}"
+            assert gid in id_map, f"Missing curve gid {gid}"
+            el = id_map[gid]
+            path_el = next(c for c in el if c.tag.endswith("path"))
+            pts = _parse_svg_path_points(path_el.attrib["d"])
+            clip_id = re.search(r"#([^)]+)", path_el.attrib["clip-path"]).group(1)
+            x0, y0, x1, y1 = clips[clip_id]
+            p1_clip_box = (x0, y0, x1, y1)
+            for px, py in pts:
+                assert x0 - 0.5 <= px <= x1 + 0.5 and y0 - 0.5 <= py <= y1 + 0.5, (
+                    f"{gid} point ({px},{py}) outside clip box {(x0, y0, x1, y1)}"
+                )
+            q_rec = np.array([ax1_x[0] * px + ax1_x[1] for px, _ in pts])
+            v_rec = np.array([ax1_y[0] * py + ax1_y[1] for _, py in pts])
+            assert len(q_rec) == len(q_gt), f"{gid} point count {len(q_rec)} != {len(q_gt)}"
+            assert float(np.max(np.abs(q_rec - q_gt))) < 0.05, f"{gid} capacity mismatch"
+            assert float(np.max(np.abs(v_rec - v_gt))) < 0.005, f"{gid} voltage mismatch"
+
+    # Also ensure partial cycles don't emit the absent half-cycle gid
+    for cyc in expected_labels:
+        if cyc not in expected_chg:
+            assert f"chg-{cyc}" not in id_map, f"Unexpected chg-{cyc} for cycle without charge"
+        if cyc not in expected_dchg:
+            assert f"dchg-{cyc}" not in id_map, f"Unexpected dchg-{cyc} for cycle without discharge"
+
+    # 7. Verify cyclabel-<n> presence, text, and non-overlap with curve plot area
+    for cyc in expected_labels:
+        gid = f"cyclabel-{cyc}"
+        assert gid in id_map, f"Missing {gid}"
+        lbl_el = id_map[gid]
+        txt_el = next(el for el in lbl_el.iter() if el.tag.endswith("text"))
+        txt = "".join(txt_el.itertext()).strip()
+        assert re.search(rf"\b{cyc}\b", txt), f"{gid} text {txt!r} does not contain cycle {cyc}"
+        if p1_clip_box is not None and "y" in txt_el.attrib:
+            ly = float(txt_el.attrib["y"])
+            # Legend sits ABOVE the Panel 1 clip box (in SVG y-down coords, ly < y0)
+            assert ly < p1_clip_box[1], f"{gid} y={ly} is not clear above curve area y0={p1_clip_box[1]}"
+
+    # 8. Verify retention and ce points & strict visibility inside clip box
+    for gid, y_cal, gt_map in (("retention", ax2_y, expected_ret), ("ce", ax3_y, expected_ce)):
+        assert gid in id_map, f"Missing {gid}"
+        el = id_map[gid]
+        path_el = next(c for c in el if c.tag.endswith("path"))
+        pts = _parse_svg_path_points(path_el.attrib["d"])
+        uses = [u for u in el.iter() if u.tag.endswith("use")]
+        clip_id = re.search(r"#([^)]+)", path_el.attrib["clip-path"]).group(1)
+        x0, y0, x1, y1 = clips[clip_id]
+        assert len(pts) == len(gt_map) == len(uses), (
+            f"{gid} point count mismatch: path={len(pts)}, use={len(uses)}, gt={len(gt_map)}"
         )
-        req_p = root / "requirements.json"
-        req_p.write_text(json.dumps({
-            "active_mass_mg": 2.5,
-            "target_cycles": [1, 2],
+        gt_cycles = sorted(gt_map.keys())
+        for (px, py), cyc_gt in zip(pts, gt_cycles):
+            assert x0 <= px <= x1 and y0 <= py <= y1, (
+                f"{gid} cycle {cyc_gt} clipped outside plot box {(x0, y0, x1, y1)}: ({px}, {py})"
+            )
+            c_rec = ax2_x[0] * px + ax2_x[1]
+            y_rec = y_cal[0] * py + y_cal[1]
+            assert abs(c_rec - cyc_gt) < 0.01, f"{gid} cycle mismatch: {c_rec} vs {cyc_gt}"
+            assert abs(y_rec - gt_map[cyc_gt]) < 0.05, (
+                f"{gid} cycle {cyc_gt} value mismatch: {y_rec:.4f}% vs {gt_map[cyc_gt]:.4f}%"
+            )
+
+
+# ---------------------------------------------------------------------------
+# Synthetic cycler dataset generators
+# ---------------------------------------------------------------------------
+
+def _voltage_profile(n: int, v_start: float, v_end: float) -> np.ndarray:
+    t = np.linspace(0.0, 1.0, n)
+    # Smooth S-like electrochemistry plateau curve
+    return v_start + (v_end - v_start) * (0.15 * t + 0.7 * (0.5 - 0.5 * np.cos(math.pi * t)) + 0.15 * t**2)
+
+
+class TestBatteryCyclingSuite(unittest.TestCase):
+    def _run_case(self, csv_text: str, req_obj: dict, *, encoding: str = "utf-8", pre_file: str | None = None):
+        with tempfile.TemporaryDirectory(prefix="bat_v2_test_") as td:
+            tdir = Path(td)
+            csv_p = tdir / "data.csv"
+            req_p = tdir / "req.json"
+            out_d = tdir / "out"
+            csv_p.write_text(csv_text, encoding=encoding, newline="\n")
+            req_p.write_text(json.dumps(req_obj, indent=2), encoding="utf-8")
+            if pre_file is not None:
+                out_d.mkdir(parents=True, exist_ok=True)
+                (out_d / pre_file).write_text("preserve-me", encoding="utf-8")
+
+            t0 = time.perf_counter()
+            rc = plot_cycles.run(str(csv_p), str(req_p), str(out_d))
+            elapsed = time.perf_counter() - t0
+            self.assertEqual(rc, 0)
+            svg_bytes = (out_d / "figure.svg").read_bytes()
+            self.assertTrue((out_d / "figure.png").is_file())
+            if pre_file is not None:
+                self.assertEqual((out_d / pre_file).read_text(encoding="utf-8"), "preserve-me")
+            # Copy svg to a temp file we return? Better return bytes + verify inside caller via helper!
+            return svg_bytes, elapsed
+
+    def _verify_bytes(self, svg_bytes: bytes, **kwargs) -> None:
+        with tempfile.TemporaryDirectory(prefix="bat_svg_chk_") as td:
+            p = Path(td) / "figure.svg"
+            p.write_bytes(svg_bytes)
+            verify_svg_contract(p, **kwargs)
+
+    # 1. Neware single-column with CC_Chg + CV_Chg (reset per step -> stitch!) + Rest + CC_DChg
+    def test_01_neware_single_col_cc_cv_stitch_8_3cm(self):
+        mass_mg = 2.5
+        mass_g = mass_mg / 1000.0
+        rows = ["Record ID,Cycle ID,Step ID,Step Type,Time(s),Voltage(V),Current(mA),Capacity(mAh)"]
+        rec = 1
+        step = 1
+        gt_chg, gt_dchg = {}, {}
+        gt_q_chg, gt_q_dchg = {}, {}
+
+        # Initial OCV Rest
+        for k in range(4):
+            rows.append(f"{rec},1,{step},Rest,{k*30},3.400,0.000,0.000")
+            rec += 1
+        step += 1
+
+        for cyc in range(1, 21):
+            q_cc = 0.42 - 0.003 * (cyc - 1)
+            q_cv = 0.06 - 0.0005 * (cyc - 1)
+            q_dc = (q_cc + q_cv) * (0.88 if cyc == 1 else 0.994)
+
+            # CC_Chg (0 -> q_cc)
+            q1 = np.linspace(0.0, q_cc, 15)
+            v1 = _voltage_profile(15, 3.45, 4.30)
+            for qi, vi in zip(q1, v1):
+                rows.append(f"{rec},{cyc},{step},CC_Chg,{rec*10},{vi:.4f},0.2500,{qi:.6f}")
+                rec += 1
+            step += 1
+
+            # CV_Chg (resets to 0 -> q_cv, constant 4.30 V, decaying current)
+            q2 = np.linspace(0.0, q_cv, 8)
+            v2 = np.full(8, 4.30)
+            i2 = np.linspace(0.24, 0.02, 8)
+            for qi, vi, ii in zip(q2, v2, i2):
+                rows.append(f"{rec},{cyc},{step},CV_Chg,{rec*10},{vi:.4f},{ii:.4f},{qi:.6f}")
+                rec += 1
+            step += 1
+
+            # Rest between charge and discharge (with voltage relaxation)
+            for k in range(3):
+                rows.append(f"{rec},{cyc},{step},Rest,{rec*10},{4.25 - 0.02*k:.4f},0.0000,0.0000")
+                rec += 1
+            step += 1
+
+            # CC_DChg (positive current as in Neware!, 0 -> q_dc)
+            q3 = np.linspace(0.0, q_dc, 15)
+            v3 = _voltage_profile(15, 4.18, 2.80)
+            for qi, vi in zip(q3, v3):
+                rows.append(f"{rec},{cyc},{step},CC_DChg,{rec*10},{vi:.4f},0.2500,{qi:.6f}")
+                rec += 1
+            step += 1
+
+            q_stitched = np.concatenate([q1, q2 + q_cc]) / mass_g
+            v_stitched = np.concatenate([v1, v2])
+            gt_q_chg[cyc] = float(np.max(q_stitched))
+            gt_q_dchg[cyc] = float(np.max(q3 / mass_g))
+            if cyc in (1, 2, 5, 10, 20):
+                gt_chg[cyc] = (q_stitched, v_stitched)
+                gt_dchg[cyc] = (q3 / mass_g, v3)
+
+        req = {
+            "active_mass": mass_mg,
+            "active_mass_unit": "mg",
+            "cycles": [1, 2, 5, 10, 20],
             "retention_base_cycle": 1,
-            "capacity_type": "specific_discharge",
-            "ce_definition": "discharge/charge",
-            "figure_width_mm": 160,
-            "png_preview": True,
-            "organizer_notes": "unknown metadata must be ignored cleanly",
-            "experiment_batch": "B-01",
-        }), encoding="utf-8")
-        out = root / "out"
-        out.mkdir()
-        (out / "preexisting.txt").write_text("keep", encoding="utf-8")
-
-        command = [sys.executable, "-u", "-B", str(PKG / "plot_cycles.py"), str(csv_p), str(req_p), str(out)]
-        proc = subprocess.run(command, capture_output=True, text=True, encoding="utf-8", env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"), timeout=60)
-        self.assertEqual(proc.returncode, 0, proc.stderr)
-        self.assertEqual((out / "preexisting.txt").read_text(encoding="utf-8"), "keep")
-        self.assertTrue((out / "figure.svg").is_file())
-        self.assertTrue((out / "figure.png").is_file())
-        res = json.loads((out / "result.json").read_text(encoding="utf-8"), parse_float=Decimal)
-        self.assertEqual(res["status"], "completed")
-        self.assertEqual(res["case_status"], "completed")
-        self.assertEqual(res["parse_status"], "ok")
-        self.assertIn("organizer_notes", res["ignored_keys"])
-        self.assertIn("experiment_batch", res["ignored_keys"])
-        # Cycle 1: 0.5 mAh / 0.0025 g = 200 mAh/g charge; 0.45 / 0.0025 = 180 mAh/g discharge; CE = 90%
-        self.assertEqual(res["metrics"][0]["phases"]["charge"]["capacity_mAh_g"], Decimal("200"))
-        self.assertEqual(res["metrics"][0]["phases"]["discharge"]["capacity_mAh_g"], Decimal("180"))
-        self.assertEqual(res["metrics"][0]["efficiency"]["value"], Decimal("90"))
-        self.assertEqual(res["metrics"][0]["retention"]["value"], Decimal("100"))
-
-    def test_chinese_csv_columns_and_header_units_and_reverse_ce(self):
-        root = Path(self.temp.name) / "cn_case"
-        root.mkdir()
-        csv_p = root / "battery_cn.csv"
-        csv_p.write_text(
-            "圈数,工步,电压(mV),充电容量(uAh),放电容量(uAh),时间(s)\n"
-            "1,恒流充电,3000,0,0,0\n"
-            "1,恒流充电,4200,400,0,100\n"
-            "1,静置,4190,0,0,120\n"
-            "1,恒流放电,4150,0,0,130\n"
-            "1,恒流放电,2800,0,320,230\n"
-            "2,恒流充电,3000,0,0,240\n"
-            "2,恒流充电,4200,360,0,340\n"
-            "2,恒流放电,4150,0,0,350\n"
-            "2,恒流放电,2800,0,320,450\n",
-            encoding="utf-8-sig",
-        )
-        req_p = root / "req.json"
-        req_p.write_text(json.dumps({
-            "mass_g": 0.002,
-            "selected_cycles": [1, 2],
-            "baseline_cycle": 1,
-            "capacity_type": "discharge",
-            "coulombic_efficiency_definition": "charge/discharge",
-            "width_cm": 15,
-            "title": "CN Synthetic Battery Cycling",
-        }), encoding="utf-8")
-        out = root / "out"
-        command = [sys.executable, "-u", "-B", str(PKG / "plot_cycles.py"), str(csv_p), str(req_p), str(out)]
-        proc = subprocess.run(command, capture_output=True, text=True, encoding="utf-8", env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"), timeout=60)
-        self.assertEqual(proc.returncode, 0, proc.stderr)
-        res = json.loads((out / "result.json").read_text(encoding="utf-8"), parse_float=Decimal)
-        self.assertEqual(res["status"], "completed")
-        # 400 uAh = 0.4 mAh / 0.002 g = 200 mAh/g; 320 uAh = 0.32 mAh / 0.002 g = 160 mAh/g; charge/discharge = 125%
-        self.assertEqual(res["metrics"][0]["phases"]["charge"]["capacity_mAh_g"], Decimal("200"))
-        self.assertEqual(res["metrics"][0]["phases"]["discharge"]["capacity_mAh_g"], Decimal("160"))
-        self.assertEqual(res["metrics"][0]["efficiency"]["value"], Decimal("125"))
-
-    def test_flexible_missing_cycle_and_missing_half_cycle_handled_honestly(self):
-        root = Path(self.temp.name) / "gap_case"
-        root.mkdir()
-        csv_p = root / "gaps.csv"
-        # Cycle 3 is completely missing; Cycle 4 is missing discharge; header already in mAh g-1
-        csv_p.write_text(
-            "Cycle,State,Potential (V),Specific_Capacity (mAh g-1)\n"
-            "1,Charge,3.0,0\n"
-            "1,Charge,4.2,200\n"
-            "1,Discharge,4.2,0\n"
-            "1,Discharge,2.8,190\n"
-            "2,Charge,3.0,0\n"
-            "2,Charge,4.2,195\n"
-            "2,Discharge,4.2,0\n"
-            "2,Discharge,2.8,185\n"
-            "4,Charge,3.0,0\n"
-            "4,Charge,4.2,188\n"
-            "5,Charge,3.0,0\n"
-            "5,Charge,4.2,182\n"
-            "5,Discharge,4.2,0\n"
-            "5,Discharge,2.8,175\n",
-            encoding="utf-8",
-        )
-        req_p = root / "req.json"
-        req_p.write_text(json.dumps({
-            "active_material_mass": 1.5,
-            "mass_unit": "mg",
-            "charge_discharge_cycles": [1, 3, 5],
-            "reference_cycle": 1,
-            "capacity_type": "discharge",
-            "ce_definition": "discharge/charge",
-            "width_in": 6.0,
-        }), encoding="utf-8")
-        out = root / "out"
-        command = [sys.executable, "-u", "-B", str(PKG / "plot_cycles.py"), str(csv_p), str(req_p), str(out)]
-        proc = subprocess.run(command, capture_output=True, text=True, encoding="utf-8", env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"), timeout=60)
-        self.assertEqual(proc.returncode, 0, proc.stderr)
-        res = json.loads((out / "result.json").read_text(encoding="utf-8"), parse_float=Decimal)
-        self.assertEqual(res["status"], "completed")
-        self.assertEqual(res["case_status"], "partial")
-        self.assertEqual(res["missing_cycles"], [3])
-        codes = {i["code"] for i in res["issues"]}
-        self.assertIn("cycle_missing", codes)
-        self.assertIn("target_cycle_missing", codes)
-        # Specific capacity must NOT be divided by mass again
-        self.assertEqual(res["metrics"][0]["phases"]["discharge"]["capacity_mAh_g"], Decimal("190"))
-        # Cycle 4 discharge must be null, never fabricated
-        cyc4 = next(m for m in res["metrics"] if m["raw_cycle"] == 4)
-        self.assertIsNone(cyc4["phases"]["discharge"]["capacity_mAh_g"])
-        self.assertIsNone(cyc4["efficiency"]["value"])
-
-    def test_stdlib_json_schema_validator_subset_without_jsonschema(self):
-        schema = {
-            "type": "object",
-            "required": ["name", "score", "tags"],
-            "properties": {
-                "name": {"type": "string", "minLength": 2},
-                "score": {"type": "number", "minimum": 0, "maximum": 100},
-                "tags": {"type": "array", "minItems": 1, "items": {"enum": ["a", "b"]}},
-            },
-            "additionalProperties": False,
+            "retention_of": "discharge",
+            "coulombic_efficiency": "discharge/charge",
+            "width_cm": 8.3,
         }
-        v = _StdlibSchemaValidator(schema)
-        self.assertEqual(list(v.iter_errors({"name": "ok", "score": Decimal("99.5"), "tags": ["a"]})), [])
-        self.assertTrue(list(v.iter_errors({"name": "x", "score": 50, "tags": ["a"]})))
-        self.assertTrue(list(v.iter_errors({"name": "ok", "score": True, "tags": ["a"]})))
-        self.assertTrue(list(v.iter_errors({"name": "ok", "score": 101, "tags": ["a"]})))
-        self.assertTrue(list(v.iter_errors({"name": "ok", "score": 50, "tags": []})))
-        self.assertTrue(list(v.iter_errors({"name": "ok", "score": 50, "tags": ["a"], "extra": 1})))
+        svg_bytes, _ = self._run_case("\n".join(rows), req)
+        gt_ret = {c: 100.0 * gt_q_dchg[c] / gt_q_dchg[1] for c in range(1, 21)}
+        gt_ce = {c: 100.0 * gt_q_dchg[c] / gt_q_chg[c] for c in range(1, 21)}
+        self._verify_bytes(
+            svg_bytes,
+            expected_width_cm=8.3,
+            expected_chg=gt_chg,
+            expected_dchg=gt_dchg,
+            expected_labels=[1, 2, 5, 10, 20],
+            forbidden_cycles=[50, 100],
+            expected_ret=gt_ret,
+            expected_ce=gt_ce,
+        )
+
+    # 2. Arbin dual-column (Ah), mV voltage, g mass, Temperature(C), NO Step Type (Current sign!)
+    def test_02_arbin_dual_col_mv_g_no_step_type_17_1cm(self):
+        mass_g = 0.0040  # 4.0 mg given in grams
+        rows = [
+            "Data_Point,Test_Time(s),Step_Index,Cycle_Index,Current(A),Voltage(mV),"
+            "Charge_Capacity(Ah),Discharge_Capacity(Ah),Charge_Energy(Wh),dV/dt(V/s),Temperature(C)"
+        ]
+        dp = 1
+        gt_chg, gt_dchg = {}, {}
+        gt_q_chg, gt_q_dchg = {}, {}
+
+        for cyc in range(1, 16):
+            # Rest (I = 0)
+            for _ in range(3):
+                rows.append(f"{dp},{dp*10},1,{cyc},0.0,3400.0,0.0,0.0,0.0,0.0,25.1")
+                dp += 1
+
+            q_cc_ah = (0.65 - 0.005 * (cyc - 1)) / 1000.0
+            q_cv_ah = 0.08 / 1000.0
+            q_dc_ah = (q_cc_ah + q_cv_ah) * (0.90 if cyc == 1 else 0.996)
+
+            # CC charge (Step_Index 2, cumulative Charge_Capacity(Ah))
+            q1 = np.linspace(0.0, q_cc_ah, 12)
+            v1 = _voltage_profile(12, 3.45, 4.25)
+            for qi, vi in zip(q1, v1):
+                rows.append(f"{dp},{dp*10},2,{cyc},0.0005,{vi*1000:.2f},{qi:.8f},0.0,0.0,0.001,25.2")
+                dp += 1
+
+            # CV charge (Step_Index 3, CONTINUES cumulatively in dual-column Arbin!)
+            q2 = np.linspace(q_cc_ah, q_cc_ah + q_cv_ah, 6)
+            v2 = np.full(6, 4.25)
+            i2 = np.linspace(0.00045, 0.00005, 6)
+            for qi, vi, ii in zip(q2, v2, i2):
+                rows.append(f"{dp},{dp*10},3,{cyc},{ii:.6f},{vi*1000:.2f},{qi:.8f},0.0,0.0,0.0,25.2")
+                dp += 1
+
+            # Rest (Charge_Capacity stays at final value during rest — must be excluded!)
+            for _ in range(3):
+                rows.append(f"{dp},{dp*10},4,{cyc},0.0,4210.0,{q_cc_ah+q_cv_ah:.8f},0.0,0.0,-0.01,25.1")
+                dp += 1
+
+            # Discharge (I < 0, Discharge_Capacity(Ah))
+            q3 = np.linspace(0.0, q_dc_ah, 12)
+            v3 = _voltage_profile(12, 4.15, 2.75)
+            for qi, vi in zip(q3, v3):
+                rows.append(f"{dp},{dp*10},5,{cyc},-0.0005,{vi*1000:.2f},{q_cc_ah+q_cv_ah:.8f},{qi:.8f},0.0,-0.001,25.3")
+                dp += 1
+
+            q_chg_spec = np.concatenate([q1, q2]) * 1000.0 / mass_g
+            v_chg = np.concatenate([v1, v2])
+            q_dchg_spec = q3 * 1000.0 / mass_g
+            gt_q_chg[cyc] = float(np.max(q_chg_spec))
+            gt_q_dchg[cyc] = float(np.max(q_dchg_spec))
+            if cyc in (1, 2, 5, 10):
+                gt_chg[cyc] = (q_chg_spec, v_chg)
+                gt_dchg[cyc] = (q_dchg_spec, v3)
+
+        req = {
+            "active_mass": mass_g,
+            "active_mass_unit": "g",
+            "cycles": [1, 2, 5, 10],
+            "retention_base_cycle": 1,
+            "retention_of": "discharge",
+            "coulombic_efficiency": "discharge/charge",
+            "width_cm": 17.1,
+        }
+        svg_bytes, _ = self._run_case("\n".join(rows), req)
+        gt_ret = {c: 100.0 * gt_q_dchg[c] / gt_q_dchg[1] for c in range(1, 16)}
+        gt_ce = {c: 100.0 * gt_q_dchg[c] / gt_q_chg[c] for c in range(1, 16)}
+        self._verify_bytes(
+            svg_bytes,
+            expected_width_cm=17.1,
+            expected_chg=gt_chg,
+            expected_dchg=gt_dchg,
+            expected_labels=[1, 2, 5, 10],
+            forbidden_cycles=[20, 50],
+            expected_ret=gt_ret,
+            expected_ce=gt_ce,
+        )
+
+    # 3. Biologic EC-Lab shuffled columns + UTF-8 BOM + numeric `mode` + <I>/mA + Q charge/mA.h
+    def test_03_biologic_shuffled_bom_headers(self):
+        mass_mg = 5.0
+        mass_g = mass_mg / 1000.0
+        rows = [
+            "Q discharge/mA.h,half cycle,mode,dq/mA.h,Ewe/V,cycle number,<I>/mA,Q charge/mA.h,(Q-Qo)/mA.h"
+        ]
+        gt_chg, gt_dchg = {}, {}
+        gt_q_chg, gt_q_dchg = {}, {}
+
+        for cyc in range(1, 11):
+            # OCV rest (mode=3, I=0)
+            rows.append(f"0.0,0,3,0.0,3.30,{cyc},0.0,0.0,0.0")
+            q_c = np.linspace(0.0, 0.90 - 0.01 * cyc, 10)
+            v_c = _voltage_profile(10, 3.35, 4.20)
+            for qi, vi in zip(q_c, v_c):
+                rows.append(f"0.0,0,1,0.01,{vi:.4f},{cyc},0.400,{qi:.6f},{qi:.6f}")
+            q_d = np.linspace(0.0, (0.90 - 0.01 * cyc) * 0.96, 10)
+            v_d = _voltage_profile(10, 4.10, 2.90)
+            for qi, vi in zip(q_d, v_d):
+                rows.append(f"{qi:.6f},1,1,-0.01,{vi:.4f},{cyc},-0.400,{q_c[-1]:.6f},{q_c[-1]-qi:.6f}")
+            gt_q_chg[cyc] = float(q_c[-1] / mass_g)
+            gt_q_dchg[cyc] = float(q_d[-1] / mass_g)
+            if cyc in (1, 5, 10):
+                gt_chg[cyc] = (q_c / mass_g, v_c)
+                gt_dchg[cyc] = (q_d / mass_g, v_d)
+
+        req = {
+            "active_mass": mass_mg,
+            "active_mass_unit": "mg",
+            "cycles": [1, 5, 10],
+            "retention_base_cycle": 1,
+            "retention_of": "discharge",
+            "coulombic_efficiency": "discharge/charge",
+            "width_cm": 8.3,
+        }
+        svg_bytes, _ = self._run_case("\n".join(rows), req, encoding="utf-8-sig")
+        gt_ret = {c: 100.0 * gt_q_dchg[c] / gt_q_dchg[1] for c in range(1, 11)}
+        gt_ce = {c: 100.0 * gt_q_dchg[c] / gt_q_chg[c] for c in range(1, 11)}
+        self._verify_bytes(
+            svg_bytes,
+            expected_width_cm=8.3,
+            expected_chg=gt_chg,
+            expected_dchg=gt_dchg,
+            expected_labels=[1, 5, 10],
+            forbidden_cycles=[2, 20],
+            expected_ret=gt_ret,
+            expected_ce=gt_ce,
+        )
+
+    # 4. Chinese headers (Land / Neware CN) with CC+CV Chinese tokens
+    def test_04_chinese_headers_and_steps(self):
+        mass_mg = 1.8
+        mass_g = mass_mg / 1000.0
+        rows = ["循环号,工步状态,电压/V,电流/mA,容量/mA.h,温度(°C)"]
+        gt_chg, gt_dchg = {}, {}
+        gt_q_chg, gt_q_dchg = {}, {}
+
+        for cyc in range(1, 9):
+            rows.append(f"{cyc},静置,3.20,0.0,0.0,25.0")
+            q1 = np.linspace(0.0, 0.25 - 0.004 * cyc, 10)
+            v1 = _voltage_profile(10, 3.25, 3.65)
+            for qi, vi in zip(q1, v1):
+                rows.append(f"{cyc},恒流充电,{vi:.4f},0.18,{qi:.6f},25.0")
+            q2 = np.linspace(0.0, 0.04, 5)
+            v2 = np.full(5, 3.65)
+            for qi, vi in zip(q2, v2):
+                rows.append(f"{cyc},恒压充电,{vi:.4f},0.05,{qi:.6f},25.0")
+            rows.append(f"{cyc},搁置,3.55,0.0,0.0,25.0")
+            q3 = np.linspace(0.0, (q1[-1] + q2[-1]) * 0.985, 10)
+            v3 = _voltage_profile(10, 3.45, 2.50)
+            for qi, vi in zip(q3, v3):
+                rows.append(f"{cyc},恒流放电,{vi:.4f},0.18,{qi:.6f},25.0")
+
+            qc_full = np.concatenate([q1, q2 + q1[-1]]) / mass_g
+            vc_full = np.concatenate([v1, v2])
+            gt_q_chg[cyc] = float(np.max(qc_full))
+            gt_q_dchg[cyc] = float(np.max(q3 / mass_g))
+            if cyc in (1, 2, 5):
+                gt_chg[cyc] = (qc_full, vc_full)
+                gt_dchg[cyc] = (q3 / mass_g, v3)
+
+        req = {
+            "active_mass": mass_mg,
+            "active_mass_unit": "mg",
+            "cycles": [1, 2, 5],
+            "retention_base_cycle": 1,
+            "retention_of": "discharge",
+            "coulombic_efficiency": "discharge/charge",
+            "width_cm": 8.3,
+        }
+        svg_bytes, _ = self._run_case("\n".join(rows), req)
+        gt_ret = {c: 100.0 * gt_q_dchg[c] / gt_q_dchg[1] for c in range(1, 9)}
+        gt_ce = {c: 100.0 * gt_q_dchg[c] / gt_q_chg[c] for c in range(1, 9)}
+        self._verify_bytes(
+            svg_bytes,
+            expected_width_cm=8.3,
+            expected_chg=gt_chg,
+            expected_dchg=gt_dchg,
+            expected_labels=[1, 2, 5],
+            forbidden_cycles=[10, 50],
+            expected_ret=gt_ret,
+            expected_ce=gt_ce,
+        )
+
+    # 5. Discharge-first anode half-cell, partial Cycle 1 & Cycle 12, missing Cycle 5,
+    #    reverse CE (charge/discharge), retention_of="charge", retention_base_cycle=2,
+    #    low CE (~48%) and overcharge CE (>100%), requested non-existent Cycle 500!
+    def test_05_discharge_first_missing_and_partial_cycles(self):
+        mass_mg = 1.2
+        mass_g = mass_mg / 1000.0
+        rows = ["Cycle,Step Type,Voltage[V],Current[mA],Capacity[mAh]"]
+        gt_chg, gt_dchg = {}, {}
+        gt_q_chg, gt_q_dchg = {}, {}
+
+        # Cycle 1: ONLY discharge (initial lithiation)
+        q1_d = np.linspace(0.0, 0.54, 12)
+        v1_d = _voltage_profile(12, 1.80, 0.01)
+        for qi, vi in zip(q1_d, v1_d):
+            rows.append(f"1,Discharge,{vi:.4f},-0.12,{qi:.6f}")
+        gt_q_dchg[1] = float(q1_d[-1] / mass_g)
+        gt_dchg[1] = (q1_d / mass_g, v1_d)
+
+        # Cycles 2..11 (skipping Cycle 5 completely!)
+        for cyc in range(2, 12):
+            if cyc == 5:
+                continue
+            qd_end = 0.48 - 0.01 * (cyc - 2)
+            if cyc == 2:
+                qc_end = qd_end * 0.48  # Very low CE (48%) -> must NOT be clipped!
+            elif cyc == 8:
+                qc_end = qd_end * 1.075  # CE = 107.5% -> must NOT be clipped!
+            else:
+                qc_end = qd_end * 0.985
+
+            qd = np.linspace(0.0, qd_end, 10)
+            vd = _voltage_profile(10, 1.50, 0.01)
+            for qi, vi in zip(qd, vd):
+                rows.append(f"{cyc},Discharge,{vi:.4f},-0.12,{qi:.6f}")
+            rows.append(f"{cyc},Rest,0.12,0.0,0.0")
+            qc = np.linspace(0.0, qc_end, 10)
+            vc = _voltage_profile(10, 0.08, 1.50)
+            for qi, vi in zip(qc, vc):
+                rows.append(f"{cyc},Charge,{vi:.4f},0.12,{qi:.6f}")
+
+            gt_q_dchg[cyc] = float(qd[-1] / mass_g)
+            gt_q_chg[cyc] = float(qc[-1] / mass_g)
+            if cyc in (2, 10):
+                gt_dchg[cyc] = (qd / mass_g, vd)
+                gt_chg[cyc] = (qc / mass_g, vc)
+
+        # Cycle 12: ONLY charge (test interrupted before discharge)
+        q12_c = np.linspace(0.0, 0.36, 10)
+        v12_c = _voltage_profile(10, 0.08, 1.50)
+        for qi, vi in zip(q12_c, v12_c):
+            rows.append(f"12,Charge,{vi:.4f},0.12,{qi:.6f}")
+        gt_q_chg[12] = float(q12_c[-1] / mass_g)
+
+        req = {
+            "active_mass": mass_mg,
+            "active_mass_unit": "mg",
+            "cycles": [1, 2, 5, 10, 500],
+            "retention_base_cycle": 2,
+            "retention_of": "charge",
+            "coulombic_efficiency": "charge/discharge",
+            "width_cm": 17.1,
+        }
+        svg_bytes, _ = self._run_case("\n".join(rows), req)
+        # Retention of charge: Cycle 1 has NO charge, Cycle 5 missing, Cycle 12 HAS charge!
+        gt_ret = {c: 100.0 * gt_q_chg[c] / gt_q_chg[2] for c in sorted(gt_q_chg.keys())}
+        # CE: ONLY cycles having BOTH charge AND discharge (cycles 2,3,4,6,7,8,9,10,11)
+        both = sorted(set(gt_q_chg.keys()) & set(gt_q_dchg.keys()))
+        gt_ce = {c: 100.0 * gt_q_chg[c] / gt_q_dchg[c] for c in both}
+        self.assertNotIn(1, gt_ret)
+        self.assertNotIn(5, gt_ret)
+        self.assertIn(12, gt_ret)
+        self.assertNotIn(1, gt_ce)
+        self.assertNotIn(5, gt_ce)
+        self.assertNotIn(12, gt_ce)
+
+        self._verify_bytes(
+            svg_bytes,
+            expected_width_cm=17.1,
+            expected_chg=gt_chg,
+            expected_dchg=gt_dchg,
+            expected_labels=[1, 2, 10],
+            forbidden_cycles=[5, 500],
+            expected_ret=gt_ret,
+            expected_ce=gt_ce,
+        )
+
+    # 6. No Step Type AND no Step ID, single capacity resetting on CC->CV, underscore units,
+    #    plus non-empty output directory preservation!
+    def test_06_no_step_type_no_step_id_cc_cv_value_reset_and_nonempty_outdir(self):
+        mass_mg = 3.0
+        mass_g = mass_mg / 1000.0
+        rows = ["Cycle,Voltage_mV,Current_mA,Capacity_mAh"]
+        gt_chg, gt_dchg = {}, {}
+        gt_q_chg, gt_q_dchg = {}, {}
+
+        for cyc in range(1, 7):
+            rows.append(f"{cyc},3400.0,0.0,0.0")
+            q1 = np.linspace(0.0, 0.50, 10)
+            v1 = _voltage_profile(10, 3.45, 4.30)
+            for qi, vi in zip(q1, v1):
+                rows.append(f"{cyc},{vi*1000:.1f},1.500,{qi:.6f}")
+            # Immediately followed by CV_Chg where Capacity resets to 0.0 without Step Type/ID!
+            q2 = np.linspace(0.0, 0.10, 6)
+            v2 = np.full(6, 4.30)
+            i2 = np.linspace(1.20, 0.05, 6)
+            for qi, vi, ii in zip(q2, v2, i2):
+                rows.append(f"{cyc},{vi*1000:.1f},{ii:.3f},{qi:.6f}")
+            rows.append(f"{cyc},4220.0,0.0,0.0")
+            q3 = np.linspace(0.0, 0.58 - 0.01 * cyc, 10)
+            v3 = _voltage_profile(10, 4.15, 2.80)
+            for qi, vi in zip(q3, v3):
+                rows.append(f"{cyc},{vi*1000:.1f},-1.500,{qi:.6f}")
+
+            q_stitched = np.concatenate([q1, q2 + 0.50]) / mass_g
+            v_stitched = np.concatenate([v1, v2])
+            gt_q_chg[cyc] = float(np.max(q_stitched))
+            gt_q_dchg[cyc] = float(np.max(q3 / mass_g))
+            if cyc in (1, 2, 5):
+                gt_chg[cyc] = (q_stitched, v_stitched)
+                gt_dchg[cyc] = (q3 / mass_g, v3)
+
+        req = {
+            "active_mass": mass_mg,
+            "active_mass_unit": "mg",
+            "cycles": [1, 2, 5],
+            "retention_base_cycle": 1,
+            "retention_of": "discharge",
+            "coulombic_efficiency": "discharge/charge",
+            "width_cm": 8.3,
+        }
+        svg_bytes, _ = self._run_case("\n".join(rows), req, pre_file="keep_me.txt")
+        gt_ret = {c: 100.0 * gt_q_dchg[c] / gt_q_dchg[1] for c in range(1, 7)}
+        gt_ce = {c: 100.0 * gt_q_dchg[c] / gt_q_chg[c] for c in range(1, 7)}
+        self._verify_bytes(
+            svg_bytes,
+            expected_width_cm=8.3,
+            expected_chg=gt_chg,
+            expected_dchg=gt_dchg,
+            expected_labels=[1, 2, 5],
+            forbidden_cycles=[10],
+            expected_ret=gt_ret,
+            expected_ce=gt_ce,
+        )
+
+    # 7. Large dataset performance (300 cycles, 30,600 rows, 9 selected cycles!) at 8.3 cm & 17.1 cm
+    def test_07_large_scale_300_cycles_9_selected_performance(self):
+        mass_mg = 1.5
+        mass_g = mass_mg / 1000.0
+        n_cycles = 300
+        pts_per_half = 50
+        # Build fast with numpy/pandas (30,600 rows)
+        cyc_list, st_list, v_list, i_list, q_list = [], [], [], [], []
+        v_chg_template = _voltage_profile(pts_per_half, 0.05, 1.20)
+        v_dchg_template = _voltage_profile(pts_per_half, 1.15, 0.01)
+        sel = [1, 2, 5, 10, 20, 50, 100, 200, 300]
+        gt_chg, gt_dchg = {}, {}
+        gt_q_chg, gt_q_dchg = {}, {}
+
+        for cyc in range(1, n_cycles + 1):
+            q_max_c = 3.60 * (0.85 + 0.15 * math.exp(-cyc / 180.0))  # ~2400 mAh/g (Si-like)
+            q_max_d = q_max_c * (0.82 if cyc == 1 else 0.997)
+            qc = np.linspace(0.0, q_max_c, pts_per_half)
+            qd = np.linspace(0.0, q_max_d, pts_per_half)
+
+            cyc_list.append(np.full(pts_per_half, cyc))
+            st_list.append(np.full(pts_per_half, "CC_Chg"))
+            v_list.append(v_chg_template)
+            i_list.append(np.full(pts_per_half, 0.5))
+            q_list.append(qc)
+
+            cyc_list.append(np.array([cyc, cyc]))
+            st_list.append(np.array(["Rest", "Rest"]))
+            v_list.append(np.array([1.18, 1.16]))
+            i_list.append(np.array([0.0, 0.0]))
+            q_list.append(np.array([0.0, 0.0]))
+
+            cyc_list.append(np.full(pts_per_half, cyc))
+            st_list.append(np.full(pts_per_half, "CC_DChg"))
+            v_list.append(v_dchg_template)
+            i_list.append(np.full(pts_per_half, -0.5))
+            q_list.append(qd)
+
+            gt_q_chg[cyc] = float(q_max_c / mass_g)
+            gt_q_dchg[cyc] = float(q_max_d / mass_g)
+            if cyc in sel:
+                gt_chg[cyc] = (qc / mass_g, v_chg_template)
+                gt_dchg[cyc] = (qd / mass_g, v_dchg_template)
+
+        df = pd.DataFrame({
+            "Cycle ID": np.concatenate(cyc_list),
+            "Step Type": np.concatenate(st_list),
+            "Voltage(V)": np.concatenate(v_list),
+            "Current(mA)": np.concatenate(i_list),
+            "Capacity(mAh)": np.concatenate(q_list),
+        })
+        self.assertGreaterEqual(len(df), 30000)
+        csv_text = df.to_csv(index=False)
+
+        gt_ret = {c: 100.0 * gt_q_dchg[c] / gt_q_dchg[1] for c in range(1, n_cycles + 1)}
+        gt_ce = {c: 100.0 * gt_q_dchg[c] / gt_q_chg[c] for c in range(1, n_cycles + 1)}
+
+        for width in (8.3, 17.1):
+            req = {
+                "active_mass": mass_mg,
+                "active_mass_unit": "mg",
+                "cycles": sel + [500],
+                "retention_base_cycle": 1,
+                "retention_of": "discharge",
+                "coulombic_efficiency": "discharge/charge",
+                "width_cm": width,
+            }
+            svg_bytes, elapsed = self._run_case(csv_text, req)
+            self.assertLess(elapsed, 20.0, f"30k-row render took too long: {elapsed:.2f}s")
+            self._verify_bytes(
+                svg_bytes,
+                expected_width_cm=width,
+                expected_chg=gt_chg,
+                expected_dchg=gt_dchg,
+                expected_labels=sel,
+                forbidden_cycles=[500],
+                expected_ret=gt_ret,
+                expected_ce=gt_ce,
+            )
+
+    # 8. Subprocess CLI test (exact Harbor invocation: python -X utf8 plot_cycles.py ...)
+    def test_08_subprocess_cli_exact_harbor_invocation(self):
+        with tempfile.TemporaryDirectory(prefix="bat_cli_test_") as td:
+            tdir = Path(td)
+            csv_p = tdir / "cell.csv"
+            req_p = tdir / "request.json"
+            out_d = tdir / "result_dir"
+            csv_p.write_text(
+                "Cycle,Step Type,Voltage(V),Current(mA),Capacity(mAh)\n"
+                "1,Rest,3.2,0.0,0.0\n"
+                "1,CC_Chg,3.4,0.1,0.0\n"
+                "1,CC_Chg,4.2,0.1,0.5\n"
+                "1,CC_DChg,4.1,0.1,0.0\n"
+                "1,CC_DChg,2.8,0.1,0.45\n"
+                "2,CC_Chg,3.4,0.1,0.0\n"
+                "2,CC_Chg,4.2,0.1,0.46\n"
+                "2,CC_DChg,4.1,0.1,0.0\n"
+                "2,CC_DChg,2.8,0.1,0.44\n"
+                "3,CC_Chg,3.4,0.1,0.0\n"
+                "3,CC_Chg,4.2,0.1,0.45\n"
+                "3,CC_DChg,4.1,0.1,0.0\n"
+                "3,CC_DChg,2.8,0.1,0.43\n",
+                encoding="utf-8",
+            )
+            req_p.write_text(
+                json.dumps({
+                    "active_mass": 2.5,
+                    "active_mass_unit": "mg",
+                    "cycles": [1, 2, 3],
+                    "retention_base_cycle": 1,
+                    "retention_of": "discharge",
+                    "coulombic_efficiency": "discharge/charge",
+                    "width_cm": 8.3,
+                }),
+                encoding="utf-8",
+            )
+            env = dict(os.environ)
+            env["PYTHONDONTWRITEBYTECODE"] = "1"
+            proc = subprocess.run(
+                [sys.executable, "-X", "utf8", "-u", "-B", str(PKG_DIR / "plot_cycles.py"),
+                 str(csv_p), str(req_p), str(out_d)],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                env=env,
+                timeout=60,
+            )
+            self.assertEqual(proc.returncode, 0, f"stderr={proc.stderr}")
+            self.assertTrue((out_d / "figure.svg").is_file())
+            self.assertTrue((out_d / "figure.png").is_file())
+
+            # Bad arg count returns non-zero
+            bad = subprocess.run(
+                [sys.executable, "-X", "utf8", "-u", "-B", str(PKG_DIR / "plot_cycles.py")],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                env=env,
+                timeout=30,
+            )
+            self.assertEqual(bad.returncode, 2)
 
 
 if __name__ == "__main__":
