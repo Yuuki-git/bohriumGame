@@ -1,6 +1,7 @@
 ---
 name: auditable-systematic-review-workflow
-description: Build an auditable, evidence-bounded systematic-review workflow from actual case inputs: structure the question, draft prospective searches, version eligibility rules, screen records/full texts with criterion-linked reasons, appraise study designs, and synthesize claim-anchored evidence with conflicts and gaps. Use for evidence synthesis and bounded research-proposal/constraint tasks; not for single-paper translation, manuscript polishing, or claiming unexecuted searches/experiments.
+description: >-
+  Build an auditable, evidence-bounded systematic-review workflow from actual case inputs: structure the question, draft prospective searches, version eligibility rules, screen records/full texts with criterion-linked reasons, appraise study designs, and synthesize claim-anchored evidence with conflicts and gaps. Use for evidence synthesis and bounded research-proposal/constraint tasks; not for single-paper translation, manuscript polishing, or claiming unexecuted searches/experiments.
 ---
 
 # Auditable systematic-review workflow
