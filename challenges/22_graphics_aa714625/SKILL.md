@@ -1,159 +1,120 @@
 ---
 name: artwork-export-preflight
 description: >-
-  Export an existing Python/matplotlib make_figure() to specification-compliant
-  TIFF, PDF or EPS and verify the real generated file on disk. Supports flexible
-  requirement JSON aliases, exact physical sizing, DPI, RGB/CMYK/Grayscale color
-  modes, lossless TIFF compression, TrueType font embedding, vector-preserving
-  alpha flattening, minimum stroke/font remediation, edge-clipping control, and
-  truthful preflight.json/result.json reporting. Not for inventing scientific
-  data, upscaling raster detail, or claiming untested external app compatibility.
+  Export an existing Python/matplotlib make_figure() script to journal-compliant
+  TIFF, PDF, or EPS and independently measure the generated file on disk to
+  produce preflight.json. Supports exact width_mm/max_height_mm aspect-preserving
+  sizing, anti-clipping layout refit, TIFF RGB/CMYK/Grayscale + LZW at native
+  DPI, PDF/EPS TrueType font embedding or zero-font vector text outlining,
+  minimum stroked line width flooring, alpha transparency flattening onto white,
+  embedded bitmap resampling to target DPI, and honest real-file preflight
+  reporting.
 ---
 
 # S06 | Scientific Artwork Standard Export and Real-File Preflight
 
-## Purpose and scientific boundary
+## Purpose and Scope
 
-This Skill guides an AI agent to export an existing Python/matplotlib plotting
-script (`make_figure() -> matplotlib.figure.Figure`) to a publication-ready
-`TIFF`, `PDF`, or `EPS` file according to a JSON specification (`req.json`), and
-then independently probe the **actual bytes on disk** to produce:
+This Skill exports an existing Python/matplotlib plotting script (`make_figure() -> matplotlib.figure.Figure`) to a submission-ready `TIFF`, `PDF`, or `EPS` artwork file matching a journal requirements JSON (`<要求.json>`), then independently re-opens the **actual bytes on disk** to emit a truthful `preflight.json` (plus `result.json`).
 
-1. `<file_name>` — exported artwork matching the requested filename and format.
-2. `preflight.json` — real measured technical checks (`required`, `measured`, `pass`, `status`, `method` per check) plus top-level `all_pass` (strict AND of all technical checks) and `failed_checks`.
-3. `result.json` — execution status (`status`, `case_status`, `parse_status`, `all_pass`, `outputs`, `artifacts`, `verification`), preserving any supplied `output_contract`.
+- **Scientific content stays intact**: data series, values, and visual semantics come strictly from `make_figure()`. Input files are never modified.
+- **Allowed technical remediations only**: exact target physical sizing (`width_mm` + aspect-preserving height clamped by `max_height_mm`), gentle font scaling and anti-clipping layout refitting without `bbox_inches='tight'`, lifting thin stroked lines to `>= min_line_width_pt`, white-background alpha flattening (`c_out = alpha * c + (1 - alpha) * 1.0`), TrueType embedding or vector text outlining, and embedded bitmap interpolation/resampling to meet target `dpi`.
+- **Self-contained libraries**: uses only `matplotlib`, `numpy`, `Pillow` (`PIL`), `pymupdf` (`fitz`), `pypdf`, and Python stdlib (no Ghostscript, Inkscape, or network access).
 
-Scientific content, data series, and panel hierarchy come exclusively from the
-provided `make_figure()` script. No data is fabricated, input files are never
-modified, low-resolution embedded bitmaps are never falsely upscaled, and
-`preflight.json` never copies `required` values as `measured`.
+## Input Requirements Contract (`<要求.json>`)
 
-## Flexible specification ingestion
+Standard 12-field specification (common aliases such as `height_mm`, `size_mm`, `allow_transparency` are also accepted):
 
-`artwork_common.py` normalizes realistic publisher/organizer `req.json` schemas
-without failing on extra metadata fields (unrecognized top-level keys are safely
-recorded in `ignored_keys`):
-
-- **File & format**: `file_name`/`filename`/`output_file`/`name` and
-  `format`/`file_format`/`output_format` (`TIFF`/`TIF`, `PDF`, `EPS`). Extension
-  and explicit format must agree; unsafe path characters are rejected.
-- **Physical size**: `width_mm`/`height_mm`, `width_cm`/`height_cm`,
-  `width_in`/`height_in`, `size_mm`/`size_cm`/`size_in`, nested `size`/`dimensions`
-  (`{width, height, unit}`), or flat `width` + `height` + `unit` (`mm`/`cm`/`in`/`pt`).
-- **Resolution**: `dpi`/`resolution`/`resolution_dpi`/`min_dpi`/`ppi` (optional
-  for vector PDF/EPS; defaults to 300 DPI internally when unconstrained).
-- **Color mode**: `color_mode`/`color_space`/`colorspace`/`colour_mode`
-  (`RGB`, `RGBA`, `CMYK` for TIFF; `RGB` or `Grayscale`/`L` for PDF/EPS).
-- **Compression**: `compression`/`tiff_compression` (`lzw`, `deflate`/`zip`,
-  `packbits`, `none`/`uncompressed`; no implicit lossy JPEG).
-- **Fonts**: `font`/`fonts`/`font_family`/`embed_fonts`/`font_type` (`42`
-  TrueType or `3`), `min_font_size_pt`, `vector_text`/`editable_text`.
-- **Transparency**: `transparency`/`transparent`/`allow_transparency`/`flatten_transparency`
-  (`preserve`, `allow`, or `flatten`/`opaque`).
-- **Stroke, vector & size limits**: `min_line_width_pt`/`min_linewidth_pt`/`line_width`,
-  `preserve_vector`/`vector`, `max_file_size_mb`/`max_size_mb`/`max_file_size_bytes`/`file_size`.
+```json
+{
+  "journal": "Example Energy Letters",
+  "file_name": "Fig2.pdf",
+  "format": "PDF",
+  "width_mm": 89,
+  "max_height_mm": 240,
+  "dpi": 300,
+  "color_mode": "RGB",
+  "compression": null,
+  "transparency_allowed": false,
+  "fonts": "embed",
+  "min_line_width_pt": 0.5,
+  "max_file_size_mb": 5
+}
+```
 
 ## Workflow
 
-### Step 1: Read inputs and inspect the plotting script
+### Step 1: Execute `export_artwork.py` directly on the 3-argument CLI
 
-Inspect `req.json`, `plot.py`, and any `/input/case.json` or `/input/task.md`:
-- Verify `plot.py` defines a synchronous `make_figure()` callable with no
-  required arguments and returning a `matplotlib.figure.Figure`.
-- Check for forbidden OS/network/write primitives (also enforced automatically
-  by `export_artwork.py`'s AST gate before executing in an isolated `-I -B` worker).
-- Note any special `output_contract` requirements; never edit input files.
-
-### Step 2: Run `export_artwork.py` directly on the 3-argument CLI
-
-Invoke the exporter directly with the specification JSON, plotting script, and
-output directory (existing or non-empty output directories are supported safely;
-unrelated files are preserved, and temporary QA renders live in an auto-cleaned
-temp directory so `<output_dir>` contains only clean deliverables):
+Invoke the root script with `<要求.json>`, `<作图脚本.py>`, and `<输出目录>` (existing or non-empty output directories are supported safely; only `<file_name>`, `preflight.json`, and `result.json` are written):
 
 ```sh
-PYTHONDONTWRITEBYTECODE=1 python -u -B /path/to/skill/export_artwork.py <req.json> <plot.py> <output_dir>
+PYTHONDONTWRITEBYTECODE=1 python -X utf8 -u -B export_artwork.py <要求.json> <作图脚本.py> <输出目录>
 ```
 
 On Windows PowerShell:
 
 ```powershell
-$env:PYTHONDONTWRITEBYTECODE="1"; python -u -B export_artwork.py <req.json> <plot.py> <output_dir>
+$env:PYTHONDONTWRITEBYTECODE="1"; python -X utf8 -u -B export_artwork.py <要求.json> <作图脚本.py> <输出目录>
 ```
 
-Optional flags:
-- `--contract <case.json> --result-map <map.json>`: bind and validate `result.json` against an explicit platform JSON Schema when supplied.
-- `--keep-qa`: keep rendered PNG previews under `<output_dir>/.qa/` for manual visual inspection.
+### Step 2: Automated Technical Remediation (`artwork_remediate.py`)
 
-### Step 3: Automatic export remediation inside `export_worker.py`
+After importing `<作图脚本.py>` via `importlib` (without triggering `if __name__ == '__main__'`) and calling `make_figure()` once:
 
-Before saving, the isolated worker applies spec-driven technical remediations
-without altering scientific data:
-1. **Exact physical dimensions**: sets exact `fig.set_size_inches(...)` (pixel-aligned
-   for TIFF, exact millimeter-to-inch for PDF/EPS) and never uses `bbox_inches='tight'`.
-2. **Fonts & typography**: configures `pdf.fonttype` / `ps.fonttype` (default `42`
-   TrueType), applies requested font family, and lifts text below `min_font_size_pt`.
-3. **Line-width floor**: lifts positive stroked artist widths (lines, spines,
-   ticks, gridlines, stroked patches/collections) to `>= min_line_width_pt` while
-   leaving borderless filled patches untouched.
-4. **Vector-preserving alpha flattening**: when transparency is disallowed
-   (`flatten`/`opaque` or EPS), composites semi-transparent artist RGBA colors
-   against the opaque background into solid RGB vectors so PDF/EPS preserve 100%
-   vector primitives with zero transparency objects.
-5. **Color-mode export**: converts TIFF accurately to `RGB`/`RGBA`/`CMYK`/`L`
-   with requested lossless compression (`LZW`/`DEFLATE`/`PackBits`/`none`), and
-   converts PDF/EPS artists cleanly to grayscale when `Grayscale`/`L` is required.
-6. **Edge-clipping control**: measures Agg text bounding boxes on the exact
-   physical canvas; if any label overhangs the canvas edge, refits layout/subplot
-   margins while preserving exact physical figure dimensions.
+1. **Override hazardous script-mutated `rcParams`**: forcibly resets `savefig.bbox='standard'`, `savefig.pad_inches=0.0`, `pdf.fonttype=42`, `ps.fonttype=42`, `pdf.use14corefonts=False`, `ps.useafm=False`, and `text.usetex=False` so import-time `plt.rcParams` mutations cannot distort physical width or emit Type 3 fonts.
+2. **Exact physical sizing & anti-clipping layout**: sets exact canvas width `width_mm` and preserves original aspect ratio clamped to `<= max_height_mm`. When shrinking to single-column width, scales fonts gently (`max(0.65, scale**0.45)`) including persistent axis `tick_params`, and applies 3-tier anti-clipping refit (`tight_layout` -> `constrained` -> affine axes-position pull-in + oversized single-text shrink) while keeping `figsize` locked.
+3. **Minimum stroke width (`min_line_width_pt`)**: lifts every visible positive stroke across `Line2D` (both `linewidth` and `markeredgewidth` for ticks, markers, and errorbar caps), `Spine`, `Tick` (`tick_params`), `Patch` (bars, legend frames, text bboxes, annotation arrows), `Collection` (errorbars, contours, scatter), `Colorbar.outline`, and `hatch.linewidth` to `min_line_width_pt + 0.005` (guarding against IEEE-754 float32 truncation), backed by a Stage-2 PDF/PS renderer guard.
+4. **Transparency flattening (`transparency_allowed == false`)**:
+   - **PDF/EPS**: composites every semi-transparent artist color (`Line2D`, `Patch`, `Collection`, `QuadMesh`/colorbars, `AxesImage` colormaps & RGBA arrays, `Legend` frames, `Text` bboxes, `Annotation` arrows) onto white using `c_out = alpha * c + (1 - alpha) * 1.0`, clears artist alpha, forces opaque `PdfFile.alphaState((1.0, 1.0))` (eliminating stray `/CA 0` ExtGStates), and white-mattes any RGBA bitmap in `RendererPdf.draw_image` (zero `/SMask`).
+   - **TIFF**: renders directly at native `dpi` onto solid white and saves opaque `RGB`, `CMYK`, or `L` (`Grayscale`) with zero alpha band.
+5. **Font handling (PDF/EPS)**:
+   - `"embed"`: embeds TrueType (Type 42 / Type 0 CIDFontType2) fonts with selectable, extractable text and zero Type 3 fonts.
+   - `"outline"`: hooks `RendererPdf` and `RendererPS` `draw_text`/`draw_mathtext` using Matplotlib's `TextToPath` to emit fill-only (`linewidth=0`) vector glyph paths at exact baseline coordinates and rotations — producing zero fonts, zero extractable text, exact layout fidelity, and low RAM.
+6. **Embedded raster DPI (PDF/EPS)**: switches `AxesImage` `interpolation='none'` to `'nearest'`, enables `image.composite_image=True` / `set_resample(True)`, and saves at `ceil(dpi * 1.02)` so embedded heatmaps and colorbars measure `>= dpi`.
 
-### Step 4: Real-file probing and independent verification
+### Step 3: Independent Real-File Preflight (`artwork_preflight.py`)
 
-`export_artwork.py` immediately re-opens the written `<file_name>` from disk and
-measures every real technical attribute:
-- **TIFF**: `file_probe.py` IFD tags + Pillow full-pixel decode (`mode`,
-  `X/YResolution`, `ResolutionUnit`, `Compression` tag 259, alpha extrema).
-- **PDF**: `file_probe.py` magic/EOF + PyMuPDF page render, MediaBox dimensions,
-  embedded image effective DPI, content-stream color operators, stream filters,
-  `extract_font()` embedded font program bytes, selectable text & span sizes,
-  `get_drawings()` vector count and stroked path widths, and ExtGState/SMask scan.
-- **EPS**: `file_probe.py` DSC header & `HiResBoundingBox`/`BoundingBox` + real
-  PostScript parsing of `/FontName`, `/FontType`, `/sfnts`, `selectfont`,
-  `setlinewidth`, `setrgbcolor`/`setgray`/`setcmykcolor`, vector drawing commands,
-  and alpha-operator scan (plus Ghostscript render if installed on `PATH`).
+`export_artwork.py` closes the figure and independently inspects the actual file bytes on disk (`Pillow` IFD tags & full decode for TIFF; `PyMuPDF` + `pypdf` for PDF; DSC/PostScript parsing for EPS) to write `preflight.json`:
 
-When every technical check passes, `preflight.json` sets `"all_pass": true`,
-`result.json` sets `"status": "completed"`, `"case_status": "completed"`,
-`"parse_status": "ok"`, and the command exits `0`. If any real constraint fails,
-`all_pass` is truthfully `false` and the command exits `2`.
+```json
+{
+  "file": "Fig2.pdf",
+  "checks": {
+    "format":            {"required": "PDF",    "measured": "PDF",      "pass": true},
+    "width_mm":          {"required": 89,       "measured": 89.0,       "pass": true},
+    "height_mm":         {"required": "<= 240", "measured": 58.41,      "pass": true},
+    "fonts":             {"required": "embed",  "measured": "TrueType", "pass": true},
+    "min_line_width_pt": {"required": ">= 0.5", "measured": 0.505,      "pass": true},
+    "transparency":      {"required": "none",   "measured": "none",     "pass": true},
+    "file_size_mb":      {"required": "<= 5",   "measured": 0.0215,     "pass": true}
+  },
+  "all_pass": true
+}
+```
+
+Required `checks` keys match the active requirements:
+- Always: `format`, `width_mm`, `height_mm`, `file_size_mb`.
+- `TIFF`: `dpi`, `color_mode`, plus `compression` when specified (e.g. `"LZW"`).
+- `PDF`/`EPS`: `fonts`, `min_line_width_pt`, plus `dpi` whenever embedded raster images are present in the file.
+- `transparency_allowed == false`: `transparency`.
 
 ## Validation
 
-Run the independent deliverable verifier, synthetic test suite, and package
-preflight check without creating bytecode:
+Run deliverable verification, unit/synthetic suites, and package self-checks without creating bytecode:
 
 ```sh
-PYTHONDONTWRITEBYTECODE=1 python -u -B verify_artwork.py <output_dir>
-PYTHONDONTWRITEBYTECODE=1 python -u -B tests/test_file_probes.py
-PYTHONDONTWRITEBYTECODE=1 python -u -B tests/test_synthetic.py
-PYTHONDONTWRITEBYTECODE=1 python -u -B verify_package.py .
+PYTHONDONTWRITEBYTECODE=1 python -X utf8 -u -B verify_artwork.py <output_dir>
+PYTHONDONTWRITEBYTECODE=1 python -X utf8 -u -B tests/test_file_probes.py
+PYTHONDONTWRITEBYTECODE=1 python -X utf8 -u -B tests/test_synthetic.py
+PYTHONDONTWRITEBYTECODE=1 python -X utf8 -u -B verify_package.py .
 ```
 
-`verify_artwork.py <output_dir>` re-reads the exported file independently,
-confirms SHA-256, byte count, format magic, and check schema consistency, and
-exits `0` when all checks pass (or `2` if tampered or failed).
-
-## Failure modes
+## Failure Modes
 
 | Symptom | Cause | Action |
 |---|---|---|
-| `file_size` fails (`all_pass: false`, `rc=2`) | Exported file exceeds `max_file_size_bytes` / `max_file_size_mb` | Verify whether lossless compression (`LZW`/`DEFLATE`) is enabled in `req.json`; never fake size or silently drop required DPI/data. |
-| `fonts` fails on specific family | Requested desktop font (e.g. proprietary font) is not installed in container | Check `preflight.json["checks"]["fonts"]["measured"]` for actual resolved fonts; install/select an approved available family or report honest failure. |
-| `edge_clipping` fails | Complex multi-panel manual axes or missing CJK/symbol glyph warnings | Inspect `outside_count` and `glyph_warnings`; adjust figure margins or font family in a scratch copy if permitted, without altering physical size. |
-| `PDF/EPS CMYK` or `TIFF preserve_vector` rejected | Physically unsupported format/capability combination | Report honest `blocked` / `rc=2`; never relabel RGB PDF as CMYK or raster TIFF as vector. |
-| `source_audit` rejects `plot.py` | Script imports blocked OS/network modules or writes files | Audit script manually; confirm `make_figure()` is self-contained and side-effect-free. |
-| Contract schema mismatch (`--contract`) | Real platform `result.json` schema requires custom keys | Inspect the exact schema and supply an explicit `--result-map` binding every required field to measured evidence. |
-
-When a real technical requirement genuinely cannot be met, keep `preflight.json`
-honest (`all_pass: false`, exact `measured` values, `failed_checks` populated)
-and never falsify measurements.
+| `file_size_mb.pass == false` | Exported file exceeds `max_file_size_mb` even after lossless compression (`LZW` for TIFF / Flate for PDF) | Report `all_pass: false` honestly with real measured MB; never fake file size or degrade required DPI/data. |
+| `format` / extension mismatch | `req.json` specifies conflicting `format` and `file_name` extension | Fail closed with non-zero exit code before writing corrupt output. |
+| `make_figure()` missing or raises | Input script lacks callable `make_figure()` or crashes | Exit non-zero with structured error JSON on stderr; never modify input script. |
+| Missing desktop/CJK font glyphs | Container lacks a specific proprietary font requested by script | Matplotlib falls back to installed TrueType fonts (`DejaVu Sans`); real embedded font type is reported truthfully in `preflight.json`. |

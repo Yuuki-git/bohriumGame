@@ -1,94 +1,104 @@
 ---
 name: s04-biological-replicate-plot
 description: >-
-  Aggregate technical replicates to independent biological samples from raw.csv
-  and design.json, enforce paired listwise complete-case exclusion, compute
-  linear arithmetic or log10 geometric summaries and SD/SEM/CI/IQR error bars,
-  and export unclipped vector figure.svg (editable text), 600 dpi figure.png,
-  consistent English caption.txt, numerical_pool.json, and result.json. Works
-  directly on plain organizer design.json without sidecar adapters as well as
-  s04/v1. Not for significance tests, p values, imputation, or pseudocounts.
+  Static-executable publication-figure engine for S04 biological replicate
+  counting and error bars (`python -X utf8 make_plot.py <raw.csv> <design.json>
+  <out_dir>`). Aggregates technical replicates per biological unit, filters to
+  declared `groups`, enforces paired complete-case exclusion, computes linear
+  or log10 geometric SD/SEM/CI95 intervals, solves zero-overlap Arial 6-8 pt
+  SVG layout (`width_cm +/- 0.05 cm`, height `<= 8.0 cm`, `svg.fonttype='none'`,
+  required `pts`/`mean`/`err`/`pair` gids), and exports 600 dpi `figure.png`
+  plus exact English `caption.txt`.
 ---
 
 # S04 Biological Sample Counting & Error Bars
 
-Deterministic statistical aggregation and publication-plot engine (`make_plot.py`, `stat_core.py`, `runtime_contract.py`) for S04 biological experiments. Separates independent biological units (`n`) from technical replicate rows, enforces paired listwise completeness, applies linear or `log10` statistical rules, and drives every plotted element and English caption statement from one shared `numerical_pool.json`.
-
-## Scope and scientific invariants
-
-- **Biological vs. technical hierarchy:** Repeated measurements of one subject are technical replicates, not independent samples. Technical replicates are aggregated to one value per biological unit BEFORE computing `n`, group centers, and error bars.
-- **Paired listwise completeness:** In paired designs, any pair/subject missing any declared condition (or left with zero valid measurements after excluding invalid/non-positive rows) is excluded in its entirety across all conditions in its pairing block.
-- **Linear vs. `log10` rules:**
-  - `linear`: aggregate technical replicates on the original scale (`mean` or `median`); compute biological arithmetic mean and error interval (`SD`, `SEM`, two-sided `CI`, `IQR`, or `none`) on the original scale.
-  - `log10`: transform every valid strictly positive raw measurement via `log10(x)` first, aggregate technical replicates and compute biological mean/error in `log10` space, then back-transform `10**x` for display (geometric mean `10**mean(z)` and asymmetric multiplicative endpoints on a log10 Y-axis). Values `<= 0` are invalid; no pseudocounts or imputation.
-- **Single source of truth & full visibility:** Points, paired lines, centers, error bars, `n=` labels, `caption.txt`, and `numerical_pool.json` all derive from one pool, with every valid element verified unclipped inside padded axis limits.
-- **Out of scope:** Do not add hypothesis tests, `p` values, significance stars, imputation, pseudocounts, or unrequested statistical methods.
-
-## Direct execution & schema compatibility
-
-Run the exact three-argument CLI from the package directory (no bytecode, no online installs):
+Deterministic statistical aggregation and publication-figure renderer for Bohrium S04 (`challenge-c4f793cd`). Harbor invokes the single package-root entry point directly without an LLM:
 
 ```sh
-PYTHONDONTWRITEBYTECODE=1 python -u -B make_plot.py <raw.csv> <design.json> <output_dir>
+python -X utf8 make_plot.py <raw.csv> <design.json> <out_dir>
 ```
 
-1. **Plain organizer `design.json` (Direct mode — no sidecar adapter required):**
-   - Directly ingests plain real organizer `design.json` + `<raw.csv>` WITHOUT requiring `<design.json>.adapter.json` or `<design.json>.runtime.json`.
-   - Supported aliases (top-level or nested under `columns`, `stats`, `analysis`, `plot`, `labels`):
-     - Group: `group_col` / `group` / `condition_col` / `treatment_col` / `x_col`
-     - Biological subject: `subject_col` / `sample_col` / `bio_rep_col` / `biological_replicate_col` / `individual_col` / `donor_col` / `mouse_col`
-     - Technical replicate: `tech_rep_col` / `replicate_col` / `technical_col` / `well_col` (falls back to CSV header detection or per-row technical indexing if CSV has no technical ID column)
-     - Value: `value_col` / `measurement_col` / `y_col` / `response_col`
-     - Pairing: `paired` / `pairing` / `design_type` and `pair_col` / `match_col` (when `paired: true` omits `pair_col`, pairs automatically by `subject_col`)
-     - Group order & labels: `groups` / `group_order` / `conditions` + optional `group_labels`
-     - Scale & reducer: `scale` / `transform` (`linear`/`raw`/`none` vs. `log`/`log10`/`geometric`); `technical_aggregate` (`mean` default, or `median`)
-     - Error bar: `error_bar` / `error_type` / `error` (`sd`, `sem`, `ci95`/`ci90`/`ci99`/`z_ci95`, `iqr`, `none`, or dict)
-     - Labels: `measure`/`y_label`, `unit`, `title`, `x_label`
-   - Unknown keys are ignored safely and logged in `diagnostics.ignored_keys`.
-2. **Strict `s04/v1` & optional adapters (stdlib schema fallback):**
-   - Retains full compatibility with `interface: "s04/v1"`, hash-bound `<design.json>.adapter.json` (`INTERFACE.md`), and `<design.json>.runtime.json` (`RUNTIME.md`).
-   - `runtime_contract.py` imports `jsonschema` optionally and falls back to a built-in pure-stdlib JSON-Schema subset validator (`type`, `required`, `const`, `enum`, `properties`, `additionalProperties`, `items`, `minimum`/`maximum`, `minLength`/`minItems`, `allOf`/`anyOf`/`oneOf`/`not`, local `#` `$ref`) so validation never crashes without `jsonschema`.
-3. **Safe existing / non-empty `<output_dir>`:**
-   - Pre-existing unrelated files in `<output_dir>` are preserved untouched; owned outputs (`figure.svg`, `figure.png`, `caption.txt`, `numerical_pool.json`, `run_report.json`, `result.json`) are staged and atomically replaced via `os.replace`. Writing inside the Skill package is rejected.
+Keep only one `make_plot.py` at package root (never place a duplicate copy under `scripts/`).
+
+## Official input & output contract
+
+### Input `design.json`
+
+```json
+{
+  "columns": {
+    "group": "treatment",
+    "unit": "mouse",
+    "technical": "well",
+    "value": "IL6_pg_mL"
+  },
+  "groups": ["Vehicle", "LPS", "LPS + Dex"],
+  "paired": false,
+  "error_bar": "SEM",
+  "scale": "linear",
+  "y_label": "Serum IL-6 (pg/mL)",
+  "unit_name": "mice",
+  "width_cm": 8.3
+}
+```
+
+- `columns.technical` may be `null` when no technical replicates exist; never infer or fabricate technical replication when `technical` is `null`.
+- `groups` defines the exact ordered set of target groups; any CSV row whose stripped group is outside `groups` is dropped cleanly.
+- `error_bar` supports `SD` (`ddof=1`), `SEM` (`SD / sqrt(n)`), and `CI95` (two-sided 95% Student-t interval with `df = n - 1`, using `scipy.stats.t.ppf` when available or exact pure-stdlib incomplete-beta bisection).
+- `scale` supports `linear` (arithmetic aggregation & error) and `log` (also accepts `log10`: transform positive raw values with `log10` first, aggregate technical replicates and compute biological mean/error in `log10` space, back-transform `10**x` as geometric mean and asymmetric error endpoints on a logarithmic y-axis; values `<= 0` are excluded without pseudocounts).
+- `raw.csv` ingestion uses pure stdlib `csv.reader` with `utf-8-sig` (UTF-8 BOM safe), maps each required column to its first stripped header index (immune to duplicate headers, extra columns such as `plate`, blank lines, or ragged trailing cells), strips whitespace on headers/groups/unit IDs/values, excludes standard missing tokens (`""`, `NA`, `N/A`, `NaN`, `null`, `None`, `-`, `.`, `ND`, `BLQ`, `inf`), and parses scientific notation.
+- Unpaired biological `unit` IDs are keyed by `(group, unit)` so identical IDs in different groups remain independent. Paired designs aggregate technical replicates per `(group, unit)` first and retain only biological units having valid finite values in every declared target group.
+
+### Verified outputs in `<out_dir>`
+
+- `figure.svg` (primary scoring target):
+  - `plt.rcParams['svg.fonttype'] = 'none'` (native editable `<text>`, zero `<image>`).
+  - Sans-serif `Arial` priority (`['Arial', 'Liberation Sans', 'DejaVu Sans']`), ASCII minus (`axes.unicode_minus = False`), plain numeric y-axis ticks (no `4.9px` mathtext superscripts or detached offset multipliers), all text strictly `6–8 pt`.
+  - Exact physical dimensions saved without `bbox_inches='tight'`: width `width_cm +/- 0.05 cm`, height `<= 8.0 cm`.
+  - Per-group `n = <integer>` annotation centered above each group column.
+  - Unique required `gid` prefixes: `pts_*` (biological unit scatter), `mean_*` (horizontal group mean bar), `err_bar_*` & `err_cap_*` (explicitly set on every `ax.errorbar` bar collection and capline component), and `pair_*` (connecting line per complete paired biological unit when `paired=true`).
+  - Multi-tier deterministic bounding-box layout solver (Agg + conservative font-agnostic SVG metrics) guarantees zero pairwise text overlap and zero out-of-bounds clipping even for 6+ long group names in `width_cm = 8.3 cm`.
+- `figure.png`: exact `600 dpi` raster export from the same figure canvas.
+- `caption.txt`: English caption stating the unique selected error-bar type (never naming unselected error-bar types), biological `unit_name` and per-group `n`, `technical` if and only if `columns.technical` is non-null, `geometric` if and only if `scale == "log"`, and pairing/exclusion details.
+- Pre-existing unrelated files in `<out_dir>` are preserved; owned artifacts are written atomically via `os.replace`.
 
 ## Workflow
 
-1. **Inventory inputs & contract.** Inspect `<raw.csv>`, `<design.json>`, and any `case.json` / `task.md` / `output_contract`. Use existing local Python + `matplotlib` + `Pillow` (optional `scipy`; pure-stdlib Student-t quantile fallback included). Never auto-install.
-2. **Parse & normalize design.** Use strict `s04/v1` if declared; else hash-bound `.adapter.json` if present; else run `normalize_organizer_design` directly against `design.json` and `<raw.csv>`, preserving source SHA-256 and logging ignored keys / inferred defaults.
-3. **Validate rows & aggregate to biological units.** Parse UTF-8 CSV, validate headers/completeness/group membership and unique `(group, sample, technical)` IDs, apply `exclude_row`/`reject` policies, transform valid `> 0` rows by `log10` when `scale == 'log10'`, and aggregate technical replicates (`mean`/`median`) per `(group, sample)`. Record zero-valid-row subjects in `empty_units`.
-4. **Enforce paired completeness & compute summaries.** For paired designs, drop any pair missing any declared block condition in its entirety (`dropped_pairs`). Compute biological `n`, group center (`mean(z)` -> arithmetic or `10**mean(z)` geometric mean), and requested interval (`SD`, `SEM`, two-sided `CI`, or linear-interpolated `[Q25, Q75]` `IQR`) for `n >= 2`. Leave error undefined for `n < 2` and center undefined for `n == 0`.
-5. **Render unclipped plot & consistent English caption.** Plot all `n` biological sample points, paired lines (if paired), offset summary diamond + error bar, `n=` labels, and log10 Y-axis (if `log10`), verifying zero clipping against padded axis limits. Generate English `caption.txt` directly from the same pool with exact `n`, centers, endpoints, transform/error formulas, exclusions, measure/unit, and no significance tests.
-6. **Atomically export & verify.** Stage `figure.svg` (`svg.fonttype='none'`, editable `<text>`, zero `<image>`) and 600-dpi `figure.png`, atomically swap into `<output_dir>`, write `caption.txt`, `numerical_pool.json`, `run_report.json`, and `result.json` (`status: "completed"`, `case_status: "completed"`, `parse_status: "ok"`; `rc=0`).
+1. **Read & normalize inputs.** Parse `design.json` (official schema primary; `s04/v1` and sibling `.adapter.json`/`.runtime.json` retained for backward compatibility) and map `raw.csv` headers cleanly via stdlib `csv.reader` with `utf-8-sig`.
+2. **Filter & aggregate biological units.** Drop rows whose stripped group is not in `groups`; strip IDs/values; exclude missing/nonfinite values (and `<= 0` on `log`); transform by `log10` when `scale == "log"`; average technical replicates per `(group, unit)`.
+3. **Apply pairing completeness & summarize.** When `paired == true`, exclude any biological unit missing any declared target group from all groups. Compute exact `n`, center (`mean` or geometric `10**mean`), and `SD`/`SEM`/`CI95` bounds for `n >= 2` (omitting undefined bars for `n < 2`).
+4. **Render & solve zero-overlap layout.** Plot `pair_*`, `pts_*`, `mean_*`, `err_bar_*`/`err_cap_*`, plain numeric y-ticks, and `n = <int>` labels. Run the multi-tier layout solver (Tier 1 horizontal single-line -> Tier 2 clean word-wrap -> Tier 3 strict-AABB rotation including `90°` vertical -> Tier 4 hard-wrap -> Tier 5 OBB rotation, plus automatic y-tick thinning and y-label fitting) within `width_cm` and height `<= 7.8 cm`.
+5. **Export atomically & self-verify.** Save `figure.svg` and 600-dpi `figure.png` without `bbox_inches='tight'`, write `caption.txt` and `numerical_pool.json`, then run `verify_exports` directly on the written XML, PNG, and caption.
 
 ## Validation
 
 | Gate | Requirement |
 |---|---|
-| `design_supported` | Source `design.json` SHA-256 recorded; normalized `s04/v1` valid |
-| `numerical_pool_and_geometry` | Plotted points `== independent_units`; every point, center, and interval strictly inside `(xlim, ylim)` (`rel_tol=1e-12`); SVG has editable `<text>` and zero `<image>`; PNG is 600 dpi; `caption.txt` and `numerical_pool.json` match the plotted pool |
-| `small_n_limits` | Groups with `n < 2` omit undefined SD/SEM/CI/IQR bars honestly |
-| `rendered_visual_inspection` | Recorded as `not_run` until visually checked in a viewer |
-| `runtime_contract` | If `.runtime.json` is supplied, projected `result.json` passes `jsonschema` or pure-stdlib validation; otherwise local `result.json` reports `status`, `case_status`, `parse_status` |
+| `design_supported` | Official `design.json` parsed with source SHA-256; `columns.unit`, `columns.technical` (including `null`), `groups`, `paired`, `error_bar`, `scale`, `y_label`, `unit_name`, `width_cm` resolved cleanly |
+| `numerical_pool_and_geometry` | Plotted points `== independent_units`; all points, centers, and error intervals strictly inside padded axis limits (`rel_tol=1e-12`); SVG width `width_cm +/- 0.05 cm`, height `<= 8.0 cm`, native `<text>`, `Arial`, all font sizes in `[6, 8] pt`, `>= 2` plain numeric y-ticks, all required `gid` prefixes (`pts`/`mean`/`err`/`pair`), per-group `n = <int>`, 600 dpi PNG |
+| `text_layout_audit` | Dual Agg + conservative font-agnostic bounding-box audit reports zero pairwise text overlaps and zero out-of-bounds clipping |
+| `small_n_limits` | Groups with `n < 2` omit undefined error bars honestly without crashing |
+| `caption_contract` | English `caption.txt` states exactly one error-bar type, exact `unit_name`, `technical` iff `columns.technical` is non-null, and `geometric` iff `scale == "log"` |
 
 ## Failure modes and degradation order
 
 | Symptom | Cause | Action |
 |---|---|---|
-| `jsonschema` absent | Minimal container | Uses built-in pure-stdlib JSON-Schema subset validator in `runtime_contract.py` |
-| `scipy` absent for Student-t CI | Minimal container | Uses built-in pure-stdlib regularized incomplete beta `t` quantile in `stat_core.py` |
-| Missing core columns | Neither `design.json` nor CSV headers identify group/subject/value | Return `rc=1`, `case_status: "blocked"`, write truthful `run_report.json` & `result.json` without partial plots |
-| Non-positive values in `log10` | `<= 0` readings in CSV | Exclude (or reject per policy); drop affected paired subjects listwise; never add pseudocounts |
-| Zero remaining biological units | All rows invalid or all pairs incomplete | Fail cleanly (`rc=1`, `case_status: "blocked"`); never fabricate summaries |
-| Low runtime budget (degradation order) | Limited turns | (1) Guarantee biological `n`, pair completeness, and linear/`log10` pool accuracy; (2) keep clean default layout; (3) never omit `figure.svg`, 600-dpi `figure.png`, `caption.txt`, or `result.json` |
+| Duplicate CSV headers or extra columns | Messy export (`plate, ..., plate, ,`) | Pure stdlib `csv.reader` indexes first matching header column (1D scalar access); never triggers pandas 2D `Grouper` error |
+| Narrow `width_cm` with many long group names | Horizontal x-labels collide | Layout solver automatically escalates from single-line to word-wrap or strict-AABB `90°` rotation and expands `height_cm` up to `7.8 cm` (`<= 8.0 cm`) |
+| `scipy` or `jsonschema` absent | Minimal Harbor container | Built-in pure-stdlib Student-t incomplete-beta quantile (`stat_core.py`) and stdlib JSON-Schema subset validator (`runtime_contract.py`) |
+| Non-positive rows under `log` scale | `<= 0` readings in CSV | Exclude rows without pseudocounts; drop affected paired biological units listwise |
+| Zero remaining biological units | All rows invalid or all pairs incomplete | Exit `rc=1` without leaving partial plots |
+| Tight runtime budget (degradation order) | Constrained container | (1) Guarantee biological `n`, pair exclusion, and linear/`log` statistics; (2) enforce SVG dimensions, `gid`s, font rules, and zero-overlap text layout; (3) always deliver verified `figure.svg`, 600-dpi `figure.png`, and `caption.txt` |
 
 ## Files and local verification
 
-- `make_plot.py`: CLI entry point, unclipped renderer, atomic exporter, export verifier.
-- `stat_core.py`: Organizer auto-normalizer, `s04/v1` & adapter loader, biological aggregation, paired filter, linear/`log10` SD/SEM/CI/IQR math, English caption builder.
-- `runtime_contract.py`: Optional `s04-runtime/v1` projector with `jsonschema` + pure-stdlib JSON-Schema fallback.
-- `INTERFACE.md` & `RUNTIME.md`: Strict `s04/v1`, `s04-adapter/v1`, and `s04-runtime/v1` references.
-- `tests/test_pipeline.py`: 17 synthetic unit & CLI tests covering `s04/v1`, plain organizer `design.json` (linear unpaired + `log10` paired with incomplete subjects & IQR), stdlib schema validation, and non-empty `<output_dir>`.
-- `SUBMISSION.md`: Chinese submission summary.
+- `make_plot.py`: Single package-root CLI entry point, publication renderer, deterministic zero-overlap layout solver, atomic exporter, and SVG/PNG/caption verifier.
+- `stat_core.py`: UTF-8 BOM & duplicate-header-safe CSV reader, official `design.json` + `s04/v1` normalizer, biological aggregation, paired complete-case filter, linear/`log10` SD/SEM/CI95 engine, and strict English caption generator.
+- `runtime_contract.py`: Optional `s04-runtime/v1` support with pure-stdlib JSON-Schema fallback.
+- `INTERFACE.md`, `RUNTIME.md`, `SUBMISSION.md`: Contract reference and submission summary.
+- `tests/test_pipeline.py`: 10 comprehensive end-to-end tests including a full independent SVG-XML reverse-engineering Harbor verifier covering all official scenarios, horizontal word-wrapping, and narrow-width 6-group overlap stress cases.
 
 ```sh
 PYTHONDONTWRITEBYTECODE=1 python -u -B tests/test_pipeline.py

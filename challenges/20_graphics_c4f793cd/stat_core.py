@@ -1,4 +1,4 @@
-"""Deterministic biological-unit statistics; supports s04/v1, hash-bound adapters, and plain organizer design.json."""
+"""Deterministic biological-unit statistics for S04 (official Topic #229 contract + s04/v1 compatibility)."""
 import sys
 sys.dont_write_bytecode = True
 
@@ -15,6 +15,18 @@ class Unsupported(ValueError):
     pass
 
 
+_MISSING_VALUE_TOKENS = frozenset({
+    '', 'na', 'n/a', 'nan', 'null', 'none', '-', '--', '.', '..',
+    'nd', 'n.d.', 'blq', 'bdl', 'lloq', '<lloq', '<lod', 'lod',
+    'missing', '#n/a', '#na', '#value!', '#div/0!', '#num!', '#ref!',
+    'inf', '+inf', '-inf', 'infinity', '+infinity', '-infinity',
+})
+
+_MISSING_ID_TOKENS = frozenset({
+    '', 'na', 'n/a', 'nan', 'null', 'none',
+})
+
+
 def require(ok, message):
     if not ok:
         raise Unsupported(message)
@@ -23,6 +35,7 @@ def require(ok, message):
 def load_json(path):
     def constant(x):
         raise ValueError('Non-JSON numeric constant: ' + x)
+
     def pairs(items):
         d = {}
         for k, v in items:
@@ -30,8 +43,12 @@ def load_json(path):
                 raise ValueError('Duplicate JSON key: ' + k)
             d[k] = v
         return d
-    return json.loads(Path(path).read_text(encoding='utf-8-sig'),
-                      parse_constant=constant, object_pairs_hook=pairs)
+
+    return json.loads(
+        Path(path).read_text(encoding='utf-8-sig'),
+        parse_constant=constant,
+        object_pairs_hook=pairs,
+    )
 
 
 def sha(path):
@@ -51,8 +68,10 @@ def pointer(data, path):
 def fields(obj, required, optional=()):
     require(isinstance(obj, dict), 'Expected an object')
     require(set(required) <= set(obj), 'Missing fields: ' + str(set(required) - set(obj)))
-    require(set(obj) <= set(required) | set(optional),
-            'Unsupported fields (do not silently ignore): ' + str(set(obj) - set(required) - set(optional)))
+    require(
+        set(obj) <= set(required) | set(optional),
+        'Unsupported fields: ' + str(set(obj) - set(required) - set(optional)),
+    )
 
 
 def _betacf(a, b, x):
@@ -100,25 +119,32 @@ def _betainc(a, b, x):
         return 0.0
     if x >= 1.0:
         return 1.0
-    bt = math.exp(math.lgamma(a + b) - math.lgamma(a) - math.lgamma(b) + a * math.log(x) + b * math.log(1.0 - x))
+    bt = math.exp(
+        math.lgamma(a + b) - math.lgamma(a) - math.lgamma(b)
+        + a * math.log(x) + b * math.log(1.0 - x)
+    )
     if x < (a + 1.0) / (a + b + 2.0):
         return bt * _betacf(a, b, x) / a
     return 1.0 - bt * _betacf(b, a, 1.0 - x) / b
 
 
-def _student_t_ppf(p, df):
+def _student_t_ppf(p, df, force_stdlib=False):
     """Exact Student-t quantile using scipy if available, else pure-stdlib incomplete beta bisection."""
-    try:
-        from scipy.stats import t
-        return float(t.ppf(p, df))
-    except ImportError:
-        pass
+    if not force_stdlib:
+        try:
+            from scipy.stats import t as _t_dist
+            return float(_t_dist.ppf(p, df))
+        except ImportError:
+            pass
     require(0.0 < p < 1.0 and df >= 1, 'Invalid Student-t quantile parameters')
     if p == 0.5:
         return 0.0
     if p < 0.5:
-        return -_student_t_ppf(1.0 - p, df)
-    # For t > 0: CDF(t) = 1 - 0.5 * I_{df/(df+t^2)}(df/2, 1/2)
+        return -_student_t_ppf(1.0 - p, df, force_stdlib=True)
+    if df == 1:
+        return math.tan(math.pi * (p - 0.5))
+    if df == 2:
+        return (2.0 * p - 1.0) / math.sqrt(2.0 * p * (1.0 - p))
     target = 2.0 * (1.0 - p)
     lo, hi = 0.0, 1.0
     while _betainc(df / 2.0, 0.5, df / (df + hi * hi)) > target:
@@ -144,24 +170,42 @@ def _linear_quantile(vals, q):
     return s[lo] + (s[hi] - s[lo]) * (pos - lo)
 
 
-def _iter_design_dicts(obj):
-    if not isinstance(obj, dict):
-        return
-    yield obj
-    for k in ('design', 'columns', 'column_map', 'fields', 'mapping', 'schema', 'variables', 'data',
-              'stats', 'statistics', 'analysis', 'summary', 'plot', 'figure', 'labels', 'axes'):
-        sub = obj.get(k)
-        if isinstance(sub, dict):
-            yield sub
+def _read_csv_header_and_rows(raw_path):
+    """Read CSV safely with stdlib csv.reader (UTF-8 BOM safe, duplicate-header safe)."""
+    with Path(raw_path).open(encoding='utf-8-sig', newline='') as f:
+        reader = csv.reader(f)
+        header = None
+        rows = []
+        for rownum, row in enumerate(reader, 1):
+            if header is None:
+                if not row or all(not c.strip() for c in row):
+                    continue
+                header = [c.strip() for c in row]
+                continue
+            if not row or all(not c.strip() for c in row):
+                continue
+            rows.append((rownum, row))
+    return header or [], rows
 
 
-def _find_key(obj, aliases, containers=None):
-    dicts = containers if containers is not None else list(_iter_design_dicts(obj))
-    for d in dicts:
-        for k in aliases:
-            if k in d and d[k] is not None:
-                return d[k], k
-    return None, None
+def _resolve_col_index(col_name, headers):
+    """Map column name to first matching index in stripped CSV headers (1D safe)."""
+    target = col_name.strip()
+    for idx, h in enumerate(headers):
+        if h == target:
+            return idx
+    low = target.lower()
+    for idx, h in enumerate(headers):
+        if h.lower() == low:
+            return idx
+    return None
+
+
+def _match_header_name(col_name, headers):
+    if not headers:
+        return col_name.strip()
+    idx = _resolve_col_index(col_name, headers)
+    return headers[idx] if idx is not None else col_name.strip()
 
 
 def _as_col_list(val):
@@ -179,36 +223,49 @@ def _as_col_list(val):
     return []
 
 
-def _match_csv_col(col_name, headers):
-    if not headers:
-        return col_name
-    if col_name in headers:
-        return col_name
-    low = col_name.strip().lower()
-    for h in headers:
-        if h.strip().lower() == low:
-            return h
-    return col_name
+def _iter_non_column_dicts(obj):
+    if not isinstance(obj, dict):
+        return
+    yield obj
+    for k in ('design', 'stats', 'statistics', 'analysis', 'summary', 'plot', 'figure', 'labels', 'axes'):
+        sub = obj.get(k)
+        if isinstance(sub, dict):
+            yield sub
 
 
-def _match_csv_cols(cols, headers):
-    return [_match_csv_col(c, headers) for c in cols]
+def _find_key(obj, aliases, containers):
+    for d in containers:
+        for k in aliases:
+            if k in d and d[k] is not None:
+                return d[k], k
+    return None, None
+
+
+def _key_explicitly_null(aliases, containers):
+    for d in containers:
+        for k in aliases:
+            if k in d:
+                return d[k] is None or d[k] is False or (isinstance(d[k], str) and not d[k].strip())
+    return False
 
 
 def _pick_header_fallback(headers, candidates, used):
     if not headers:
         return None
-    low_map = {h.strip().lower(): h for h in headers if h not in used}
+    low_map = {}
+    for h in headers:
+        if h not in used and h.lower() not in low_map:
+            low_map[h.lower()] = h
     for cand in candidates:
         if cand in low_map:
             return low_map[cand]
     return None
 
 
-def _parse_organizer_scale(original, containers):
+def _parse_scale(original, containers):
     val, key = _find_key(original, (
-        'scale', 'transform', 'transformation', 'analysis_scale', 'y_scale', 'value_scale',
-        'scale_type', 'log_transform', 'use_log', 'is_log', 'log',
+        'scale', 'transform', 'transformation', 'analysis_scale', 'y_scale',
+        'value_scale', 'scale_type', 'log_transform', 'use_log', 'is_log', 'log',
     ), containers)
     if val is None:
         return 'linear', True
@@ -224,12 +281,12 @@ def _parse_organizer_scale(original, containers):
         low = val.strip().lower().replace('-', '_').replace(' ', '_')
         if low in ('linear', 'lin', 'none', 'raw', 'original', 'identity', 'arithmetic', 'false'):
             return 'linear', False
-        if low in ('log10', 'log', 'log_10', 'logarithmic', 'geometric', 'base10', 'log10_scale', 'true'):
+        if low in ('log', 'log10', 'log_10', 'logarithmic', 'geometric', 'base10', 'log10_scale', 'true'):
             return 'log10', False
-    raise Unsupported(f'Unsupported scale/transform specification: {val!r}')
+    raise Unsupported(f'Unsupported scale specification: {val!r}')
 
 
-def _parse_organizer_tech_agg(original, containers):
+def _parse_tech_agg(original, containers):
     val, _ = _find_key(original, (
         'technical_aggregate', 'tech_aggregate', 'tech_agg', 'technical_aggregation',
         'technical_summary', 'tech_summary', 'tech_method', 'replicate_aggregate',
@@ -248,13 +305,13 @@ def _parse_organizer_tech_agg(original, containers):
     raise Unsupported(f'Unsupported technical aggregation: {val!r}')
 
 
-def _parse_organizer_error(original, containers):
+def _parse_error(original, containers):
     val, _ = _find_key(original, (
-        'error', 'error_bar', 'error_bars', 'error_type', 'errorbar',
+        'error_bar', 'error', 'error_bars', 'error_type', 'errorbar',
         'uncertainty', 'spread', 'dispersion', 'interval',
     ), containers)
     if val is None:
-        return {'type': 'SD'}, True
+        return {'type': 'SEM'}, True
     if val is False:
         return {'type': 'none'}, False
     if isinstance(val, str):
@@ -263,11 +320,7 @@ def _parse_organizer_error(original, containers):
             return {'type': 'SD'}, False
         if low in ('sem', 'se', 'stderr', 'standard_error', 'mean_sem', 'gsem'):
             return {'type': 'SEM'}, False
-        if low in ('iqr', 'interquartile_range', 'q25_q75', 'median_iqr', 'quartiles'):
-            return {'type': 'IQR'}, False
-        if low in ('none', 'off', 'null', ''):
-            return {'type': 'none'}, False
-        if low in ('ci', 'ci95', '95ci', '95%_ci', '95_ci', 'ci_95', 't_ci95', 't_ci', '95pct_ci'):
+        if low in ('ci95', 'ci', '95ci', '95%_ci', '95_ci', 'ci_95', 't_ci95', 't_ci', '95pct_ci'):
             return {'type': 'CI', 'method': 't', 'level': 0.95}, False
         if low in ('ci90', '90ci', '90%_ci', 'ci_90'):
             return {'type': 'CI', 'method': 't', 'level': 0.90}, False
@@ -275,13 +328,17 @@ def _parse_organizer_error(original, containers):
             return {'type': 'CI', 'method': 't', 'level': 0.99}, False
         if low in ('z_ci95', 'normal_ci95', 'normal_ci'):
             return {'type': 'CI', 'method': 'normal', 'level': 0.95}, False
-        raise Unsupported(f'Unsupported error bar type: {val!r}')
+        if low in ('iqr', 'interquartile_range', 'q25_q75', 'median_iqr', 'quartiles'):
+            return {'type': 'IQR'}, False
+        if low in ('none', 'off', 'null', ''):
+            return {'type': 'none'}, False
+        raise Unsupported(f'Unsupported error_bar type: {val!r}')
     if isinstance(val, dict):
         raw_t = val.get('type') or val.get('kind') or val.get('metric') or val.get('error_type') or val.get('name')
         if raw_t is None and 'level' in val:
             raw_t = 'CI'
         require(isinstance(raw_t, str) and raw_t.strip(), f'Invalid error object: {val!r}')
-        base, _ = _parse_organizer_error({'error': raw_t}, [{'error': raw_t}])
+        base, _ = _parse_error({'error_bar': raw_t}, [{'error_bar': raw_t}])
         if base['type'] == 'CI':
             method = str(val.get('method', val.get('distribution', base['method']))).strip().lower()
             if method in ('t', 'student', 'student_t', 'student-t'):
@@ -301,7 +358,7 @@ def _parse_organizer_error(original, containers):
     raise Unsupported(f'Unsupported error specification: {val!r}')
 
 
-def _parse_organizer_pairing(original, containers):
+def _parse_pairing(original, containers):
     raw_pairing = original.get('pairing')
     if raw_pairing is None:
         for d in containers[1:]:
@@ -329,8 +386,10 @@ def _parse_organizer_pairing(original, containers):
         elif isinstance(raw_pairing.get('paired'), bool):
             enabled = raw_pairing['paired']
         blocks = raw_pairing.get('blocks') or raw_pairing.get('pair_blocks')
-        pair_col_in_pairing = (raw_pairing.get('column') or raw_pairing.get('columns')
-                               or raw_pairing.get('pair_col') or raw_pairing.get('key'))
+        pair_col_in_pairing = (
+            raw_pairing.get('column') or raw_pairing.get('columns')
+            or raw_pairing.get('pair_col') or raw_pairing.get('key')
+        )
         if enabled is None and (blocks or pair_col_in_pairing):
             enabled = True
 
@@ -352,10 +411,10 @@ def _parse_organizer_pairing(original, containers):
 
 
 def normalize_organizer_design(original, raw_path=None):
-    """Normalize plain real organizer design.json directly into canonical s04/v1 without needing an adapter sidecar."""
+    """Normalize official S04 design.json (and common organizer aliases) into canonical internal design."""
     require(isinstance(original, dict), 'design.json must be a JSON object')
-    diagnostics = {'schema_mode': 'organizer_auto', 'ignored_keys': [], 'inferred_defaults': []}
-    containers = list(_iter_design_dicts(original))
+    diagnostics = {'schema_mode': 'official_s04', 'ignored_keys': [], 'inferred_defaults': []}
+    containers = list(_iter_non_column_dicts(original))
 
     known_root = {
         'interface', 'schema', 'version', 'case_id', 'id', 'name', 'title', 'figure_title', 'plot_title', 'chart_title',
@@ -363,10 +422,10 @@ def normalize_organizer_design(original, raw_path=None):
         'stats', 'statistics', 'analysis', 'summary', 'plot', 'figure', 'labels', 'axes',
         'group_col', 'group_column', 'group_columns', 'group_cols', 'group', 'condition_col', 'condition_column',
         'condition', 'treatment_col', 'treatment', 'arm_col', 'factor_col', 'x_col', 'x_column', 'x',
-        'subject_col', 'subject_column', 'subject', 'subject_id_col', 'sample_col', 'sample_column', 'sample',
-        'sample_id_col', 'bio_rep_col', 'bio_replicate_col', 'biological_replicate_col', 'biological_id_col',
-        'bio_id_col', 'bio_col', 'individual_col', 'individual_id_col', 'individual', 'unit_col', 'donor_col',
-        'animal_col', 'mouse_col', 'patient_col', 'specimen_col', 'independent_unit_col',
+        'unit_col', 'subject_col', 'subject_column', 'subject', 'subject_id_col', 'sample_col', 'sample_column',
+        'sample', 'sample_id_col', 'bio_rep_col', 'bio_replicate_col', 'biological_replicate_col',
+        'biological_id_col', 'bio_id_col', 'bio_col', 'individual_col', 'individual_id_col', 'individual',
+        'donor_col', 'animal_col', 'mouse_col', 'patient_col', 'specimen_col', 'independent_unit_col',
         'tech_rep_col', 'tech_replicate_col', 'technical_replicate_col', 'technical_col', 'technical_id_col',
         'tech_id_col', 'tech_col', 'technical', 'replicate_col', 'rep_col', 'well_col', 'assay_rep_col',
         'pair_col', 'pair_column', 'pair_columns', 'pair_id_col', 'pair', 'pairing_col', 'match_col',
@@ -387,6 +446,7 @@ def normalize_organizer_design(original, raw_path=None):
         'invalid', 'missing_policy', 'na_policy', 'invalid_policy',
         'measure', 'y_label', 'ylabel', 'metric', 'measurement', 'measurement_name', 'variable', 'value_label',
         'outcome', 'endpoint', 'unit', 'units', 'y_unit', 'value_unit', 'measurement_unit',
+        'unit_name', 'biological_unit', 'bio_unit_name', 'width_cm', 'height_cm',
         'x_label', 'xlabel', 'group_label', 'description',
     }
     for k in sorted(set(original) - known_root):
@@ -395,107 +455,136 @@ def normalize_organizer_design(original, raw_path=None):
     headers = []
     csv_rows = []
     if raw_path is not None and Path(raw_path).is_file():
-        with Path(raw_path).open(encoding='utf-8-sig', newline='') as f:
-            reader = csv.DictReader(f)
-            headers = list(reader.fieldnames or [])
-            for r in reader:
-                csv_rows.append(r)
+        headers, csv_rows = _read_csv_header_and_rows(raw_path)
 
-    # 1. Column roles
-    col_dict = original.get('columns') if isinstance(original.get('columns'), dict) else {}
+    # 1. Column roles (prioritize official design.json["columns"] = {group, unit, technical, value})
+    col_dict = {}
+    for ck in ('columns', 'column_map', 'fields', 'mapping', 'variables'):
+        if isinstance(original.get(ck), dict):
+            col_dict = original[ck]
+            break
     col_containers = ([col_dict] if col_dict else []) + containers
 
     grp_val, _ = _find_key(original, (
-        'group_col', 'group_column', 'group_columns', 'group_cols', 'condition_col', 'condition_column',
-        'treatment_col', 'arm_col', 'factor_col', 'x_col', 'x_column', 'category_col', 'group', 'condition', 'treatment', 'x',
+        'group', 'group_col', 'group_column', 'group_columns', 'group_cols',
+        'condition_col', 'condition_column', 'treatment_col', 'arm_col', 'factor_col',
+        'x_col', 'x_column', 'category_col', 'condition', 'treatment', 'x',
     ), col_containers)
-    grp_cols = _match_csv_cols(_as_col_list(grp_val), headers)
+    grp_cols = [_match_header_name(c, headers) for c in _as_col_list(grp_val)]
 
-    samp_val, _ = _find_key(original, (
-        'subject_col', 'subject_column', 'subject_id_col', 'sample_col', 'sample_column', 'sample_id_col',
-        'bio_rep_col', 'bio_replicate_col', 'biological_replicate_col', 'biological_id_col', 'bio_id_col',
-        'bio_col', 'individual_col', 'individual_id_col', 'unit_col', 'donor_col', 'animal_col',
-        'mouse_col', 'patient_col', 'specimen_col', 'replicate_unit_col', 'independent_unit_col',
-        'subject', 'sample', 'individual', 'donor',
-    ), col_containers)
-    samp_cols = _match_csv_cols(_as_col_list(samp_val), headers)
+    # Official key is columns.unit! Only look for bare 'unit' inside col_dict (not top-level measurement unit).
+    unit_col_val = col_dict.get('unit') if isinstance(col_dict, dict) else None
+    if unit_col_val is not None:
+        samp_val = unit_col_val
+    else:
+        samp_val, _ = _find_key(original, (
+            'unit_col', 'subject_col', 'subject_column', 'subject_id_col',
+            'sample_col', 'sample_column', 'sample_id_col',
+            'bio_rep_col', 'bio_replicate_col', 'biological_replicate_col',
+            'biological_id_col', 'bio_id_col', 'bio_col',
+            'individual_col', 'individual_id_col', 'donor_col', 'animal_col',
+            'mouse_col', 'patient_col', 'specimen_col', 'replicate_unit_col',
+            'independent_unit_col', 'subject', 'sample', 'individual', 'donor',
+        ), col_containers)
+    samp_cols = [_match_header_name(c, headers) for c in _as_col_list(samp_val)]
 
-    tech_val, _ = _find_key(original, (
-        'tech_rep_col', 'tech_replicate_col', 'technical_replicate_col', 'technical_col', 'technical_id_col',
-        'tech_id_col', 'tech_col', 'replicate_col', 'rep_col', 'well_col', 'assay_rep_col',
-        'measurement_id_col', 'subreplicate_col', 'repeat_col', 'technical',
-    ), col_containers)
-    tech_cols = _match_csv_cols(_as_col_list(tech_val), headers)
+    tech_aliases = (
+        'technical', 'tech_rep_col', 'tech_replicate_col', 'technical_replicate_col',
+        'technical_col', 'technical_id_col', 'tech_id_col', 'tech_col',
+        'replicate_col', 'rep_col', 'well_col', 'assay_rep_col',
+        'measurement_id_col', 'subreplicate_col', 'repeat_col',
+    )
+    tech_explicit_null = _key_explicitly_null(tech_aliases, col_containers)
+    tech_val, _ = _find_key(original, tech_aliases, col_containers)
+    tech_cols = [_match_header_name(c, headers) for c in _as_col_list(tech_val)]
 
     val_raw, _ = _find_key(original, (
-        'value_col', 'value_column', 'measurement_col', 'measurement_column', 'measure_col',
+        'value', 'value_col', 'value_column', 'measurement_col', 'measurement_column', 'measure_col',
         'y_col', 'y_column', 'response_col', 'outcome_col', 'signal_col', 'intensity_col',
-        'expression_col', 'reading_col', 'metric_col', 'value', 'y',
+        'expression_col', 'reading_col', 'metric_col', 'y',
     ), col_containers)
-    val_list = _match_csv_cols(_as_col_list(val_raw), headers)
+    val_list = [_match_header_name(c, headers) for c in _as_col_list(val_raw)]
     val_col = val_list[0] if val_list else None
 
-    paired_enabled, raw_blocks, pair_col_in_pairing = _parse_organizer_pairing(original, containers)
+    paired_enabled, raw_blocks, pair_col_in_pairing = _parse_pairing(original, containers)
     pair_val, _ = _find_key(original, (
-        'pair_col', 'pair_column', 'pair_columns', 'pair_id_col', 'pairing_col',
-        'match_col', 'matched_col', 'block_col', 'subject_pair_col', 'paired_by', 'pair_key', 'pair',
+        'pair', 'pair_col', 'pair_column', 'pair_columns', 'pair_id_col', 'pairing_col',
+        'match_col', 'matched_col', 'block_col', 'subject_pair_col', 'paired_by', 'pair_key',
     ), col_containers)
     if pair_val is None and pair_col_in_pairing is not None:
         pair_val = pair_col_in_pairing
-    pair_cols = _match_csv_cols(_as_col_list(pair_val), headers)
+    pair_cols = [_match_header_name(c, headers) for c in _as_col_list(pair_val)]
 
-    # Fallback header matching against raw.csv if any essential column was omitted
+    # Header fallbacks ONLY when omitted (never override explicit technical=null!)
     used_h = set(grp_cols + samp_cols + tech_cols + pair_cols + ([val_col] if val_col else []))
     if not grp_cols:
         h = _pick_header_fallback(headers, ('group', 'condition', 'treatment', 'arm', 'factor', 'category'), used_h)
         if h:
-            grp_cols = [h]; used_h.add(h)
+            grp_cols = [h]
+            used_h.add(h)
             diagnostics['inferred_defaults'].append(f'columns.group: {h}')
     if not samp_cols:
         h = _pick_header_fallback(headers, (
-            'subject_id', 'subject', 'sample_id', 'sample', 'bio_rep', 'bio_id',
-            'biological_replicate', 'individual_id', 'individual', 'donor_id', 'donor', 'mouse_id', 'mouse', 'patient_id',
+            'unit', 'subject_id', 'subject', 'sample_id', 'sample', 'bio_rep', 'bio_id',
+            'biological_replicate', 'individual_id', 'individual', 'donor_id', 'donor',
+            'mouse_id', 'mouse', 'patient_id', 'patient',
         ), used_h)
         if h:
-            samp_cols = [h]; used_h.add(h)
-            diagnostics['inferred_defaults'].append(f'columns.sample: {h}')
+            samp_cols = [h]
+            used_h.add(h)
+            diagnostics['inferred_defaults'].append(f'columns.unit: {h}')
     if not val_col:
-        h = _pick_header_fallback(headers, ('value', 'measurement', 'measure', 'response', 'signal', 'expression', 'y', 'reading'), used_h)
-        if h:
-            val_col = h; used_h.add(h)
-            diagnostics['inferred_defaults'].append(f'columns.value: {h}')
-    if not tech_cols:
         h = _pick_header_fallback(headers, (
-            'tech_rep', 'technical_replicate', 'tech_id', 'technical_id', 'tech', 'replicate', 'rep', 'well', 'repeat',
+            'value', 'measurement', 'measure', 'response', 'signal', 'expression', 'y', 'reading',
         ), used_h)
         if h:
-            tech_cols = [h]; used_h.add(h)
-            diagnostics['inferred_defaults'].append(f'columns.technical: {h}')
-        else:
+            val_col = h
+            used_h.add(h)
+            diagnostics['inferred_defaults'].append(f'columns.value: {h}')
+
+    has_technical = False
+    if tech_cols:
+        has_technical = True
+    elif tech_explicit_null:
+        has_technical = False
+        tech_cols = ['__row_index__']
+    else:
+        # Only infer technical column if official columns dict didn't already declare columns without technical
+        if not col_dict:
+            h = _pick_header_fallback(headers, (
+                'tech_rep', 'technical_replicate', 'tech_id', 'technical_id',
+                'tech', 'replicate', 'rep', 'well', 'repeat',
+            ), used_h)
+            if h:
+                tech_cols = [h]
+                used_h.add(h)
+                has_technical = True
+                diagnostics['inferred_defaults'].append(f'columns.technical: {h}')
+        if not tech_cols:
+            has_technical = False
             tech_cols = ['__row_index__']
-            diagnostics['inferred_defaults'].append('columns.technical: row-index technical measurement ID')
 
-    require(grp_cols and samp_cols and val_col,
-            'Could not resolve required group/sample/value columns from design.json and raw.csv')
+    require(
+        grp_cols and samp_cols and val_col,
+        'Could not resolve required group/unit/value columns from design.json and raw.csv',
+    )
 
-    # Resolve pairing enabled & pair columns
     if paired_enabled is None:
         paired_enabled = bool(pair_cols)
     if paired_enabled:
         if not pair_cols:
             pair_cols = list(samp_cols)
-            diagnostics['inferred_defaults'].append(f'columns.pair: defaulted to subject column {pair_cols}')
     else:
         pair_cols = []
 
-    # 2. Groups
+    # 2. Target groups (ordered; rows outside groups will be dropped cleanly)
     label_map = {}
     for lk in ('group_labels', 'condition_labels', 'labels'):
         lm = original.get(lk)
         if isinstance(lm, dict):
             for k, v in lm.items():
                 if isinstance(v, str) and v.strip():
-                    label_map[str(k)] = v.strip()
+                    label_map[str(k).strip()] = v.strip()
 
     raw_groups, _ = _find_key(original, (
         'groups', 'group_order', 'conditions', 'condition_order',
@@ -505,36 +594,40 @@ def normalize_organizer_design(original, raw_path=None):
     if isinstance(raw_groups, list) and raw_groups:
         for item in raw_groups:
             if isinstance(item, str) and item.strip():
-                gval = item
+                gval = item.strip()
                 groups_norm.append({'id': gval, 'values': [gval], 'label': label_map.get(gval, gval)})
             elif isinstance(item, dict):
                 gid = str(item.get('id') or item.get('name') or item.get('key') or item.get('value') or '').strip()
                 vals = item.get('values')
                 if isinstance(vals, list) and len(vals) == len(grp_cols):
-                    vals = [str(x) for x in vals]
+                    vals = [str(x).strip() for x in vals]
                 else:
                     v0 = item.get('value', item.get('name', item.get('id', gid)))
-                    vals = [str(v0)] if len(grp_cols) == 1 else list(v0)
+                    vals = [str(v0).strip()] if len(grp_cols) == 1 else [str(x).strip() for x in v0]
                 if not gid:
                     gid = '_'.join(vals)
-                lbl = str(item.get('label') or item.get('display_name') or item.get('title')
-                          or label_map.get(gid) or gid).strip()
+                lbl = str(
+                    item.get('label') or item.get('display_name') or item.get('title')
+                    or label_map.get(gid) or gid
+                ).strip()
                 groups_norm.append({'id': gid, 'values': vals, 'label': lbl})
             else:
                 raise Unsupported(f'Unsupported group entry: {item!r}')
     elif isinstance(raw_groups, dict) and raw_groups:
         for gk, gv in raw_groups.items():
-            lbl = gv if isinstance(gv, str) and gv.strip() else str(gk)
-            groups_norm.append({'id': str(gk), 'values': [str(gk)], 'label': lbl})
-    elif csv_rows:
+            gks = str(gk).strip()
+            lbl = gv.strip() if isinstance(gv, str) and gv.strip() else gks
+            groups_norm.append({'id': gks, 'values': [gks], 'label': lbl})
+    elif csv_rows and headers:
+        grp_idxs = [_resolve_col_index(c, headers) for c in grp_cols]
+        require(all(i is not None for i in grp_idxs), f'Missing CSV group columns: {grp_cols}')
         seen_g = []
-        for r in csv_rows:
-            if all(k in r and r[k] is not None for k in grp_cols):
-                tup = tuple(r[k] for k in grp_cols)
-                if any(x.strip() for x in tup) and tup not in seen_g:
-                    seen_g.append(tup)
+        for _, r in csv_rows:
+            tup = tuple(r[i].strip() if i < len(r) else '' for i in grp_idxs)
+            if all(tup) and tup not in seen_g:
+                seen_g.append(tup)
         require(seen_g, 'No groups declared in design.json and none found in raw.csv')
-        diagnostics['inferred_defaults'].append(f'groups: inferred order {[list(t) for t in seen_g]} from raw.csv')
+        diagnostics['inferred_defaults'].append(f'groups: inferred {[list(t) for t in seen_g]} from raw.csv')
         for tup in seen_g:
             gid = '_'.join(tup) if len(tup) > 1 else tup[0]
             groups_norm.append({'id': gid, 'values': list(tup), 'label': label_map.get(gid, gid)})
@@ -548,20 +641,19 @@ def normalize_organizer_design(original, raw_path=None):
         else:
             require(len(group_ids) >= 2, 'Paired design requires at least 2 groups')
             blocks = [list(group_ids)]
-            diagnostics['inferred_defaults'].append(f'pairing.blocks: {blocks}')
     else:
         blocks = []
 
-    # 3. Scale, tech aggregation, error, invalid policy
-    scale, scale_inf = _parse_organizer_scale(original, containers)
+    # 3. Scale, technical aggregation, error bar, invalid policy
+    scale, scale_inf = _parse_scale(original, containers)
     if scale_inf:
         diagnostics['inferred_defaults'].append('scale: linear')
-    tech_agg, tech_inf = _parse_organizer_tech_agg(original, containers)
+    tech_agg, tech_inf = _parse_tech_agg(original, containers)
     if tech_inf:
         diagnostics['inferred_defaults'].append('technical_aggregate: mean')
-    error_spec, err_inf = _parse_organizer_error(original, containers)
+    error_spec, err_inf = _parse_error(original, containers)
     if err_inf:
-        diagnostics['inferred_defaults'].append('error: SD')
+        diagnostics['inferred_defaults'].append('error_bar: SEM')
 
     inv_raw, _ = _find_key(original, ('invalid', 'missing_policy', 'na_policy', 'invalid_policy'), containers)
     if isinstance(inv_raw, dict):
@@ -571,19 +663,51 @@ def normalize_organizer_design(original, raw_path=None):
         inv_m, inv_i = 'reject', 'reject'
     else:
         inv_m, inv_i = 'exclude_row', 'exclude_row'
-        diagnostics['inferred_defaults'].append('invalid: exclude_row')
 
-    # 4. Labels
-    measure_val, _ = _find_key(original, (
-        'measure', 'y_label', 'ylabel', 'metric', 'measurement', 'measurement_name',
+    # 4. Labels, biological unit_name, physical figure width_cm / height_cm
+    y_label_val, _ = _find_key(original, (
+        'y_label', 'ylabel', 'measure', 'metric', 'measurement', 'measurement_name',
         'variable', 'value_label', 'outcome', 'endpoint',
     ), containers)
-    measure = str(measure_val).strip() if isinstance(measure_val, str) and measure_val.strip() else val_col
+    measure = str(y_label_val).strip() if isinstance(y_label_val, str) and y_label_val.strip() else val_col
 
-    unit_val, _ = _find_key(original, ('unit', 'units', 'y_unit', 'value_unit', 'measurement_unit'), containers)
-    unit = str(unit_val).strip() if isinstance(unit_val, str) else ''
+    # Never read columns.unit as a measurement unit! Only search non-column dicts.
+    unit_val, _ = _find_key(original, ('y_unit', 'value_unit', 'measurement_unit', 'unit', 'units'), containers)
+    meas_unit = str(unit_val).strip() if isinstance(unit_val, str) else ''
 
-    title_val, _ = _find_key(original, ('title', 'figure_title', 'plot_title', 'chart_title', 'name'), containers)
+    # If y_label was explicitly provided, keep it exact; only append meas_unit if measure lacked it.
+    explicit_y_label = 'y_label' in original or 'ylabel' in original
+    if explicit_y_label:
+        y_label_exact = measure
+    elif meas_unit and f'({meas_unit})' not in measure:
+        y_label_exact = f'{measure} ({meas_unit})'
+    else:
+        y_label_exact = measure
+
+    unit_name_val, _ = _find_key(original, ('unit_name', 'biological_unit', 'bio_unit_name'), containers)
+    unit_name = (
+        str(unit_name_val).strip()
+        if isinstance(unit_name_val, str) and unit_name_val.strip()
+        else 'biological units'
+    )
+
+    width_val, _ = _find_key(original, ('width_cm',), containers)
+    if width_val is not None:
+        require(isinstance(width_val, (int, float)) and not isinstance(width_val, bool), 'width_cm must be numeric')
+        width_cm = float(width_val)
+        require(math.isfinite(width_cm) and 2.0 <= width_cm <= 40.0, f'Invalid width_cm: {width_cm}')
+    else:
+        width_cm = 8.3
+        diagnostics['inferred_defaults'].append('width_cm: 8.3')
+
+    height_val, _ = _find_key(original, ('height_cm',), containers)
+    height_cm = None
+    if height_val is not None:
+        require(isinstance(height_val, (int, float)) and not isinstance(height_val, bool), 'height_cm must be numeric')
+        height_cm = float(height_val)
+        require(math.isfinite(height_cm) and 2.0 <= height_cm <= 8.0, f'Invalid height_cm (must be <= 8.0): {height_cm}')
+
+    title_val, _ = _find_key(original, ('title', 'figure_title', 'plot_title', 'chart_title'), containers)
     title = str(title_val).strip() if isinstance(title_val, str) else ''
 
     xlabel_val, _ = _find_key(original, ('x_label', 'xlabel', 'group_label'), containers)
@@ -604,10 +728,17 @@ def normalize_organizer_design(original, raw_path=None):
         'technical_aggregate': tech_agg,
         'error': error_spec,
         'invalid': {'measurement': inv_m, 'identity': inv_i},
-        'measure': measure,
-        'unit': unit,
+        'measure': y_label_exact,
+        'unit': meas_unit,
         'title': title,
+        'unit_name': unit_name,
+        'width_cm': width_cm,
+        'has_technical': has_technical,
+        'drop_undeclared_groups': True,
+        'allow_repeated_tech_id': True,
     }
+    if height_cm is not None:
+        normalized['height_cm'] = height_cm
     if x_label:
         normalized['x_label'] = x_label
     return normalized, diagnostics
@@ -615,35 +746,54 @@ def normalize_organizer_design(original, raw_path=None):
 
 def read_design(path, raw_path=None):
     original = load_json(path)
-    evidence = {'source_sha256': sha(path), 'original_design': original, 'adapter': None,
-                'schema_mode': 's04/v1', 'diagnostics': {'ignored_keys': [], 'inferred_defaults': []}}
+    evidence = {
+        'source_sha256': sha(path),
+        'original_design': original,
+        'adapter': None,
+        'schema_mode': 's04/v1',
+        'diagnostics': {'ignored_keys': [], 'inferred_defaults': []},
+    }
     ap = Path(str(path) + '.adapter.json')
     if isinstance(original, dict) and original.get('interface') == 's04/v1':
-        d = original
+        d = dict(original)
+        d.setdefault('unit_name', 'biological units')
+        d.setdefault('width_cm', 8.3)
+        d.setdefault('has_technical', d.get('columns', {}).get('technical') != ['__row_index__'])
+        d.setdefault('drop_undeclared_groups', False)
+        d.setdefault('allow_repeated_tech_id', False)
     elif ap.is_file():
         a = load_json(ap)
         fields(a, ['interface', 'source_sha256', 'normalized', 'mappings', 'rationale'])
-        require(a['interface'] == 's04-adapter/v1' and a['source_sha256'] == sha(path),
-                'Adapter interface/hash mismatch')
+        require(
+            a['interface'] == 's04-adapter/v1' and a['source_sha256'] == sha(path),
+            'Adapter interface/hash mismatch',
+        )
         require(isinstance(a['rationale'], str) and a['rationale'].strip(), 'Adapter needs rationale')
-        d = a['normalized']
+        d = dict(a['normalized'])
         require(isinstance(d, dict) and isinstance(a['mappings'], list), 'Invalid normalized design/mappings')
         targets = set()
         for m in a['mappings']:
             fields(m, ['target', 'sources', 'interpretation'])
             require(m['target'] in d and m['target'] not in targets, 'Invalid/duplicate mapping target')
-            require(m['sources'] and isinstance(m['interpretation'], str) and m['interpretation'].strip(),
-                    'Mapping needs design sources and interpretation')
+            require(
+                m['sources'] and isinstance(m['interpretation'], str) and m['interpretation'].strip(),
+                'Mapping needs design sources and interpretation',
+            )
             for src in m['sources']:
                 pointer(original, src)
             targets.add(m['target'])
         require(set(d) - {'interface'} <= targets, 'Map every normalized top-level decision explicitly')
+        d.setdefault('unit_name', 'biological units')
+        d.setdefault('width_cm', 8.3)
+        d.setdefault('has_technical', d.get('columns', {}).get('technical') != ['__row_index__'])
+        d.setdefault('drop_undeclared_groups', False)
+        d.setdefault('allow_repeated_tech_id', False)
         evidence['adapter'] = a
         evidence['adapter_sha256'] = sha(ap)
         evidence['schema_mode'] = 's04-adapter/v1'
     else:
         d, diag = normalize_organizer_design(original, raw_path=raw_path)
-        evidence['schema_mode'] = 'organizer_auto'
+        evidence['schema_mode'] = diag['schema_mode']
         evidence['diagnostics'] = diag
     validate_design(d)
     evidence['normalized_design'] = d
@@ -651,14 +801,23 @@ def read_design(path, raw_path=None):
 
 
 def validate_design(d):
-    fields(d, ['interface', 'columns', 'groups', 'pairing', 'scale', 'technical_aggregate',
-               'error', 'invalid', 'measure', 'unit', 'title'], optional=('x_label',))
+    fields(
+        d,
+        ['interface', 'columns', 'groups', 'pairing', 'scale', 'technical_aggregate',
+         'error', 'invalid', 'measure', 'unit', 'title'],
+        optional=(
+            'x_label', 'unit_name', 'width_cm', 'height_cm',
+            'has_technical', 'drop_undeclared_groups', 'allow_repeated_tech_id',
+        ),
+    )
     require(d['interface'] == 's04/v1', 'Unsupported normalized interface')
     c = d['columns']
     fields(c, ['group', 'sample', 'technical', 'pair', 'value'])
     for name in ['group', 'sample', 'technical', 'pair']:
-        require(isinstance(c[name], list) and all(isinstance(x, str) and x for x in c[name]),
-                name + ' columns must be a list of nonempty strings')
+        require(
+            isinstance(c[name], list) and all(isinstance(x, str) and x for x in c[name]),
+            name + ' columns must be a list of nonempty strings',
+        )
         require(len(c[name]) == len(set(c[name])), 'Repeated column role: ' + name)
     require(c['group'] and c['sample'] and c['technical'], 'Group/sample/technical columns required')
     require(isinstance(c['value'], str) and c['value'], 'Value column required')
@@ -667,9 +826,13 @@ def validate_design(d):
     for g in d['groups']:
         fields(g, ['id', 'values', 'label'])
         require(all(isinstance(g[x], str) and g[x].strip() for x in ['id', 'label']), 'Empty group id/label')
-        require(isinstance(g['values'], list) and len(g['values']) == len(c['group']) and
-                all(isinstance(x, str) for x in g['values']), 'Group values must match CSV strings exactly')
-        ids.append(g['id']); values.append(tuple(g['values']))
+        require(
+            isinstance(g['values'], list) and len(g['values']) == len(c['group'])
+            and all(isinstance(x, str) for x in g['values']),
+            'Group values must match CSV group columns',
+        )
+        ids.append(g['id'])
+        values.append(tuple(g['values']))
     require(len(ids) == len(set(ids)) and len(values) == len(set(values)), 'Duplicate groups')
     p = d['pairing']
     fields(p, ['enabled', 'blocks'])
@@ -678,8 +841,10 @@ def validate_design(d):
         require(c['pair'] and p['blocks'], 'Pair columns and blocks required')
         flat = []
         for block in p['blocks']:
-            require(isinstance(block, list) and len(block) >= 2 and all(x in ids for x in block),
-                    'Each pairing block needs >=2 declared groups')
+            require(
+                isinstance(block, list) and len(block) >= 2 and all(x in ids for x in block),
+                'Each pairing block needs >=2 declared groups',
+            )
             flat += block
         require(len(flat) == len(set(flat)) and set(flat) == set(ids), 'Pair blocks must partition all groups')
     else:
@@ -690,8 +855,10 @@ def validate_design(d):
     require(isinstance(e, dict) and e.get('type') in ['SD', 'SEM', 'CI', 'IQR', 'none'], 'Unsupported error')
     if e['type'] == 'CI':
         fields(e, ['type', 'method', 'level'])
-        require(e['method'] in ['t', 'normal'] and type(e['level']) in [int, float] and
-                0 < e['level'] < 1, 'CI needs explicit t/normal method and level in (0,1)')
+        require(
+            e['method'] in ['t', 'normal'] and type(e['level']) in [int, float] and 0 < e['level'] < 1,
+            'CI needs explicit t/normal method and level in (0,1)',
+        )
     else:
         fields(e, ['type'])
     fields(d['invalid'], ['measurement', 'identity'])
@@ -701,71 +868,160 @@ def validate_design(d):
         require(isinstance(d[x], str), x + ' must be a string')
     if 'x_label' in d:
         require(isinstance(d['x_label'], str), 'x_label must be a string')
-    require(d['measure'].strip(), 'Measure label required (unit may be empty for dimensionless data)')
+    if 'unit_name' in d:
+        require(isinstance(d['unit_name'], str) and d['unit_name'].strip(), 'unit_name must be nonempty string')
+    if 'width_cm' in d:
+        require(isinstance(d['width_cm'], (int, float)) and not isinstance(d['width_cm'], bool) and d['width_cm'] > 0, 'width_cm must be positive number')
+    require(d['measure'].strip(), 'Y-axis label / measure required')
+
+
+def _mean_exact(vals):
+    return math.fsum(vals) / len(vals)
+
+
+def _sample_sd_exact(vals, mu):
+    return math.sqrt(math.fsum((v - mu) ** 2 for v in vals) / (len(vals) - 1))
 
 
 def analyze(raw, d):
-    """All exported values/caption/geometry are derived from this one pool."""
+    """Aggregate raw CSV rows -> biological units -> group summaries (single numerical pool)."""
     c = d['columns']
     implicit_tech = (c['technical'] == ['__row_index__'])
+    drop_undeclared = d.get('drop_undeclared_groups', True)
+    allow_repeated_tech = d.get('allow_repeated_tech_id', True)
+
     by_group = {tuple(g['values']): g['id'] for g in d['groups']}
     by_group_stripped = {tuple(x.strip() for x in g['values']): g['id'] for g in d['groups']}
-    units, excluded, seen = {}, [], set()
+
+    headers, csv_rows = _read_csv_header_and_rows(raw)
+    require(bool(headers), 'CSV header is missing or empty')
+
+    # Map required columns by first matching header index (duplicate-header & extra-column safe!)
+    grp_idxs = [_resolve_col_index(col, headers) for col in c['group']]
+    samp_idxs = [_resolve_col_index(col, headers) for col in c['sample']]
+    tech_idxs = [] if implicit_tech else [_resolve_col_index(col, headers) for col in c['technical']]
+    pair_idxs = [_resolve_col_index(col, headers) for col in c['pair']]
+    val_idx = _resolve_col_index(c['value'], headers)
+
+    missing_cols = []
+    for col, idx in zip(c['group'], grp_idxs):
+        if idx is None:
+            missing_cols.append(col)
+    for col, idx in zip(c['sample'], samp_idxs):
+        if idx is None:
+            missing_cols.append(col)
+    if not implicit_tech:
+        for col, idx in zip(c['technical'], tech_idxs):
+            if idx is None:
+                missing_cols.append(col)
+    for col, idx in zip(c['pair'], pair_idxs):
+        if idx is None:
+            missing_cols.append(col)
+    if val_idx is None:
+        missing_cols.append(c['value'])
+    require(not missing_cols, 'Missing CSV columns: ' + str(missing_cols))
+
+    def get_cell(row, idx):
+        return row[idx].strip() if idx < len(row) else ''
+
+    units = {}
+    excluded = []
+    seen_tech = set()
     count = 0
-    with Path(raw).open(encoding='utf-8-sig', newline='') as f:
-        reader = csv.DictReader(f)
-        require(reader.fieldnames and len(reader.fieldnames) == len(set(reader.fieldnames)),
-                'CSV header missing or duplicated')
-        tech_needed = [] if implicit_tech else c['technical']
-        needed = set(c['group'] + c['sample'] + tech_needed + c['pair'] + [c['value']])
-        require(needed <= set(reader.fieldnames), 'Missing CSV columns: ' + str(needed - set(reader.fieldnames)))
-        for rownum, row in enumerate(reader, 2):
-            count += 1
-            require(None not in row and all(v is not None for v in row.values()), 'Ragged CSV row ' + str(rownum))
-            gv = tuple(row[k] for k in c['group'])
-            if gv in by_group:
-                gid = by_group[gv]
-            elif tuple(x.strip() for x in gv) in by_group_stripped:
-                gid = by_group_stripped[tuple(x.strip() for x in gv)]
-            else:
-                raise Unsupported('Undeclared group at row ' + str(rownum))
-            keys = {
-                'sample': tuple(row[x] for x in c['sample']),
-                'technical': (str(rownum),) if implicit_tech else tuple(row[x] for x in c['technical']),
-                'pair': tuple(row[x] for x in c['pair']),
-            }
-            bad_id = any(not x.strip() for key in keys.values() for x in key)
-            if bad_id:
-                require(d['invalid']['identity'] == 'exclude_row', 'Missing identity at row ' + str(rownum))
-                excluded.append({'row': rownum, 'reason': 'missing_identity'}); continue
-            identity = (gid, keys['sample'], keys['technical'])
-            require(identity not in seen, 'Duplicate technical identity at row ' + str(rownum))
-            seen.add(identity)
-            key = (gid, keys['sample'])
-            unit = units.setdefault(key, {'group': gid, 'sample': list(keys['sample']),
-                                         'pair': list(keys['pair']), 'rows': [], 'raw_values': [], 'analysis_values': []})
-            require(unit['pair'] == list(keys['pair']), 'Sample maps to multiple pairs')
-            try:
-                value = float(row[c['value']])
-                require(math.isfinite(value), 'nonfinite')
-                require(d['scale'] != 'log10' or value > 0, 'nonpositive_log')
-            except (ValueError, OverflowError) as exc:
-                require(d['invalid']['measurement'] == 'exclude_row',
-                        'Invalid measurement at row ' + str(rownum) + ': ' + str(exc))
-                excluded.append({'row': rownum, 'reason': 'invalid_measurement', 'detail': str(exc),
-                                 'group': gid, 'sample': list(keys['sample']), 'pair': list(keys['pair']),
-                                 'value': row[c['value']]})
+
+    for rownum, row in csv_rows:
+        count += 1
+        gv_raw = tuple(row[i] if i < len(row) else '' for i in grp_idxs)
+        gv_stripped = tuple(x.strip() for x in gv_raw)
+        if gv_raw in by_group:
+            gid = by_group[gv_raw]
+        elif gv_stripped in by_group_stripped:
+            gid = by_group_stripped[gv_stripped]
+        else:
+            if drop_undeclared:
+                excluded.append({
+                    'row': rownum,
+                    'reason': 'group_not_in_design',
+                    'group_raw': list(gv_stripped),
+                })
                 continue
-            transformed = math.log10(value) if d['scale'] == 'log10' else value
-            unit['rows'].append(rownum); unit['raw_values'].append(value); unit['analysis_values'].append(transformed)
-    reducer = st.mean if d['technical_aggregate'] == 'mean' else st.median
+            raise Unsupported('Undeclared group at row ' + str(rownum))
+
+        samp_key = tuple(get_cell(row, i) for i in samp_idxs)
+        pair_key = tuple(get_cell(row, i) for i in pair_idxs)
+        if implicit_tech:
+            tech_key = (str(rownum),)
+        else:
+            tech_key = tuple(get_cell(row, i) for i in tech_idxs)
+
+        bad_samp = any(x.lower() in _MISSING_ID_TOKENS for x in samp_key)
+        bad_pair = any(x.lower() in _MISSING_ID_TOKENS for x in pair_key)
+        bad_tech = (not implicit_tech) and (not allow_repeated_tech) and any(not x for x in tech_key)
+        if bad_samp or bad_pair or bad_tech:
+            require(d['invalid']['identity'] == 'exclude_row', 'Missing identity at row ' + str(rownum))
+            excluded.append({'row': rownum, 'reason': 'missing_identity', 'group': gid})
+            continue
+
+        if not allow_repeated_tech:
+            identity = (gid, samp_key, tech_key)
+            require(identity not in seen_tech, 'Duplicate technical identity at row ' + str(rownum))
+            seen_tech.add(identity)
+
+        unit_key = (gid, samp_key)
+        unit = units.setdefault(unit_key, {
+            'group': gid,
+            'sample': list(samp_key),
+            'pair': list(pair_key),
+            'rows': [],
+            'raw_values': [],
+            'analysis_values': [],
+        })
+        require(unit['pair'] == list(pair_key), 'Sample maps to multiple pairs')
+
+        val_str = get_cell(row, val_idx)
+        try:
+            if val_str.lower() in _MISSING_VALUE_TOKENS:
+                raise ValueError('missing_value')
+            value = float(val_str)
+            if not math.isfinite(value):
+                raise ValueError('nonfinite')
+            if d['scale'] == 'log10' and value <= 0.0:
+                raise ValueError('nonpositive_log')
+        except (ValueError, OverflowError) as exc:
+            require(
+                d['invalid']['measurement'] == 'exclude_row',
+                'Invalid measurement at row ' + str(rownum) + ': ' + str(exc),
+            )
+            excluded.append({
+                'row': rownum,
+                'reason': 'invalid_measurement',
+                'detail': str(exc),
+                'group': gid,
+                'sample': list(samp_key),
+                'pair': list(pair_key),
+                'value': val_str,
+            })
+            continue
+
+        transformed = math.log10(value) if d['scale'] == 'log10' else value
+        unit['rows'].append(rownum)
+        unit['raw_values'].append(value)
+        unit['analysis_values'].append(transformed)
+
+    reducer = _mean_exact if d['technical_aggregate'] == 'mean' else st.median
     empty_units, candidates = [], []
     for u in units.values():
         if not u['analysis_values']:
-            empty_units.append({'group': u['group'], 'sample': u['sample'], 'pair': u['pair'], 'reason': 'no_valid_measurement'})
+            empty_units.append({
+                'group': u['group'],
+                'sample': u['sample'],
+                'pair': u['pair'],
+                'reason': 'no_valid_measurement',
+            })
             continue
         u['value_analysis'] = reducer(u['analysis_values'])
         candidates.append(u)
+
     dropped, kept = [], []
     if d['pairing']['enabled']:
         for bi, block in enumerate(d['pairing']['blocks']):
@@ -778,19 +1034,27 @@ def analyze(raw, d):
             for pk, members in sorted(pairs.items()):
                 missing = [g for g in block if g not in members or not members[g]['analysis_values']]
                 if missing:
-                    dropped.append({'block': bi, 'pair': list(pk), 'missing_groups': missing,
-                                    'excluded_units': [{'group': g, 'sample': u['sample'], 'valid_rows': u['rows']}
-                                                       for g, u in members.items()]})
+                    dropped.append({
+                        'block': bi,
+                        'pair': list(pk),
+                        'missing_groups': missing,
+                        'excluded_units': [
+                            {'group': g, 'sample': u['sample'], 'valid_rows': u['rows']}
+                            for g, u in members.items()
+                        ],
+                    })
                 else:
                     for g in block:
                         members[g]['block'] = bi
                         kept.append(members[g])
     else:
         kept = candidates
+
     def back(x):
         y = 10.0 ** x if d['scale'] == 'log10' else x
-        require(math.isfinite(y) and (d['scale'] != 'log10' or y > 0), 'Unrepresentable back-transform')
+        require(math.isfinite(y) and (d['scale'] != 'log10' or y > 0.0), 'Unrepresentable back-transform')
         return y
+
     summaries = []
     for g in d['groups']:
         us = sorted([u for u in kept if u['group'] == g['id']], key=lambda u: tuple(u['sample']))
@@ -798,8 +1062,8 @@ def analyze(raw, d):
             u['value_display'] = back(u['value_analysis'])
         vals = [u['value_analysis'] for u in us]
         n = len(vals)
-        center = st.mean(vals) if n else None
-        sd = st.stdev(vals) if n >= 2 else None
+        center = _mean_exact(vals) if n else None
+        sd = _sample_sd_exact(vals, center) if n >= 2 else None
         sem = sd / math.sqrt(n) if sd is not None else None
         error, mult, low, high = None, None, None, None
         kind = d['error']['type']
@@ -813,80 +1077,187 @@ def analyze(raw, d):
             elif kind == 'CI':
                 level = d['error']['level']
                 if d['error']['method'] == 't':
-                    mult = _student_t_ppf((1 + level) / 2, n - 1)
+                    mult = _student_t_ppf((1.0 + level) / 2.0, n - 1)
                 else:
-                    mult = st.NormalDist().inv_cdf((1 + level) / 2)
+                    mult = st.NormalDist().inv_cdf((1.0 + level) / 2.0)
                 error = mult * sem
                 low, high = center - error, center + error
             elif kind == 'IQR':
                 low = _linear_quantile(vals, 0.25)
                 high = _linear_quantile(vals, 0.75)
                 error = high - low
-        summaries.append({'id': g['id'], 'label': g['label'], 'n': n, 'center_analysis': center,
-                          'sd_analysis': sd, 'sem_analysis': sem, 'error_analysis': error,
-                          'multiplier': mult, 'lower_analysis': low, 'upper_analysis': high,
-                          'center': back(center) if center is not None else None,
-                          'lower': back(low) if low is not None else None,
-                          'upper': back(high) if high is not None else None,
-                          'samples': us})
+        summaries.append({
+            'id': g['id'],
+            'label': g['label'],
+            'n': n,
+            'center_analysis': center,
+            'sd_analysis': sd,
+            'sem_analysis': sem,
+            'error_analysis': error,
+            'multiplier': mult,
+            'lower_analysis': low,
+            'upper_analysis': high,
+            'center': back(center) if center is not None else None,
+            'lower': back(low) if low is not None else None,
+            'upper': back(high) if high is not None else None,
+            'samples': us,
+        })
+
     require(any(g['n'] for g in summaries), 'No valid independent biological samples remain')
     for g in summaries:
         for key in ['center_analysis', 'sd_analysis', 'sem_analysis', 'error_analysis', 'lower_analysis', 'upper_analysis']:
             require(g[key] is None or math.isfinite(g[key]), 'Nonfinite statistic: ' + key)
-    return {'design': d, 'groups': summaries, 'excluded_rows': excluded,
-            'empty_units': empty_units, 'dropped_pairs': dropped, 'raw_rows': count,
-            'valid_measurement_rows': sum(len(u['rows']) for u in units.values()),
-            'included_measurement_rows': sum(len(u['rows']) for u in kept),
-            'independent_units': sum(g['n'] for g in summaries),
-            'error_definition': error_definition(d)}
+
+    return {
+        'design': d,
+        'groups': summaries,
+        'excluded_rows': excluded,
+        'empty_units': empty_units,
+        'dropped_pairs': dropped,
+        'raw_rows': count,
+        'valid_measurement_rows': sum(len(u['rows']) for u in units.values()),
+        'included_measurement_rows': sum(len(u['rows']) for u in kept),
+        'independent_units': sum(g['n'] for g in summaries),
+        'error_definition': error_definition(d),
+    }
 
 
 def error_definition(d):
+    """Describe ONLY the single selected error-bar type (never naming other error types)."""
     k = d['error']['type']
-    formula = {'SD': 'sample SD s = sqrt(sum((z_i - mean(z))^2)/(n - 1))',
-               'SEM': 'SEM = s/sqrt(n), with sample SD s = sqrt(sum((z_i - mean(z))^2)/(n - 1))',
-               'IQR': 'interquartile range [Q25, Q75] (linear-interpolated 25th and 75th percentiles of z_i)',
-               'none': 'no error bars requested'}
+    if k == 'SD':
+        return 'SD (sample dispersion with ddof = 1)'
+    if k == 'SEM':
+        return 'SEM (sample dispersion divided by sqrt(n))'
     if k == 'CI':
         e = d['error']
-        method = 'Student t quantile with df = n - 1' if e['method'] == 't' else 'standard normal quantile'
-        return (f"{100*e['level']:g}% two-sided CI: mean(z) +/- q*s/sqrt(n); "
-                f"q is the {method} at (1 + {e['level']:g})/2; "
-                's = sqrt(sum((z_i - mean(z))^2)/(n - 1))')
-    return formula[k]
+        pct = f"{100 * e['level']:g}%"
+        dist = 'Student t distribution (df = n - 1)' if e['method'] == 't' else 'normal distribution'
+        return f'{pct} CI (two-sided {pct} confidence interval using {dist})'
+    if k == 'IQR':
+        return 'IQR ([Q25, Q75] quartiles)'
+    return 'no error bars requested'
 
 
 def caption(pool):
+    """Build exact English caption.txt obeying Topic #229 unique error-bar, unit_name, technical, and geometric rules."""
     d = pool['design']
     err_type = d['error']['type']
-    chunks = [d['title'] + '.' if d['title'] else 'Biological sample measurements.',
-              'Each circle represents one independent biological sample after technical-replicate aggregation; n counts biological samples, not measurement rows.']
-    chunks.append('Sample sizes and displayed summaries (original units): ' + '; '.join(
-        f"{g['label']}: n = {g['n']}, center = {g['center']:.12g}" +
-        (f", endpoints = [{g['lower']:.12g}, {g['upper']:.12g}]" if g['lower'] is not None else ', error interval unavailable or not requested')
-        if g['n'] else f"{g['label']}: n = 0, center and error interval unavailable"
-        for g in pool['groups']) + '.')
-    counts = [len(u['rows']) for g in pool['groups'] for u in g['samples']]
-    chunks.append(f"Included samples have {min(counts)}-{max(counts)} valid technical measurements per sample; counts are retained individually in numerical_pool.json.")
-    if d['scale'] == 'log10':
-        ep_desc = 'Error endpoints are [10^Q25, 10^Q75]' if err_type == 'IQR' else 'Error endpoints are 10^(mean(z) +/- error)'
-        chunks.append('Each raw measurement is first transformed with log10; technical replicates are aggregated by ' +
-                      d['technical_aggregate'] + ' on that scale. The center is 10^mean(z), a geometric mean of the biological-sample values. ' +
-                      ep_desc + ' and are generally asymmetric in original units; the display axis is logarithmic.')
+    unit_name = d.get('unit_name') or 'biological units'
+    has_technical = bool(d.get('has_technical', d['columns']['technical'] != ['__row_index__']))
+    is_log = (d['scale'] == 'log10')
+
+    # Single unambiguous error-bar label (NEVER mention any unselected error type!)
+    if err_type == 'SD':
+        err_phrase = 'SD (standard deviation)'
+    elif err_type == 'SEM':
+        err_phrase = 'SEM (standard error of the mean)'
+    elif err_type == 'CI':
+        pct = f"{100 * d['error']['level']:g}%"
+        dist = 'Student t distribution, df = n - 1' if d['error']['method'] == 't' else 'normal distribution'
+        err_phrase = f'two-sided {pct} CI ({pct} confidence interval, {dist})'
+    elif err_type == 'IQR':
+        err_phrase = 'IQR ([Q25, Q75])'
     else:
-        ep_desc = 'Endpoints are [Q25, Q75] (interquartile range)' if err_type == 'IQR' else 'Endpoints are mean(z) +/- error'
-        chunks.append('Technical replicates are aggregated by ' + d['technical_aggregate'] +
-                      ' on the original scale; the center is the arithmetic mean of biological-sample values. ' +
-                      ep_desc + ' on the original scale.')
-    chunks.append('Here z_i is one aggregated biological-sample value on the analysis scale. Error definition: ' + pool['error_definition'] + '.')
-    if err_type != 'none':
-        chunks.append('For n < 2 the requested SD, SEM, CI or IQR is undefined: no error bar is drawn; for n = 0 no center is drawn.')
+        err_phrase = None
+
+    measure = d['measure']
+    meas_unit = d.get('unit') or ''
+    if meas_unit and f'({meas_unit})' not in measure:
+        y_desc = f'{measure} ({meas_unit})'
+    else:
+        y_desc = measure
+
+    group_parts = []
+    for g in pool['groups']:
+        if g['n'] > 0:
+            part = f"{g['label']}: n = {g['n']} {unit_name}"
+        else:
+            part = f"{g['label']}: n = 0 {unit_name}"
+        group_parts.append(part)
+
+    sentences = []
+    header_prefix = f"{d['title']}: " if d.get('title') else ''
+    sentences.append(
+        f"{header_prefix}{y_desc} across experimental groups ({'; '.join(group_parts)})."
+    )
+
+    if has_technical:
+        if is_log:
+            sentences.append(
+                f"Each point represents one independent biological unit ({unit_name}); "
+                f"raw measurements were log10-transformed and technical replicates were aggregated "
+                f"by {d['technical_aggregate']} in log10 space per biological unit (geometric mean per unit) "
+                f"before computing group summaries (n counts independent {unit_name}, not technical replicates)."
+            )
+        else:
+            sentences.append(
+                f"Each point represents one independent biological unit ({unit_name}); "
+                f"technical replicates were aggregated by {d['technical_aggregate']} per biological unit "
+                f"before computing group summaries (n counts independent {unit_name}, not technical replicates)."
+            )
+    else:
+        if is_log:
+            sentences.append(
+                f"Each point represents one independent biological unit ({unit_name}); "
+                f"measurements were log10-transformed prior to summarization "
+                f"(n counts independent {unit_name})."
+            )
+        else:
+            sentences.append(
+                f"Each point represents one independent biological unit ({unit_name}) "
+                f"(n counts independent {unit_name})."
+            )
+
+    if is_log:
+        if err_phrase is not None:
+            sentences.append(
+                f"Horizontal bars indicate the geometric mean and error bars indicate back-transformed "
+                f"{err_phrase} computed in log10 space and displayed on a logarithmic y-axis."
+            )
+        else:
+            sentences.append(
+                "Horizontal bars indicate the geometric mean displayed on a logarithmic y-axis; no error bars were requested."
+            )
+    else:
+        if err_phrase is not None:
+            sentences.append(
+                f"Horizontal bars indicate the arithmetic mean and error bars indicate {err_phrase} on the linear scale."
+            )
+        else:
+            sentences.append(
+                "Horizontal bars indicate the arithmetic mean on the linear scale; no error bars were requested."
+            )
+
+    if any(g['n'] < 2 for g in pool['groups']) and err_phrase is not None:
+        sentences.append("Groups with n < 2 omit error bars because dispersion cannot be estimated.")
+
     if d['pairing']['enabled']:
-        chunks.append(f"Lines join the same pair within each declared condition block; {len(pool['dropped_pairs'])} incomplete pairs were excluded in their entirety within their blocks, including otherwise valid measurements.")
+        n_dropped = len(pool['dropped_pairs'])
+        if n_dropped > 0:
+            sentences.append(
+                f"Paired measurements from the same biological unit ({unit_name}) are connected by lines across groups; "
+                f"{n_dropped} incomplete paired {unit_name} missing one or more target groups were excluded from all groups."
+            )
+        else:
+            sentences.append(
+                f"Paired measurements from the same biological unit ({unit_name}) are connected by lines across groups; "
+                f"all included {unit_name} had complete observations across all target groups."
+            )
     else:
-        chunks.append('The design is unpaired; no connecting lines are drawn.')
-    chunks.append(f"Excluded measurement/identity rows: {len(pool['excluded_rows'])}; samples with no valid measurement: {len(pool['empty_units'])}. Invalid-row policy: measurement={d['invalid']['measurement']}, identity={d['invalid']['identity']}. Nonfinite values are invalid; zero and negative measurements are invalid only for log10 analysis. No pseudocounts or imputation were used.")
-    unit = d['unit'] or 'dimensionless'
-    unit_punctuation = '' if unit.endswith(('.', '!', '?')) else '.'
-    chunks.append('Measurement: ' + d['measure'] + '; unit: ' + unit + unit_punctuation + ' No significance tests or p values were added.')
-    return '\n'.join(chunks) + '\n'
+        sentences.append(f"Groups represent independent unpaired {unit_name}.")
+
+    invalid_meas = sum(1 for r in pool['excluded_rows'] if r.get('reason') == 'invalid_measurement')
+    dropped_groups = sum(1 for r in pool['excluded_rows'] if r.get('reason') == 'group_not_in_design')
+    notes = []
+    if invalid_meas > 0:
+        if is_log:
+            notes.append(f"{invalid_meas} missing, nonfinite, or nonpositive observation(s) were excluded without pseudocounts or imputation")
+        else:
+            notes.append(f"{invalid_meas} missing or nonfinite observation(s) were excluded without imputation")
+    if dropped_groups > 0:
+        notes.append(f"{dropped_groups} row(s) from groups outside the target design were omitted")
+    if notes:
+        sentences.append('; '.join(notes).capitalize() + '.')
+
+    return ' '.join(sentences) + '\n'

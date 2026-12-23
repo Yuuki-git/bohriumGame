@@ -5,89 +5,75 @@
 Standard 3-argument invocation:
 
 ```text
-PYTHONDONTWRITEBYTECODE=1 python -u -B export_artwork.py <req.json> <plot.py> <output_dir> [--contract case.json] [--result-map result-map.json] [--keep-qa]
+PYTHONDONTWRITEBYTECODE=1 python -X utf8 -u -B export_artwork.py <要求.json> <作图脚本.py> <输出目录>
 ```
 
 Independent deliverable verification:
 
 ```text
-PYTHONDONTWRITEBYTECODE=1 python -u -B verify_artwork.py <output_dir> [--visual review.json] [--contract case.json --result-map result-map.json]
+PYTHONDONTWRITEBYTECODE=1 python -X utf8 -u -B verify_artwork.py <output_dir>
 ```
 
 Package self-check:
 
 ```text
-PYTHONDONTWRITEBYTECODE=1 python -u -B verify_package.py <package_dir>
+PYTHONDONTWRITEBYTECODE=1 python -X utf8 -u -B verify_package.py <package_dir>
 ```
 
 Exit codes:
-- `0`: export succeeded, real file probed cleanly, and `preflight.json["all_pass"] is True`.
-- `2`: one or more real technical checks failed, or input/execution blocked.
+- `export_artwork.py`: exits `0` when `<file_name>` and `preflight.json` are generated and measured cleanly (whether `all_pass` is `true` or honestly `false`); exits `2` on fatal input/execution errors.
+- `verify_artwork.py`: exits `0` only when `preflight.json` is consistent with the real file on disk AND `all_pass` is `true`; exits `2` otherwise.
 
-## Requirement JSON Schema & Aliases
-
-Unknown/extra keys are ignored safely and listed in `preflight.json["ignored_keys"]`.
-Conflicting aliases or format/extension disagreements fail closed.
+## Official v2 Requirement JSON Fields
 
 ```json
 {
-  "file_name": "figure.tif",
-  "format": "TIFF",
-  "width_mm": 85,
-  "height_mm": 60,
+  "journal": "Example Energy Letters",
+  "file_name": "Fig2.pdf",
+  "format": "PDF",
+  "width_mm": 89,
+  "max_height_mm": 240,
   "dpi": 300,
-  "color_mode": "CMYK",
-  "compression": "LZW",
-  "allow_transparency": false,
+  "color_mode": "RGB",
+  "compression": null,
+  "transparency_allowed": false,
+  "fonts": "embed",
   "min_line_width_pt": 0.5,
-  "max_file_size_mb": 10
+  "max_file_size_mb": 5
 }
 ```
 
-### Supported field aliases
+| Field | Meaning |
+|---|---|
+| `journal` | Journal name (informational metadata) |
+| `file_name` | Output filename with extension matching `format` (`.tif`/`.tiff`, `.pdf`, `.eps`) |
+| `format` | `"TIFF"`, `"PDF"`, or `"EPS"` (single-page; vector content preserved for PDF/EPS) |
+| `width_mm` | Target width in mm (measured file must match within `±0.5 mm`) |
+| `max_height_mm` | Upper bound on height in mm (preserves original aspect ratio, clamped to `<= max_height_mm`) |
+| `dpi` | Resolution (300–1200): native render + IFD DPI for TIFF; minimum effective DPI for embedded bitmaps in PDF/EPS |
+| `color_mode` | For TIFF: `"RGB"`, `"CMYK"`, or `"Grayscale"` |
+| `compression` | For TIFF: `"LZW"` or `null` (lossless LZW is applied automatically if uncompressed TIFF exceeds `max_file_size_mb`) |
+| `transparency_allowed` | When `false`, zero alpha channel (TIFF) and zero alpha ExtGState / SMask / Transparency groups (PDF/EPS); semi-transparent colors are composited onto white (`c_out = alpha * c + (1 - alpha) * 1.0`) |
+| `fonts` | For PDF/EPS: `"embed"` (TrueType/Type 42 embedded fonts, selectable text, zero Type 3) or `"outline"` (all text converted to filled vector paths, zero fonts and zero extractable text) |
+| `min_line_width_pt` | For PDF/EPS: every stroked vector line (curves, axes, ticks, gridlines, errorbars, bar edges, legend frames, contours) must measure `>= min_line_width_pt` |
+| `max_file_size_mb` | Maximum file size in MB (`1 MB = 1024 * 1024` bytes) |
 
-| Concept | Accepted keys | Notes |
-|---|---|---|
-| File name | `file_name`, `filename`, `output_file`, `output_name`, `output_filename`, `target_file`, `name` | Simple safe basename only; extension must match format |
-| Format | `format`, `file_format`, `output_format`, `target_format`, `type` | `TIFF`/`TIF`, `PDF`, `EPS`/`PS` |
-| Physical size | `width_mm`+`height_mm`, `width_cm`+`height_cm`, `width_in`+`height_in`, `size_mm`, `size_cm`, `size_in`, `size`/`dimensions`/`physical_size`/`figsize`, or `width`+`height`+`unit` | Units `mm`, `cm`, `in`/`inch`/`inches`, `pt`; optional (defaults to native figure size) |
-| Resolution | `dpi`, `resolution`, `resolution_dpi`, `target_dpi`, `export_dpi`, `ppi`, `min_dpi`, `minimum_dpi` | `min_dpi` checks `>=`; optional for vector PDF/EPS (defaults to 300 DPI) |
-| Color mode | `color_mode`, `color_space`, `colorspace`, `colour_mode`, `colour_space`, `mode` | `RGB`, `RGBA`, `CMYK` (TIFF), `L`/`Grayscale`/`Greyscale` |
-| Compression | `compression`, `tiff_compression`, `compress` | `none`/`raw`/`uncompressed`, `lzw`, `deflate`/`zip`, `packbits` (no lossy JPEG) |
-| Transparency | `transparency`, `transparent`, `allow_transparency`, `flatten_transparency`, `alpha` | Normalized to `preserve`, `allow`, or `flatten` |
-| Fonts | `font`, `fonts`, `typography`, `font_family`, `font_families`, `embed_fonts`, `font_embedding`, `font_type`, `min_font_size_pt`, `vector_text`, `editable_text` | `font_type`: `42`/`truetype` (default) or `3`/`type3` |
-| Line width | `min_line_width_pt`, `min_linewidth_pt`, `line_width_min_pt`, `min_stroke_pt`, `line_width` | Number or `{"min_pt": ...}` |
-| File size | `file_size`, `max_file_size_bytes`, `max_size_bytes`, `max_bytes`, `max_file_size_mb`, `max_size_mb`, `max_mb`, `max_file_size_kb` | `min_bytes` / `max_bytes` enforced on actual byte size |
-| Vector | `preserve_vector`, `vector`, `keep_vector`, `require_vector`, `vector_only`, `vector_primitives` | Defaults to `true` for PDF/EPS, `false` for TIFF |
+## Real-File Preflight (`preflight.json`)
 
-## Measured Preflight Checks
+Every check under `preflight.json["checks"]` is measured directly from the generated file on disk (never copied from inputs) and reports `{"required": ..., "measured": ..., "pass": bool}`:
 
-Every entry under `preflight.json["checks"]` contains `required`, `measured`, `pass`, `status`, and `method`:
+- **Always**: `format`, `width_mm` (mm), `height_mm` (mm), `file_size_mb` (MB).
+- **TIFF**: `dpi`, `color_mode` (`"RGB"` / `"CMYK"` / `"Grayscale"`), plus `compression` when specified (e.g. `"LZW"`).
+- **PDF / EPS**: `fonts` (`"TrueType"` / `"Type1"` / `"outline"`), `min_line_width_pt` (pt), plus `dpi` (minimum effective bitmap DPI) whenever embedded raster images are present in the file.
+- **When `transparency_allowed` is `false`**: `transparency` (`"none"` when clean).
+- **`all_pass`**: strict boolean AND of every check's `pass` field.
 
-1. `format`: real magic bytes + structural probe + extension check.
-2. `readable`: Pillow full pixel decode (TIFF), PyMuPDF page decode & render (PDF), or EPS DSC + PostScript drawing operators + terminator (+ Ghostscript render when available).
-3. `physical_size`: TIFF pixel size + IFD resolution tags, PDF MediaBox, or EPS `HiResBoundingBox`/`BoundingBox`.
-4. `dpi`: TIFF IFD `X/YResolution` & `ResolutionUnit=2` + embedded image effective PPI; PDF/EPS vector resolution-independence + embedded image PPI.
-5. `color_mode`: Pillow sample mode (TIFF), PDF stream/resource color operators, or EPS `setrgbcolor`/`setgray`/`setcmykcolor` operators (distinguishing chromatic vs achromatic grayscale).
-6. `compression`: TIFF IFD tag 259, PDF stream filters, or EPS ASCII syntax.
-7. `fonts`: PDF `extract_font()` embedded program bytes + selectable text + span sizes; EPS `/FontName`, `/FontType`, `/sfnts`, `selectfont`; TIFF rendered font metrics.
-8. `vector_primitives`: PDF `get_drawings()` count or EPS PostScript drawing operator count when `preserve_vector` is true.
-9. `transparency`: TIFF alpha channel extrema, PDF ExtGState `/ca`/`/CA`/`/SMask`/`/Transparency`, or EPS alpha operator scan.
-10. `min_line_width`: PDF stroked path widths, EPS positive `setlinewidth` values, or TIFF rendered positive artist widths.
-11. `file_size`: actual byte length on disk vs configured min/max bounds.
-12. `edge_clipping`: Agg canvas text bounding boxes inside exact physical canvas and zero matplotlib missing-glyph warnings.
+## Module Layout
 
-## Output Directory & Contract Mapping
-
-Existing or non-empty `<output_dir>` directories are supported safely: only
-`<file_name>`, `preflight.json`, and `result.json` are written (via atomic
-replacement). Temporary QA preview PNGs are created in a temporary directory
-and cleaned up automatically unless `--keep-qa` is passed.
-
-When `--contract <case.json>` and `--result-map <map.json>` are supplied,
-`contract_adapter.py` binds measured fields to the target JSON Schema via JSON
-Pointer rules and validates types, enums, patterns, and required keys. Without
-`--contract`, `export_artwork.py` writes clean `result.json` with
-`status: "completed"`, `case_status: "completed"`, `parse_status: "ok"` when
-`preflight["all_pass"] is True` (preserving `output_contract` if present in
-`req.json` or sibling `case.json`).
+- `export_artwork.py`: 3-argument CLI entry point writing `<file_name>`, `preflight.json`, and `result.json`.
+- `artwork_common.py`: requirement normalization, safe paths, atomic JSON I/O, SHA-256.
+- `artwork_remediate.py`: Matplotlib figure loading, `rcParams` protection, sizing, anti-clipping layout refit, alpha flattening, linewidth flooring, bitmap resampling, native vector text-to-outline conversion, and TIFF/PDF/EPS export.
+- `artwork_preflight.py`: independent Pillow / PyMuPDF / pypdf / PostScript real-file measurement engine.
+- `file_probe.py`: stdlib binary magic, TIFF IFD, PDF EOF, and EPS DSC/BoundingBox structural probe.
+- `verify_artwork.py`: independent post-export consistency verifier.
+- `verify_package.py`: package cleanliness and UTF-8 text-only check.
