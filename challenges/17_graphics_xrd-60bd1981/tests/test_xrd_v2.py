@@ -399,6 +399,9 @@ class TestChemSubscripts(unittest.TestCase):
         self.assertEqual(self._disp("Li1-xCoO2"), "Li₁-xCoO₂")
         self.assertEqual(self._disp("Fe-N4"), "Fe-N₄")
         self.assertEqual(self._disp("In2O3 JCPDS-71-2194"), "In₂O₃ JCPDS-71-2194")
+        self.assertEqual(self._disp("Cu2ZnSn(S,Se)4"), "Cu₂ZnSn(S,Se)₄")
+        self.assertEqual(self._disp("FA0.85MA0.15PbI3"), "FA₀.₈₅MA₀.₁₅PbI₃")
+        self.assertEqual(self._disp("NC2", ["NC", "NC2", "NC5"]), "NC2")
 
     def test_cards_and_non_formulas_protected(self):
         self.assertEqual(self._disp("In2O3 PDF#71-2194"), "In₂O₃ PDF#71-2194")
@@ -733,6 +736,30 @@ class TestEndToEndV2(unittest.TestCase):
 
             issues = run_repair(pkg, out, dpi=600)
             self.assertEqual(issues, [], f"Unexpected false positives on clean v2.1 regression case: {issues}")
+
+    def test_11_displaced_name_overlapping_innocent_plabel(self):
+        """When name-1 is displaced onto innocent on-anchor plabel-1-2, move & report name-1 (not plabel-1-2)."""
+        with tempfile.TemporaryDirectory() as tmp:
+            pkg = Path(tmp) / "pkg"
+            out = Path(tmp) / "out"
+            build_synthetic_package(pkg, column="single", use_mathtext_subscripts=True, png_dpi=300, include_tool=False)
+            svg_p = pkg / "figure.svg"
+            root = etree.fromstring(svg_p.read_bytes())
+            by_id = {el.attrib["id"]: el for el in root.iter() if "id" in el.attrib}
+            # Move name-1 directly on top of innocent plabel-1-2
+            px = float(by_id["plabel-1-2"][0].attrib["x"])
+            py = float(by_id["plabel-1-2"][0].attrib["y"])
+            # Shift inner mathtext group of name-1 so it lands squarely on plabel-1-2
+            n1_g = by_id["name-1"][0]
+            n1_g.set("transform", f"translate({px - 10.0:.4f} {py + 0.90:.4f})")
+            svg_text = etree.tostring(root.getroottree(), encoding="utf-8", xml_declaration=True).decode("utf-8")
+            svg_p.write_text(svg_text, encoding="utf-8")
+            _render_svg_png(svg_text, pkg / "figure.png", dpi=300)
+
+            issues = run_repair(pkg, out, dpi=300)
+            elems = {i["element"] for i in issues}
+            self.assertEqual(elems, {"name-1"}, f"Expected only displaced name-1 to be moved/reported, got: {issues}")
+            _assert_idempotent(out, pkg)
 
 
 if __name__ == "__main__":

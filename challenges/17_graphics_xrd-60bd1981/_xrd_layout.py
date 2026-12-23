@@ -331,7 +331,7 @@ class LayoutEngine:
         if not items:
             return {}
 
-        pad = 60.0
+        pad = 120.0
         tile_w = self.W + 2.0 * pad
         tile_h = self.H + 2.0 * pad
         total_h = len(items) * tile_h
@@ -492,7 +492,7 @@ class LayoutEngine:
 
         # Build candidate offsets centered on (target_dx, target_dy)
         dy_steps = [0.0]
-        step_list_y = [1.0, 2.0, 3.0, 4.0, 5.5, 7.0, 9.0, 11.5, 14.0, 17.0, 20.0, 24.0, 29.0, 35.0]
+        step_list_y = [1.0, 2.0, 3.0, 4.0, 5.5, 7.0, 9.0, 11.5, 14.0, 17.0, 20.0, 24.0, 29.0, 35.0, 44.0, 55.0, 70.0]
         for s in step_list_y:
             if s > search_radius_y:
                 break
@@ -502,7 +502,7 @@ class LayoutEngine:
                 dy_steps.extend([s, -s])
 
         dx_steps = [0.0]
-        step_list_x = [1.5, 3.0, 5.0, 7.5, 10.5, 14.0, 18.0, 23.0, 29.0, 36.0, 45.0, 55.0, 70.0]
+        step_list_x = [1.5, 3.0, 5.0, 7.5, 10.5, 14.0, 18.0, 23.0, 29.0, 36.0, 45.0, 55.0, 70.0, 90.0, 115.0, 145.0, 180.0]
         for s in step_list_x:
             if s > search_radius_x:
                 break

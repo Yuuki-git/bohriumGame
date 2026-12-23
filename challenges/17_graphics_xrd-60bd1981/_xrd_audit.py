@@ -21,6 +21,7 @@ import math
 import re
 import sys
 from collections import defaultdict
+from decimal import Decimal, ROUND_HALF_UP
 import numpy as np
 from lxml import etree
 
@@ -41,7 +42,7 @@ from _xrd_chem import (
     set_style_prop,
     shift_group_position,
 )
-from _xrd_layout import BatchWidthMeasurer, LayoutEngine, parse_path_segments
+from _xrd_layout import BatchWidthMeasurer, LayoutEngine, any_segment_hits_rect, parse_path_segments
 
 CSS_COLORS = {
     "black": "000000", "white": "ffffff", "red": "ff0000", "green": "008000",
@@ -196,8 +197,10 @@ def calibrate_panel_x(panel: str, data: dict, by_id: dict, axes_boxes: dict) -> 
         candidates = [tt]
         if xr and len(xr) == 2:
             xlo, xhi = float(xr[0]), float(xr[1])
+            step = float(np.median(np.diff(tt))) if tt.size >= 2 else 0.05
             candidates.insert(0, tt[(tt >= xlo - 1e-6) & (tt <= xhi + 1e-6)])
             candidates.append(tt[(tt > xlo - 1e-6) & (tt < xhi + 1e-6)])
+            candidates.append(tt[(tt >= xlo - step * 1.5) & (tt <= xhi + step * 1.5)])
         for tt_cand in candidates:
             if tt_cand.size == pts.shape[0]:
                 slope, intercept = np.polyfit(tt_cand, pts[:, 0], 1)
@@ -208,6 +211,57 @@ def calibrate_panel_x(panel: str, data: dict, by_id: dict, axes_boxes: dict) -> 
     if fits:
         fits.sort(key=lambda r: r[2])
         return fits[0][0], fits[0][1]
+
+    # Tier 1.5: Multi-peak regression when path.simplify dropped vertices or extra clip points exist
+    peak_pairs_tt = []
+    peak_pairs_x = []
+    for i, s in enumerate(samples, 1):
+        cid = f"curve-{panel}{i}"
+        if cid not in by_id:
+            continue
+        pts = parse_curve_xy(by_id[cid])
+        tt = np.asarray(s.get("two_theta", []), dtype=float)
+        inten = np.asarray(s.get("intensity", []), dtype=float)
+        if pts.shape[0] < 10 or tt.size != inten.size or tt.size < 10:
+            continue
+        if xr and len(xr) == 2:
+            m_xr = (tt >= float(xr[0]) - 1e-6) & (tt <= float(xr[1]) + 1e-6)
+            if np.sum(m_xr) >= 10:
+                tt_s, in_s = tt[m_xr], inten[m_xr]
+            else:
+                tt_s, in_s = tt, inten
+        else:
+            tt_s, in_s = tt, inten
+        # Primary maximum in this curve
+        pk_tt = float(tt_s[int(np.argmax(in_s))])
+        pk_x = float(pts[int(np.argmin(pts[:, 1])), 0])
+        peak_pairs_tt.append(pk_tt)
+        peak_pairs_x.append(pk_x)
+        # Also try secondary distinct peak in panel a (at least 5 deg away from primary)
+        if panel == "a":
+            far = np.abs(tt_s - pk_tt) >= 5.0
+            if np.any(far):
+                idx2_d = int(np.argmax(np.where(far, in_s, -np.inf)))
+                # Check if curve has matching secondary peak well separated in x
+                x_span = float(pts[:, 0].max() - pts[:, 0].min())
+                far_x = np.abs(pts[:, 0] - pk_x) >= 0.08 * x_span
+                if np.any(far_x) and in_s[idx2_d] > float(np.median(in_s)) + 0.15 * float(in_s.max() - np.median(in_s)):
+                    idx2_s = int(np.argmin(np.where(far_x, pts[:, 1], np.inf)))
+                    peak_pairs_tt.append(float(tt_s[idx2_d]))
+                    peak_pairs_x.append(float(pts[idx2_s, 0]))
+    if len(peak_pairs_tt) >= 2 and (max(peak_pairs_tt) - min(peak_pairs_tt)) >= 3.0:
+        arr_tt = np.asarray(peak_pairs_tt, dtype=float)
+        arr_x = np.asarray(peak_pairs_x, dtype=float)
+        slope_p, intercept_p = np.polyfit(arr_tt, arr_x, 1)
+        if slope_p > 0 and float(np.max(np.abs(slope_p * arr_tt + intercept_p - arr_x))) < 1.2:
+            # Cross-verify against Tier-2 if axes box agrees closely (prefer exact Tier-2 when consistent!)
+            if panel in axes_boxes and xr and len(xr) == 2 and float(xr[1]) > float(xr[0]):
+                ax0, _, ax1, _ = axes_boxes[panel]
+                sl2 = (ax1 - ax0) / (float(xr[1]) - float(xr[0]))
+                ic2 = ax0 - sl2 * float(xr[0])
+                if float(np.max(np.abs(sl2 * arr_tt + ic2 - arr_x))) < 1.5:
+                    return float(sl2), float(ic2)
+            return float(slope_p), float(intercept_p)
 
     # Tier 2: Axes clipPath + x_range, cross-checked with highest peak
     if panel in axes_boxes and xr and len(xr) == 2 and float(xr[1]) > float(xr[0]):
@@ -699,6 +753,8 @@ def audit_and_repair_svg(svg_bytes: bytes, data: dict) -> tuple[bytes, list[dict
                 fixed_txt = text_infos[peer_id]["text"] if (peer_id in text_infos and wrong_kw not in text_infos[peer_id]["text"].lower()) else default_lbl
             elif axis_prefix == "xlabel" and ("θ" not in txt and "theta" not in low):
                 fixed_txt = text_infos[peer_id]["text"] if (peer_id in text_infos and "θ" in text_infos[peer_id]["text"]) else default_lbl
+            elif axis_prefix == "xlabel" and ("θ" not in txt and "theta" in low) and peer_id in text_infos and "θ" in text_infos[peer_id]["text"]:
+                fixed_txt = text_infos[peer_id]["text"]
             if fixed_txt and fixed_txt != txt:
                 add_issue(
                     aid,
@@ -786,7 +842,7 @@ def audit_and_repair_svg(svg_bytes: bytes, data: dict) -> tuple[bytes, list[dict
                 continue
             info = text_infos[pid]
             pk_val = float(pk)
-            exp_str = f"{pk_val:.1f}"
+            exp_str = str(Decimal(str(pk_val)).quantize(Decimal("0.1"), rounding=ROUND_HALF_UP))
 
             # Check numeric value (1 decimal place; tolerate round-half-even/up at exact .x5)
             shown = info["text"].strip()
@@ -902,10 +958,12 @@ def audit_and_repair_svg(svg_bytes: bytes, data: dict) -> tuple[bytes, list[dict
             except ValueError:
                 pass
 
-        sib_dec = (
-            sorted(valid_dec_counts)[len(valid_dec_counts) // 2]
-            if valid_dec_counts else None
-        )
+        if valid_dec_counts:
+            sib_dec = sorted(valid_dec_counts)[len(valid_dec_counts) // 2]
+        elif any(abs(t - round(t)) > 1e-3 for _, _, t, _ in tick_truths):
+            sib_dec = 1
+        else:
+            sib_dec = None
 
         for tid, ref_x, true_tt, shown in tick_truths:
             info = text_infos[tid]
@@ -949,7 +1007,7 @@ def audit_and_repair_svg(svg_bytes: bytes, data: dict) -> tuple[bytes, list[dict
             continue
         info = text_infos[eid]
         new_fs = target_fs_for[eid]
-        if any(info["sub_flags"]):
+        if any(info["sub_flags"]) or info["explicit_pos_tspans"] or info["has_mathtext_wrapper"]:
             rewrite_group_text(
                 by_id[eid], info["text"], info["sub_flags"],
                 new_fs, info["font_family"], info["fill"],
@@ -1011,10 +1069,36 @@ def audit_and_repair_svg(svg_bytes: bytes, data: dict) -> tuple[bytes, list[dict
                             all_y0 = min(all_y0, y0, y1)
                             all_y1 = max(all_y1, y0, y1)
             blk_w = all_x1 - all_x0
-            # Candidate shifts: try top-right of panel b, then slight y shifts
-            cand_dx = (bx1_ax - 4.0) - all_x1
-            cand_shifts = [(cand_dx, 0.0), (cand_dx, 4.0), (0.0, (by0_ax + 4.0) - all_y0)]
+            # Candidate shifts: try all 4 corners + vertical nudges inside panel (b), checking BOTH legend text & handles!
+            cand_dx_right = (bx1_ax - 4.0) - all_x1
+            cand_dx_left = (bx0_ax + 4.0) - all_x0
+            cand_dy_top = (by0_ax + 4.0) - all_y0
+            cand_dy_bot = (by1_ax - 4.0) - all_y1
+            cand_shifts = [
+                (cand_dx_right, 0.0),
+                (cand_dx_right, cand_dy_top),
+                (cand_dx_left, cand_dy_top),
+                (0.0, cand_dy_top),
+                (cand_dx_right, cand_dy_bot),
+                (cand_dx_left, cand_dy_bot),
+                (cand_dx_right, 8.0),
+                (cand_dx_left, 8.0),
+            ]
+            # Collect legend-handle bboxes for collision checking too
+            lh_bboxes = []
+            for lhid in lh_ids:
+                xs_l, ys_l = [], []
+                for p in by_id[lhid].iter():
+                    if local_tag(p.tag) == "path":
+                        for x0, y0, x1, y1 in parse_path_segments(p.attrib.get("d", "")):
+                            xs_l.extend([x0, x1])
+                            ys_l.extend([y0, y1])
+                if xs_l:
+                    lh_bboxes.append((min(xs_l), min(ys_l), max(xs_l), max(ys_l)))
+
             for sdx, sdy in cand_shifts:
+                if abs(sdx) < 0.5 and abs(sdy) < 0.5:
+                    continue
                 if all_x0 + sdx < bx0_ax + 1.0 or all_x1 + sdx > bx1_ax - 1.0:
                     continue
                 if all_y0 + sdy < by0_ax + 1.0 or all_y1 + sdy > by1_ax - 1.0:
@@ -1024,6 +1108,15 @@ def audit_and_repair_svg(svg_bytes: bytes, data: dict) -> tuple[bytes, list[dict
                     if layout.ink_overlap_with_mask(measured_now[lid], layout.curves_sticks_mask, sdx, sdy) > 0:
                         ok_all = False
                         break
+                    lb0, lb1, lb2, lb3 = measured_now[lid]["bbox"]
+                    if any_segment_hits_rect(layout.curve_stick_segs, (lb0 + sdx, lb1 + sdy, lb2 + sdx, lb3 + sdy)):
+                        ok_all = False
+                        break
+                if ok_all:
+                    for hx0, hy0, hx1, hy1 in lh_bboxes:
+                        if any_segment_hits_rect(layout.curve_stick_segs, (hx0 + sdx - 0.5, hy0 + sdy - 0.8, hx1 + sdx + 0.5, hy1 + sdy + 0.8)):
+                            ok_all = False
+                            break
                 if ok_all:
                     # Shift legend texts and legend handles together!
                     for lid in leg_ids:
@@ -1064,12 +1157,65 @@ def audit_and_repair_svg(svg_bytes: bytes, data: dict) -> tuple[bytes, list[dict
         "other": 1,
     }
 
+    # Compute off-anchor displacement so when two texts overlap, we ALWAYS move & report
+    # the genuinely displaced ("guilty") element rather than knocking an innocent on-anchor element!
+    def _is_off_anchor(eid: str) -> bool:
+        if eid not in measured_now or eid not in text_infos:
+            return False
+        bx0, by0, bx1, by1 = measured_now[eid]["bbox"]
+        kind = group_kind(eid)
+        if kind == "plabel":
+            if all_to_fix.get(eid, {}).get("peak_misaligned"):
+                return True
+            if eid in peak_ideal_pos:
+                px, py_base = peak_ideal_pos[eid]
+                cx = 0.5 * (bx0 + bx1)
+                return abs(cx - px) > 3.5 or abs(by1 - py_base) > 4.5
+        elif kind == "name" and "a" in axes_boxes:
+            ax0, ay0, ax1, ay1 = axes_boxes["a"]
+            if abs(bx1 - (ax1 - 2.13)) > 8.0:
+                return True
+            m_n = re.fullmatch(r"name-(\d+)", eid)
+            if m_n and int(m_n.group(1)) in curve_a_pts_cache:
+                pts_n = curve_a_pts_cache[int(m_n.group(1))]
+                if pts_n.shape[0] > 0 and abs(by1 - float(pts_n[-1, 1])) > 16.0:
+                    return True
+        elif kind == "card" and "a" in axes_boxes:
+            ax0, ay0, ax1, ay1 = axes_boxes["a"]
+            if abs(bx0 - (ax0 + 2.13)) > 12.0:
+                return True
+        elif kind == "xtick":
+            mx = _tick_mark_x(by_id[eid])
+            if mx is not None and abs(0.5 * (bx0 + bx1) - mx) > 3.0:
+                return True
+        elif kind == "xlabel":
+            p_k = "a" if eid.endswith("-a") else "b"
+            if p_k in axes_boxes:
+                ax0, ay0, ax1, ay1 = axes_boxes[p_k]
+                if abs(0.5 * (bx0 + bx1) - 0.5 * (ax0 + ax1)) > 10.0 or by0 < ay1 + 12.0:
+                    return True
+        elif kind == "legend":
+            m_l = re.fullmatch(r"legend-(\d+)", eid)
+            if m_l and f"leghandle-{m_l.group(1)}" in by_id:
+                segs_lh = []
+                for p in by_id[f"leghandle-{m_l.group(1)}"].iter():
+                    if local_tag(p.tag) == "path":
+                        segs_lh.extend(parse_path_segments(p.attrib.get("d", "")))
+                if segs_lh:
+                    lh_x1 = max(max(s[0], s[2]) for s in segs_lh)
+                    lh_ymid = 0.5 * (min(min(s[1], s[3]) for s in segs_lh) + max(max(s[1], s[3]) for s in segs_lh))
+                    if abs(bx0 - (lh_x1 + 5.6)) > 6.0 or abs(0.5 * (by0 + by1) - lh_ymid) > 4.0:
+                        return True
+        return False
+
     # Build ordered list of elements that need layout relocation
     def sort_key_fix(eid: str):
         v = all_to_fix[eid]
-        # Fix out-of-canvas & curve overlaps first, then text-text overlaps (higher movability first)
+        # 1) Out-of-canvas & curve overlaps & peak_misaligned first
+        # 2) Among text-text overlaps, move OFF-ANCHOR (displaced/guilty) elements BEFORE innocent ones!
         return (
             0 if (v.get("curve_overlap") or v.get("out_of_canvas") or v.get("peak_misaligned")) else 1,
+            0 if _is_off_anchor(eid) else 1,
             -MOVE_PRIORITY.get(group_kind(eid), 1),
             eid,
         )
@@ -1099,6 +1245,8 @@ def audit_and_repair_svg(svg_bytes: bytes, data: dict) -> tuple[bytes, list[dict
             ax0, ay0, ax1, ay1 = axes_boxes["a"]
             bounds = (ax0 + 0.8, ay0 + 0.8, ax1 - 0.8, ay1 - 0.8)
             avoid_spines = True
+            rx = max(45.0, 0.18 * (ax1 - ax0))
+            ry = max(35.0, 0.22 * (ay1 - ay0))
             if eid in peak_ideal_pos:
                 px, py_base = peak_ideal_pos[eid]
                 cur_cx = 0.5 * (bx0 + bx1)
@@ -1109,13 +1257,15 @@ def audit_and_repair_svg(svg_bytes: bytes, data: dict) -> tuple[bytes, list[dict
             ax0, ay0, ax1, ay1 = axes_boxes["a"]
             bounds = (ax0 + 1.0, ay0 + 1.0, ax1 - 1.0, ay1 - 1.0)
             avoid_spines = True
-            rx, ry = 60.0, 35.0
+            rx = max(70.0, 0.30 * (ax1 - ax0))
+            ry = max(40.0, 0.25 * (ay1 - ay0))
         elif kind == "card" and "a" in axes_boxes:
             ax0, ay0, ax1, ay1 = axes_boxes["a"]
             bounds = (ax0 + 1.0, ay0 + 1.0, ax1 - 1.0, ay1 - 1.0)
             avoid_spines = True
             prefer_up = False
-            rx, ry = 70.0, 35.0
+            rx = max(85.0, 0.38 * (ax1 - ax0))
+            ry = max(45.0, 0.28 * (ay1 - ay0))
         elif kind == "legend" and "b" in axes_boxes:
             ax0, ay0, ax1, ay1 = axes_boxes["b"]
             bounds = (ax0 + 1.0, ay0 + 1.0, ax1 - 1.0, ay1 - 1.0)

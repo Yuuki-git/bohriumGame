@@ -74,9 +74,10 @@ def local_tag(tag) -> str:
 
 
 def normalize_plain_text(s: str) -> str:
-    """Normalize non-breaking spaces and Unicode subscripts/minus for comparison."""
+    """Normalize non-breaking spaces, dot/minus variants, and Unicode subscripts for comparison."""
     s = s.replace("\xa0", " ").replace("\u2009", " ").replace("\u202f", " ")
-    s = s.replace("\u2212", "-")
+    s = s.replace("\u2212", "-").replace("\u2013", "-")
+    s = s.replace("\u22c5", "·").replace("\u2022", "·")
     s = s.translate(UNICODE_SUB_MAP)
     s = re.sub(r"\s+", " ", s).strip()
     return s
@@ -207,18 +208,21 @@ def matrix_scale_y(m: tuple[float, float, float, float, float, float]) -> float:
 
 
 def detect_series_prefixes(all_sample_names: list[str] | None) -> set[str]:
-    """Identify sample-numbering prefixes like S1/S2/S3, N1/N2/N3, NC1/NC2."""
+    """Identify sample-numbering prefixes like S1/S2/S3, N1/N2/N3, NC/NC2/NC5."""
     if not all_sample_names:
         return set()
     by_prefix: dict[str, set[int]] = {}
+    bare_tokens: set[str] = set()
     for name in all_sample_names:
         for tok in re.split(r"[\s/@+,()-]+", name.strip()):
+            if re.fullmatch(r"[A-Za-z]{1,4}", tok):
+                bare_tokens.add(tok)
             m = re.fullmatch(r"([A-Za-z]{1,4})(\d+)", tok)
             if m:
                 by_prefix.setdefault(m.group(1), set()).add(int(m.group(2)))
     series: set[str] = set()
     for pref, nums in by_prefix.items():
-        if len(nums) >= 2 and (1 in nums or 0 in nums):
+        if len(nums) >= 2 and (1 in nums or 0 in nums or pref in bare_tokens):
             series.add(pref)
     return series
 
@@ -307,10 +311,13 @@ def _parse_single_formula_piece(piece: str, series_prefixes: set[str]) -> list[b
         return flags
 
     # Full deterministic IUPAC element + parenthesis + stoichiometry parse
+    # Supports solid-solution commas inside parens (e.g. Cu2ZnSn(S,Se)4, (Fe,Ni)3O4)
+    # and hybrid-perovskite organic cations MA/FA (e.g. MAPbI3, FA0.85MA0.15PbI3).
     pos = 0
     n = len(core)
     flags = [False] * n
     elem_count = 0
+    iupac_elem_count = 0
     paren_depth = 0
     last_was_atom_or_close = False
     has_sub = False
@@ -329,12 +336,25 @@ def _parse_single_formula_piece(piece: str, series_prefixes: set[str]) -> list[b
             last_was_atom_or_close = True
             pos += 1
             continue
+        if ch == "," and paren_depth > 0:
+            last_was_atom_or_close = False
+            pos += 1
+            continue
         if ch.isupper():
+            # Hybrid perovskite organic-cation tokens MA / FA when followed by digit, paren, comma, or element
+            if pos + 1 < n and core[pos:pos + 2] in ("MA", "FA"):
+                nxt = core[pos + 2] if pos + 2 < n else ""
+                if not nxt or nxt.isdigit() or nxt.isupper() or nxt in "(),":
+                    elem_count += 1
+                    last_was_atom_or_close = True
+                    pos += 2
+                    continue
             # Greedy 2-letter IUPAC element if followed by lowercase
             if pos + 1 < n and core[pos + 1].islower():
                 sym = core[pos:pos + 2]
                 if sym in ELEMENTS:
                     elem_count += 1
+                    iupac_elem_count += 1
                     last_was_atom_or_close = True
                     pos += 2
                     continue
@@ -342,6 +362,7 @@ def _parse_single_formula_piece(piece: str, series_prefixes: set[str]) -> list[b
             sym = core[pos]
             if sym in ELEMENTS:
                 elem_count += 1
+                iupac_elem_count += 1
                 last_was_atom_or_close = True
                 pos += 1
                 continue
@@ -364,9 +385,8 @@ def _parse_single_formula_piece(piece: str, series_prefixes: set[str]) -> list[b
         return None
     if not has_sub:
         return None
-    # Require >= 2 element occurrences (e.g. In2O3, Co9S8, CoS1.097, LiNi0.5Mn1.5O4, H2O, CO2)
-    # Single-element tokens not in SINGLE_ELEMENT_FORMULAS (like S2, C2, P25, Bi2, Fe3) are rejected!
-    if elem_count < 2:
+    # Require >= 2 element occurrences and >= 1 real IUPAC element
+    if elem_count < 2 or iupac_elem_count < 1:
         return None
     if suffix_len:
         flags.extend([False] * suffix_len)
@@ -470,9 +490,31 @@ def expected_subscript_flags(text: str, all_sample_names: list[str] | None = Non
         for k in range(m.start(), m.end()):
             protected[k] = True
 
-    # Tokenize by whitespace and composite delimiters (/ @ + , ; : % _)
-    for m in re.finditer(r"[^\s/@+,;:%_]+", norm):
-        start, end = m.start(), m.end()
+    # Tokenize by whitespace and composite delimiters (/ @ + ; : % _),
+    # splitting on commas ONLY outside parentheses so Cu2ZnSn(S,Se)4 stays intact!
+    token_spans: list[tuple[int, int]] = []
+    p_depth = 0
+    cur_start: int | None = None
+    for idx_c, ch_c in enumerate(norm):
+        if ch_c in "([":
+            if cur_start is None:
+                cur_start = idx_c
+            p_depth += 1
+        elif ch_c in ")]":
+            if cur_start is None:
+                cur_start = idx_c
+            p_depth = max(0, p_depth - 1)
+        elif ch_c.isspace() or ch_c in "/@+;: %_" or (ch_c == "," and p_depth == 0):
+            if cur_start is not None:
+                token_spans.append((cur_start, idx_c))
+                cur_start = None
+        else:
+            if cur_start is None:
+                cur_start = idx_c
+    if cur_start is not None:
+        token_spans.append((cur_start, len(norm)))
+
+    for start, end in token_spans:
         if all(protected[k] for k in range(start, end)):
             continue
         tok = norm[start:end]
@@ -743,8 +785,10 @@ def extract_group_text_info(g_el, pt_per_unit: float = 1.0) -> dict | None:
     prev_space = False
     for r in char_records:
         ch = " " if r["ch"] in ("\xa0", "\u2009", "\u202f", "\t", "\n", "\r") else r["ch"]
-        if ch == "\u2212":
+        if ch in ("\u2212", "\u2013"):
             ch = "-"
+        elif ch in ("\u22c5", "\u2022"):
+            ch = "·"
         if ch == " ":
             if prev_space:
                 continue
