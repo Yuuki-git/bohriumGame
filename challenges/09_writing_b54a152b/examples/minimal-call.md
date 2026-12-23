@@ -1,9 +1,38 @@
-# Minimal call example (schema-neutral)
+# Usage & Invocation Examples (Schema-Neutral)
 
-This illustrates invocation only. It contains no study, research finding, case content, answer, or expected word count. The actual contract at runtime controls the output shape.
+These examples illustrate how to run the deterministic workflow on any new discussion-drafting case. They contain no official case content, hidden answers, or domain-specific templates.
 
-> Read the current case, task, full output contract, all supplied study records, outline, style/length instructions, and declared tools. Build a source ledger that distinguishes established results, interpretation, unverified questions, future recommendations, real limitations, and missing/conflicting material. Then write the complete requested discussion body in the requested style and length, using only the evidence actually available. Preserve negative findings and design limits; do not turn an outline question into an asserted defect or add generic unsupported caveats. Re-read each sentence against its source anchor, retain the exact case ID and output-contract fields, and report unresolved items and execution status honestly.
+## Example 1: Standard `natural_text` Case (End-to-End CLI + Drafting Flow)
 
-## Output adaptation reminder
+1. **Run deterministic intake** on the case input directory:
+   ```bash
+   PYTHONDONTWRITEBYTECODE=1 python3 -B /skills/weekly-skill/scripts/intake_discussion.py \
+     --input-dir /input \
+     --work-dir /app/work
+   ```
+   Review stdout and `/app/work/discussion_brief.json` to confirm:
+   - `output_mode` (`natural_text` vs `structured_contract`), language (`zh`/`en`), and editorial length target.
+   - Locked numeric estimates, intervals, units, design boundaries, and null findings.
+   - Guarded `unverified_question` items from the outline that must not be turned into asserted defects.
 
-A real run may require a plain text body, `result.json`, editable artifact(s), or a specified combination. Do not copy an invented schema from this example. Populate the exact runtime contract, and do not add an evidence table to the discussion body when the task says to deliver body text only; keep working records in the permitted runtime channel.
+2. **Read raw materials and draft pure prose** to `/app/work/draft.txt` following the four-part narrative flow (findings & conditions -> bounded interpretation -> real boundaries & null findings -> prospective follow-up), omitting all JSON wrappers, tables, word-count chatter, and unanchored defensive boilerplate.
+
+3. **Run deterministic R1–R4 audit**:
+   ```bash
+   PYTHONDONTWRITEBYTECODE=1 python3 -B /skills/weekly-skill/scripts/audit_discussion.py \
+     --brief /app/work/discussion_brief.json \
+     --draft /app/work/draft.txt \
+     --json-out /app/work/audit_report.json
+   ```
+   Fix every reported `ERROR` in `/app/work/draft.txt` and re-run until `status` is `PASS`.
+
+4. **Deliver the final response**:
+   - When `output_mode == "natural_text"`, output **ONLY** the audited text from `/app/work/draft.txt` directly as the main response — nothing before it and nothing after it.
+
+## Example 2: `structured_contract` Case (Reusable Adaptation)
+
+If a case declares an explicit JSON `output_contract` (e.g., required keys `case_id` and `discussion_text` without a natural-text override):
+1. Run `intake_discussion.py` — it automatically sets `output_mode = "structured_contract"` and records `output_contract`.
+2. Write the JSON deliverable matching the exact contract schema to `/app/work/draft.txt` (or the declared output path).
+3. Run `audit_discussion.py` — it validates JSON structure, `case_id`, and required keys, and runs the full R1–R4 prose audit on the embedded discussion text.
+4. Deliver the validated artifact at the exact contract destination.

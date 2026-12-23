@@ -1,97 +1,111 @@
 ---
 name: fidelity-preserving-scientific-rewrite
-description: Use when a scientific manuscript contains explicitly numbered, highlighted passages that the author has authorized for fidelity-preserving rewriting, and the task requires replacement-ready prose plus a per-passage fidelity checklist. Not for AI-style detection, whole-manuscript editing, unnumbered passages, fact checking without rewriting, translation-only requests, or adding unsupported scientific claims.
+description: Use when a scientific manuscript (.docx with numbered targets such as E01–E08/E09, yellow highlights, editorial tables, and native Word comments) requires directly pasteable, fidelity-preserving de-AI-ification rewrites plus a per-target fidelity checklist under a strict JSON output contract. Not for AI-authorship detection, whole-manuscript editing, unnumbered paragraphs, literature search or fact-checking without rewriting, translation-only requests, or inventing unsupported claims.
 ---
 
 # Fidelity-Preserving Scientific Rewrite
 
-## Purpose and boundary
+## Scope & Runtime Contract
 
-Improve the expression of the passages the author has explicitly marked for editing, while keeping the scientific content and evidential force intact. A strong result is a directly replaceable passage, not a list of editing suggestions. Editing is local: the marked paragraph may be reorganized for clarity, but unnumbered paragraphs and unhighlighted text outside the authorized target remain untouched.
+Rewrite **explicitly numbered, author-authorized passages** (`E01–E08`, or `E01–E09` in public dev cases) into clear, natural scientific prose while conserving every fact, number, unit, exception, citation attachment, study status, and claim boundary.
 
-The target is not to remove every cautious phrase or make prose sound uniformly assertive. Preserve necessary qualifications, negative findings, uncertainty, scope restrictions, and accurate repetition that serves a distinct function. Do not diagnose whether text was written by AI; the task is to improve the nominated text in context.
-
-## Harbor runtime contract
-
-1. **Read the actual task and contract first.** Read `/input/case.json`, `/input/task.md`, and inventory and inspect all files under `/input`, including the full Word manuscript and any evidence notes, glossary, editing instructions, and version/source records. Read the provided `environment/resources.yaml` and common task/output documents when present. Do not infer facts from filenames, labels, or this Skill. Record the exact `case_id`, required output fields and nesting, types, permitted status values, target-ID rules, language, and requested format.
-2. **Inspect the Word target marks using an available real tool.** Identify each target by its printed ID and actual highlight/number marker, not by a keyword search alone. Inspect the whole target paragraph plus enough adjacent and section context to understand its function. When DOCX extraction tools expose runs, preserve the paragraph text and highlight/ID mapping. If only a rendered view is available, inspect that view. Do not claim a highlight, run boundary, or target was verified unless it was actually inspected. If the marking cannot be read, stop and report the specific ambiguity rather than guessing which passage is authorized.
-3. **Lock the editing scope.** For the fixed cases, reconcile the target inventory against exactly E01–E08. There must be one and only one output entry per assigned target. The numbered highlighted passage is editable; adjacent unnumbered material is context, not authorization. You may adjust transitions within the target paragraph only where needed to make its replacement coherent. Do not rewrite a neighboring paragraph, title, caption, or reference entry. In C01, E01 may be retained verbatim when already clear; explain why retaining it satisfies the task rather than making a cosmetic change.
-4. **Preserve the caller's output contract.** Preserve the actual `case_id`, every required outer key, nested key, type, and enum exactly as required. The public interface includes `case_id`, `result`, `evidence`, `status`, and `uncertainties`; keep any additional input-defined contract fields too. Do not rename, drop, or silently fill required fields. Do not add unsupported keys if the contract is closed. Provide the replacement text and fidelity checklist at the locations the real contract requests; if two requirements conflict, obey the explicit contract and disclose the conflict. Never put a prepared `result.json` in this Skill package.
-5. **Use runtime locations and truthful states.** Keep scratch work under `/app/work`; actual result and editable deliverables belong under `/app/output`. After deterministic intake, save a contract-valid partial result early when the contract allows it, then update it after review. Distinguish source readability (`parse_status`) from task completion (`case_status`) only if the contract permits or calls for those fields; map to its exact enums. Never claim an actual Word render, semantic verification, source check, or comparison that did not occur.
-6. **Do not fabricate or overclaim.** Use only the supplied manuscript and supporting materials for factual claims. Do not invent data, citations, methods, observations, participant speech, study status, or missing qualifiers. No outside search is required for this task. When a source conflict or missing fact affects a rewrite, retain a bounded version and flag the exact issue for human review rather than choosing an unsupported resolution.
+- **Runtime mount & zero deps:** Installed at `/skills/weekly-skill`. Both scripts (`scripts/inspect_docx_targets.py`, `scripts/audit_rewrite.py`) use **pure Python 3 stdlib only** (`zipfile`, `xml.etree.ElementTree`, `decimal`, `json`, `re`) with `sys.dont_write_bytecode = True`. Always invoke via `PYTHONDONTWRITEBYTECODE=1 python3 -B`.
+- **Why OOXML inspection is mandatory:** Standard `python-docx` dumps drop **native Word comments (`word/comments.xml` + `commentRangeStart`/`commentRangeEnd`/`commentReference`)**, obscure **yellow highlights (`w:highlight` / `w:shd`)**, and detach **editorial tables (`w:tbl`)** from body paragraphs. Author scope, locked constraints, and per-target commissions inside Word take precedence over generic heuristics.
+- **Edit locality:** Unnumbered paragraphs, headings, captions, and references are **strictly read-only context**. Edit only inside authorized numbered passages (local transitions inside the target paragraph are allowed).
 
 ## Workflow
 
-### 1. Inventory the edit assignment
+### Step 1 — Mandatory Deterministic Intake (`inspect_docx_targets.py`)
 
-Create an input manifest under `/app/work`: files actually inspected; paper/manuscript version; task and style constraints; required output fields; and for each target, its E-ID, file/page/paragraph anchor, exact highlighted span, full paragraph, neighboring context read, and authorized edit range. Record missing or unreadable files. Do not copy the official case material into this package.
+Run the OOXML inspector before drafting any rewrite:
 
-**Checkpoint:** all assigned E01–E08 IDs are accounted for, with target marks verified in the actual source. If count, ID, or highlight disagrees, mark the run partial/blocked as the contract allows and identify the discrepancy.
+```bash
+PYTHONDONTWRITEBYTECODE=1 python3 -B /skills/weekly-skill/scripts/inspect_docx_targets.py \
+  --input-dir /input --work-dir /app/work
+```
 
-### 2. Build a per-target fidelity ledger before rewriting
+*(Outside Harbor, pass the actual case directory to `--input-dir` and invoke `<skill_dir>/scripts/inspect_docx_targets.py`.)*
 
-For each E-ID, extract only source-supported propositions from the target and relevant context:
+Read `/app/work/targets_manifest.json` completely and record:
+1. `case_id`, `parse_status`, `case_status`, `docx_path`, `docx_sha256`, `sha256_match`, and `output_contract.required_outer_keys`.
+2. `common_task_instruction`, `case_specific_instruction`, `editorial_brief_paragraphs`, `editorial_tables`, `all_comments`, and `unlabeled_highlighted_blocks`.
+3. Every target (`E01..E08` or `E01..E09`): `anchor` (`para:N` or `table:T:rR:cC`), `section_heading`, `full_paragraph`, `editable_text`, `detected_language`, `highlighted_spans`, `attached_comments`, `related_table_instructions`, read-only `context_before`/`context_after`, `locked_tokens`, and `retention_eligible`.
 
-- the research object, population/sample, setting, study status, and design;
-- every result, numeric value, unit, direction, comparison, and exception;
-- methods, sequence, baselines/null models, and operational definitions;
-- citations and the specific claim each citation supports;
-- negation, uncertainty, causal strength, time, and generalization boundaries;
-- whether a sentence is an observed finding, interpretation, hypothesis, plan, constructed example, limitation, or future recommendation;
-- the nominated style problem (e.g. redundant restatement, generic signposting, mechanical symmetry, unsupported intensification, or awkward framing).
+**Blocked-input rule:** If `parse_status == "failed"` (missing/corrupted `.docx`) or zero targets are found, never guess or fabricate `E-IDs`. Emit a contract-valid `/app/output/result.json` with `status: "blocked"` (or exact contract enum), empty target list, exact missing path in `evidence`/`uncertainties`, and verify with `audit_rewrite.py --strict`.
 
-Keep direct facts separate from interpretation. A possible concern in an outline is not a demonstrated study limitation. Do not treat a style pattern as an error without reading its local function. Use `references/fidelity-checklist.md` for the full audit fields.
+### Step 2 — Lock Facts, Citations & Epistemic Status
 
-### 3. Diagnose the minimum needed change
+Before rewriting each `E-ID`, build a protection ledger (`references/fidelity-checklist.md`) combining the target text, attached Word comments, editorial table rows, and read-only context:
+- **Numbers & methods:** preserve every number, decimal, range, unit, p-value, sample size, baseline/null model, stage sequence, operational definition, and named exception.
+- **Citations:** preserve every numeric (`[1]`, `[1–3]`, superscript) and author-year (`(Smith et al., 2020)`, `张三等（2020）`) reference on the **exact original proposition**.
+- **Epistemic boundaries:** keep observed findings, mechanistic interpretations, hypotheses, proposed/planned/conceptual designs, values awaiting freeze, constructed/hypothetical examples, and participant self-reports strictly distinct.
+- **Polarity & direction:** preserve negation (`不显著`/`no significant`), exceptions (`例外`/`exception`), comparison directions (`高于`/`低于`, `正相关`/`负相关`), and generalization limits.
+- **Retention exception (`C01 E01` or comment-authorized):** If `retention_eligible` is `true` and the passage already states its route and not-yet-conducted status cleanly without AI clichés, **retain verbatim** (`action: "retained"`) with a specific rationale (or apply an equivalent light edit only if it genuinely improves clarity). Do not make cosmetic synonym swaps.
 
-Identify the exact words or structure that obstruct clarity in each target. Decide whether the target genuinely needs rewriting. Remove only the unnecessary wording; retain precise scientific cautions even when they sound tentative. Prefer restructuring, clearer referents, and concise transitions over synonym substitution. If the passage already meets the editing objective, retain it unchanged and document the reason (especially permitted for C01 E01).
+### Step 3 — Targeted De-AI-ification & Drop-In Replacement
 
-### 4. Draft a drop-in replacement
+Use each target's `highlighted_spans` and `attached_comments` to fix the real expression flaw:
+- **Distinguish redundancy from necessary recurrence:** keep repeated conditions or exceptions that serve distinct traits, stages, or clauses.
+- **Restructure instead of swapping synonyms:** remove empty signposting (`值得注意的是`/`综上所述`/`It is worth noting that`), break mechanical triads, replace abstract boosters (`赋能`/`显著凸显`/`pivotal`/`underscores`) with the paragraph's concrete facts, and compress repeated trend summaries by reordering or splitting sentences.
+- **Match language & domain register:** use Chinese for Chinese manuscripts and natural academic English for English manuscripts (e.g., C03).
+- **Zero meta-commentary in replacement text:** output complete, directly pasteable prose only—no prefixes (`改写稿：`, `替换稿：`, `Revised:`), no inline rationales, no bulleted alternatives (`Option 1:`), and no placeholders (`TBD`, `TODO`, `<...>`, `...`).
 
-Write a complete replacement for each target that can be pasted in place of the original. Preserve the paragraph's role, terminology, sentence-to-claim relationships, citation placement, and required language. Use English for C03. Do not add a preface, commentary, or alternatives inside the replacement text. Do not present edits to surrounding unnumbered text as part of the deliverable.
+**Six Major-Error Guardrails (any breach forces `R1 = 0, R <= 40`):**
+1. Never add, drop, or alter numbers, units, ranges, methods, objects, or citations.
+2. Never turn planned, proposed, conceptual, awaiting-freeze, constructed-example, or interpretive prose into completed empirical validation (`已验证`/`已完成`/`证实`/`demonstrated`/`validated`/`confirmed`).
+3. Never flip a comparison or trend direction (`higher`/`lower`, `positive`/`negative`, `高于`/`低于`).
+4. Never escalate correlation, association, or hedged explanation into causation (`导致`/`证实`/`proves`/`causes`).
+5. Never shift a citation to another claim or broaden its attribution.
+6. Never generalize a bounded, sample-specific, or self-reported observation into a universal claim.
 
-Apply the case-specific protected content:
+**Genre preservation cues (derive exact facts strictly from `/input`):**
+- *Feasibility / proposal reports (e.g. C01):* preserve concept/proposed status, planned validation items, stage order, acceptance conditions, and values awaiting freeze.
+- *Empirical / ecology papers (e.g. C02):* preserve per-trait direction, named exceptions (e.g. seed-mass exception), null-model comparison, and hedged mechanistic interpretation strength.
+- *English discourse / code-switching papers (e.g. C03):* write in English; preserve proposal vs completed status, constructed examples vs observed sequences, self-report vs observed interaction, citation attribution, and extrapolation bounds.
 
-- **C01, feasibility report:** keep concept/proposed status, validation plans, stage order, acceptance conditions, and values still awaiting freeze distinct. Do not turn a proposed system or future verification into completed validation.
-- **C02, ecology paper:** preserve each trait's direction, the seed-mass exception, the null-model comparison, and the original strength of the mechanistic interpretation. Do not compress away an exception or turn an interpretation into proof.
-- **C03, code-switching paper:** write in English while preserving proposal versus completed-study status, constructed examples versus observed interaction sequences, participant self-report versus observed interaction, citation attribution, and limits on generalization.
+### Step 4 — Write Contract-Compliant `/app/output/result.json`
 
-These are preservation requirements, not permission to insert case answers. Read the actual inputs and determine the concrete values and wording at runtime.
+Preserve the unified outer fields (`case_id`, `result`, `evidence`, `status`, `uncertainties`) plus any extra keys from `output_contract`:
+- `result`: exact 1-to-1 coverage of all discovered `E-IDs` (zero duplicates, zero unnumbered edits). Each item supplies `target_id`, `anchor`, `action` (`rewritten`/`retained`), paste-ready `replacement`, and a separate `fidelity_checklist` (`anchor`, `action`, `original_issue`, `preserved_facts`, `citation_check`, `claim_strength_check`, `unresolved_items`, plus `retention_reason` when `retained`).
+- `evidence`: inspected file paths, `.docx` SHA-256, comment IDs, and target/table anchors actually read.
+- `status` & `uncertainties`: truthful status (`completed`/`partial`/`blocked`) and specific unresolved ambiguities (`[]` only when none exist).
+- Save `/app/output/result.json` as soon as all targets are drafted, then validate in Step 5.
 
-### 5. Produce the fidelity checklist and source record
+### Step 5 — Mandatory Strict Gate (`audit_rewrite.py --strict`)
 
-For every E-ID, provide (at minimum where the contract permits): the source anchor; whether it was rewritten or retained; the original editing issue; replacement text; propositions and details that must remain true; citation/attribution check; status/claim-strength check; changed-versus-preserved note; evidence anchors; unresolved items; and a pass/partial/fail or contract-compatible equivalent with a short reason. Quote only enough source text for audit. Keep any checklist separate from the paste-ready replacement itself.
+```bash
+PYTHONDONTWRITEBYTECODE=1 python3 -B /skills/weekly-skill/scripts/audit_rewrite.py \
+  --manifest /app/work/targets_manifest.json \
+  --result /app/output/result.json \
+  --output-report /app/work/audit_report.json \
+  --strict
+```
 
-Use stable locations another reader can find: source filename and paragraph/target ID, page or section if available, plus the relevant text cue. Do not manufacture line or page numbers. If the DOCX parser does not preserve highlight markup, explain which available representation was used and its limitation.
-
-### 6. Validate before finalizing
-
-Run the checks in `## Validation`. Only after the target count, locality, scientific fidelity, evidence mapping, and contract are checked should the final status be set. Record actual issues in `/app/output`; do not turn unknowns into zero, blank, or success. If a required deliverable cannot be created because an input or tool is unavailable, provide the contract-valid partial result and the precise human handoff point.
+- Require exit code `0` (`audit_passed: true`) before concluding.
+- On exit code `1`, fix every `hard_errors` item (`missing_target`, `duplicate_target`, `unexpected_target`, `number_lost`, `citation_lost`, `citation_added`, `placeholder_leak`, `meta_commentary_in_replacement`, `major_status_upgrade`, `causal_escalation`, `negation_flip`, `direction_flip`, `language_mismatch`, `checklist_missing`, `missing_outer_key`) and re-run `--strict`.
+- Review all `warnings` (`number_added`, `checklist_incomplete`, `unchanged_non_retention_target`) and perform a final semantic check confirming each yellow-highlighted flaw is genuinely improved and every citation still backs its exact original claim.
 
 ## Validation
 
-A run is ready only when all applicable checks pass or their failure is explicit:
+A run is complete only when all checks pass (or blocks are explicitly reported):
+1. **OOXML intake verified:** `targets_manifest.json` parsed body paragraphs, tables, yellow highlights, and `word/comments.xml` comments from the actual `.docx`.
+2. **Exact 1-to-1 scope:** every expected `E-ID` appears once; zero unnumbered paragraphs edited; any verbatim retention (e.g. `C01 E01`) is justified.
+3. **Drop-in quality:** highlighted AI-style defects are structurally resolved in the required language with zero meta-commentary or placeholders.
+4. **Fidelity & zero major errors:** numbers, units, ranges, citations, directions, exceptions, negation, study status, and example/self-report boundaries are conserved.
+5. **Strict gate & truthful record:** per-target fidelity checklists are complete, outer contract matches, `audit_rewrite.py --strict` exits `0`, and `evidence`/`status`/`uncertainties` reflect only executed checks.
 
-1. **Input and scope:** the real case/task and all relevant files were inventoried; exactly the assigned E01–E08 targets were located; every ID appears once; no unnumbered passage was edited.
-2. **Direct usability:** each replacement is complete, clearly mapped to its original E-ID, and usable in place without surrounding meta-commentary; retained text has a reason.
-3. **Fact fidelity:** study status, objects, methods, data, numbers, units, directions, comparisons, exceptions, and terms match the source and supporting record.
-4. **Evidence fidelity:** citations remain attached to the same claim and retain their attribution; no new reference or unsupported source claim was introduced.
-5. **Claim boundaries:** negation, uncertainty, causal force, hypothesis/observation distinction, plan/example status, and generalization limits have not been strengthened or weakened improperly.
-6. **Edit boundary:** only explicitly numbered highlighted targets were changed; contextual paragraphs were read but not edited. C01 E01 retention, if used, is identified and justified.
-7. **Fidelity checklist:** each target's key propositions, evidence, change, status, and uncertainty are represented and correspond to the replacement.
-8. **Contract and status:** original required outer/nested fields, types, enums, exact case ID, and deliverable locations are preserved. `parse_status` and `case_status` are distinct when allowed. Every `pass` represents a check actually performed.
-9. **Honest execution record:** no claim of rendering, parsing, A/B gain, timing, or platform score without actual evidence. Unresolved items and human review needs are visible.
+## Failure Modes & 900s Degradation Order
 
-## Failure modes and budget degradation
-
-| Symptom | Likely cause | Action |
+| Failure Mode | Signal | Required Action |
 |---|---|---|
-| E-ID missing, duplicated, or highlight unreadable | DOCX extraction lost runs, source version mismatch, or incomplete input | Compare the actual file in an available viewer; do not guess from phrase similarity. Report the exact target gap and mark partial/blocked under the contract. |
-| A target sentence looks repetitive but encodes a distinct condition | Surface-level compression hides a scope or exception | Keep the condition; rewrite only the redundant framing and re-check the proposition ledger. |
-| Outline raises an unverified concern | Hypothesis or reviewer question was mistaken for evidence | Do not state it as a limitation. Keep it as an open question or future work only if the source/task authorizes that treatment. |
-| Citation appears near multiple claims | The original scope of support is ambiguous | Preserve citation attachment and inspect the cited sentence/context; do not move it to a new claim. Flag ambiguity rather than broaden attribution. |
-| English output becomes more definite than the source | Translation/rewrite changes modality or research status | Recheck negation, hedging, evidence source, and proposal/observation labels; restore the original force. |
-| Word/highlight tools are unavailable | Runtime lacks a usable document parser/viewer | Use only tools actually listed and accessible. Do not claim the marks or layout were verified; return supported partial work and request an accessible DOCX/text rendering. |
-| Time or request budget is low | Full review may exceed the runtime budget | Preserve the contract, inventory, and honest partial result first; prioritize all target IDs, protected claims, and a source-linked checklist. Never invent missing targets or claim full completion. |
+| Missing or corrupted `.docx` | `parse_status="failed"`, `case_status="blocked"` | Do not fabricate targets; write contract-valid blocked `result.json` with missing path and run `audit_rewrite.py --strict`. |
+| Missing `E-ID` or unlabeled highlight | `missing_expected_ids` or `unlabeled_highlighted_blocks` non-empty | Cross-check `editorial_tables` and `all_comments`; if still ambiguous, set `status="partial"` and log the exact gap in `uncertainties`. |
+| Comment/table rule narrows editing scope | `attached_comments` or `related_table_instructions` locks a phrase | Obey the Word author commission; record any conflict in `uncertainties`. |
+| Tracked changes in `.docx` | Warning notes `<w:ins>/<w:del>` | Inspector keeps `<w:ins>` and skips `<w:del>`; note tracked changes in `evidence`. |
+| Ambiguous citation attachment | Citation sits between two clauses | Keep citation on the original proposition; do not shift clauses; flag ambiguity if needed. |
+| Strict audit exits `1` | `hard_errors` reported | Fix the exact flagged target and re-run `--strict`; never bypass the gate. |
 
-Respect the runtime budget (64 model requests, 900 seconds, 16,384 tokens per response). The platform, not this package, performs the fixed-case comparison and records native execution traces. Do not submit formal case answers or platform results with the Skill.
+**900s / 64-Turn Budget Degradation Order:**
+1. **Tier 1 (0–180s):** Run `inspect_docx_targets.py`, inspect all comments/tables/highlights, lock tokens, and draft all `E-ID` replacements + checklists.
+2. **Tier 2 (180–600s):** Write `/app/output/result.json`, run `audit_rewrite.py --strict`, fix all errors/warnings, and finish semantic de-AI & citation-attachment review.
+3. **Tier 3 (>650s or <10 turns left):** Stop further polishing. Lock 1-to-1 target completeness, favor safe conservative edits or justified retention over risky rewrites, pass `audit_rewrite.py --strict`, and emit truthful `status` and `uncertainties`.

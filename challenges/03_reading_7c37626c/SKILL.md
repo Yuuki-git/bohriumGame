@@ -1,86 +1,125 @@
 ---
 name: paper-equation-audit
-description: "Use when a scientific-paper task requires structure-preserving equation reading, variable definitions with source anchors, auditable derivation, or numeric/unit verification. Prioritize the actual paper and its source representation. Not for inventing equations or predictions from outcomes, completing missing data, or general symbolic math without a source-grounded paper-reading task."
+description: "Use for scientific-paper tasks requiring structure-preserving equation parsing from MathML/XML or paper sources (fractions, nested sub/superscripts, roots, accents, matrices, piecewise cases), source-anchored variable definitions, checkable step-by-step derivations, or deterministic numerical/unit/symbolic verification. Handles both publisher-XML/MathML formula cases and honest missing-formula snapshots. Do NOT use to invent equations from outputs, replace missing inputs with zero, or run ungrounded symbolic math detached from paper evidence."
 ---
 
 # Paper Equation Audit
 
-A source-first workflow for reading equations in papers. The deliverable links each transcription, interpretation, derivation step, and calculation to actual input evidence. A plausible equation is not evidence that the authors reported it.
+Deterministic, script-backed workflow for parsing, cross-linking, explaining, and verifying paper equations without flattening MathML or doing error-prone mental arithmetic. Every LaTeX expression, symbol definition, derivation step, and numerical check must trace to actual `/input` evidence.
 
-## Harbor runtime contract
+## Harbor Runtime Contract
 
-1. Before interpreting the paper, read `/input/case.json` and `/input/task.md`, then inventory and inspect relevant files under `/input`. Identify the exact request, `case_id`, output-contract keys, nested shape, types, and allowed status values. Do not infer the contract from this Skill.
-2. Treat the supplied primary paper as authoritative. If `artifacts/publisher-source.xml` is present, inspect it as the article source and use it to verify formula-node context. If `artifacts/source-formulas.xml` is present, use it as an index of source MathML nodes, not a linearized answer or derivation. Resolve its source IDs against the publisher source where available. Inspect a supplied PDF/page image when it is primary evidence or needed to verify equation numbering, layout, or ambiguous glyphs. Reconcile paper identity/version and report conflicts rather than combining versions silently.
-3. Save an honest partial result to `/app/output/result.json` early, after deterministic input/contract inventory, and update it as work proceeds. Preserve every field required by the original `output_contract` in its specified location and shape, and include the actual `case_id`. Do not wrap or replace the contract unless it explicitly requires that shape. Add status, evidence, uncertainty, and change information in permitted fields; if the contract is closed, use its intended fields. Never fill an unknown with `""`, `[]`, `0`, a guessed formula, or a made-up status merely to satisfy a placeholder.
-4. Keep scratch work under `/app/work`; final case results and requested editable artifacts go under `/app/output`. The submission package contains the Skill and reusable text resources only: never copy official case inputs, answers, whiteboards, or a precomputed `result.json` into it.
+1. **Bytecode off**: always run scripts via `PYTHONDONTWRITEBYTECODE=1 python3 -B` from `/skills/weekly-skill/scripts/`.
+2. **Authoritative inputs**: read `/input/case.json`, `/input/task.md`, and `/input` materials via `extract_mathml_formulas.py` first. Never infer `case_id` or `output_contract` from this Skill or synthetic examples.
+3. **Source hierarchy**:
+   - `artifacts/publisher-source.xml` (or full article XML) is authoritative for section context, `<label>` numbers, and variable definitions.
+   - `artifacts/source-formulas.xml` is a derived index of actual source MathML nodes preserving `<mfrac>`, `<msub>`, `<msup>`, `<msubsup>`, `<msqrt>`, `<mroot>`, `<mover>`, `<munder>`, `<munderover>`, `<mfenced>`, `<mtable>`, and source IDs—NOT a linearized answer. Always cross-link its IDs to `publisher-source.xml`.
+   - Use supplied PDFs/images only as supplementary visual checks; never claim PDF/OCR inspection unless executed.
+4. **Output contract**: scratch files go under `/app/work/`; final deliverables go to `/app/output/result.json` with exact `case_id` and every `output_contract` key, type, and nested shape preserved. Never fill unknowns with `0`, `""`, or guessed equations.
 
 ## Workflow
 
-### 1. Bound the question and evidence
+Run these steps in strict order. Do not manually flatten MathML or perform multi-step arithmetic mentally.
 
-Create a compact inventory: case ID; exact request; output contract; paper identity/version; readable source files; formula-bearing files; and missing/unreadable materials. Follow the task scope rather than expanding into a full-paper review unnecessarily.
+### Step 1: Deterministic Inventory, MathML Extraction & Early Bootstrap
 
-Use anchors another reader can locate: filename plus page and section, equation number, XML element/source ID, figure/table, or a short exact quotation. If PDF and XML page numbering differ, name the representation. Give each important claim its own anchor; a paper-level citation alone is not enough.
+Run the extractor first to inventory `/input`, extract `case_id` and `output_contract`, recursively convert Presentation MathML to exact LaTeX, cross-link `source-formulas.xml` IDs to `publisher-source.xml` (section title, `<label>`, preceding/following paragraphs, symbol seeds), and write an honest early partial skeleton at `/app/output/result.json`:
 
-### 2. Recover the complete equation structure
+```bash
+PYTHONDONTWRITEBYTECODE=1 python3 -B /skills/weekly-skill/scripts/extract_mathml_formulas.py \
+  --input-dir /input \
+  --work-dir /app/work \
+  --bootstrap-output /app/output/result.json
+```
 
-For every requested equation, record the original identifier/number and exact source anchor. Transcribe the complete expression into LaTeX or an equivalently structured form, not a flattened verbal line. Preserve nested fraction boundaries, superscripts/subscripts, Greek letters, accents, vectors/matrices, delimiters, operators, function names, units, piecewise rows, punctuation, and equation labels. Keep distinct symbols distinct; do not normalize away an index, sign, prime, transpose, or grouping.
+Read `/app/work/formula_inventory.json`, `/input/case.json`, and `/input/task.md`. Check `has_formula_nodes`, `missing_formula_branch`, `pdf_files`, `paper_metadata`, and `summary`.
 
-When MathML is supplied, inspect the complete node/subtree and retain its source ID and file. Map structural nodes explicitly (for example `mfrac`, `msub`, `msup`, `msubsup`, `mroot`/`msqrt`, `mover`/`munder`, and table rows/cells); use actual delimiters and operators. Do not rely on a text-only dump that erases nesting. Preserve an exact node snippet when practical; otherwise preserve its file path, stable ID, and enough context to retrieve the full node. Cross-check the reconstruction against publisher-source XML and, where available, the rendered paper. A formula collection is an index, not proof of correct interpretation.
+### Step 2: Route by Evidence Availability
 
-If the source has a visual equation, use available PDF rendering/OCR only as an aid and verify ambiguous symbols against the page. Mark unresolved glyphs explicitly (for example, `l` versus `1`) and state how the ambiguity affects the result. Do not claim image/OCR/render verification unless it actually occurred. If a node is malformed or truncated, preserve what exists and report the gap; never complete it from memory.
+- **Branch A (`has_formula_nodes == true`)**:
+  1. Inspect each relevant formula in `formula_inventory.json["formulas"]`: `formula_id`, `equation_label`, `latex`, `structure_tags`, `symbols`, `reconciliation` (`exact_id`, `mathml_fingerprint`, `container_id`, or `unmatched`), `parent_section_title`, `preceding_paragraph`, `following_paragraph`, `xml_path`, and `candidate_context_mentions`.
+  2. Cross-check `latex` against `annotation_tex` (if present) and `raw_mathml`. Preserve every fraction, index, limit, delimiter, prime, accent, matrix, and piecewise row. If `diagnostics` flags a malformed node, keep the raw fragment and report the gap without guessing.
+  3. Build an **evidence-linked variable table** for every symbol (including indexed, compound, and Greek symbols): exact symbol, source-supported definition, unit (`not reported` if absent), domain/range (`not reported` if absent), source anchor (file + section + equation/XML ID or quote), provenance (`explicit in source` | `context-supported inference` | `standard notation only` | `unknown`), and ambiguity. Never present domain convention as an author definition.
 
-### 3. Build an evidence-linked variable table
+- **Branch B (`missing_formula_branch == true`)**:
+  1. If `pdf_files` is non-empty, inspect the PDF directly to confirm whether visual equations exist or are genuinely absent.
+  2. When the paper snapshot genuinely lacks formula representations, per-item predictions, or recomputable raw data:
+     - Report `parse_status: "ok"` (material IS readable—never conflate missing formulas with a parse failure).
+     - Report `case_status: "partial"` (or the contract's allowed partial/insufficient status).
+     - Verify **only** explicitly reported indicators and conditions with source anchors.
+     - Mark dependent derivations and recalculations `not_computable` / `insufficient_evidence`, naming each exact missing item.
+     - **Hard ban**: NEVER reverse-engineer formulas from outputs or replace missing values with `0`.
 
-For every symbol—including indexed, compound, and Greek symbols—record its exact structure; role/definition only as supported by the paper; evidence anchor and short quote or precise location; unit and domain/range or `not reported`; provenance (`explicit in source`, `context-supported inference`, `standard notation only`, or `unknown`); and interpretation-affecting ambiguity.
+### Step 3: Auditable Step-by-Step Derivations
 
-Distinguish a paper definition from context inference and general domain knowledge. Domain knowledge may explain a convention only when labeled as such; do not present it as the paper's definition. If a symbol is undefined in the supplied evidence, say so rather than guessing its meaning, value, unit, or range.
+For each requested derivation or relationship:
+1. Classify as `(a) author-stated`, `(b) independently derived from source equations`, or `(c) blocked / not derivable (insufficient_evidence)`.
+2. Record checkable steps (`before_expr` -> `operation_or_identity` -> `after_expr`) citing equation/paragraph dependencies.
+3. State all assumptions, approximations, boundary/initial conditions, domain restrictions (e.g., nonzero denominators, Kelvin temperature), and author-omitted steps.
 
-### 4. Explain derivations in checkable steps
+### Step 4: Deterministic Numerical, Unit & Symbolic Verification
 
-First classify each relationship as (a) explicitly stated by the authors, (b) an algebraic consequence independently derived from source equations, or (c) not derivable from available evidence. Cite the equation/paragraph dependencies for every step.
+For every computable numeric check, unit conversion, or algebraic derivation equivalence check, write `/app/work/calc_spec.json` and execute:
 
-For each step, show the before-expression, operation or identity, after-expression, and why the transformation is valid. State assumptions, approximations, boundary/initial conditions, domain restrictions, and conditions such as nonzero denominators. Flag omitted intermediate steps rather than implying the paper showed them. Never reverse-engineer a missing model equation from reported outcomes, expected trends, or a later prediction.
+```bash
+PYTHONDONTWRITEBYTECODE=1 python3 -B /skills/weekly-skill/scripts/verify_equation_calc.py \
+  --spec /app/work/calc_spec.json \
+  --out /app/work/calc_report.json
+```
 
-### 5. Recalculate only when the inputs exist
+Each item in `calc_spec.json` accepts `check_id`, `equation_id`, `expr` (Python math using `**`), `variables` (`{name: {"value": <num_or_null>, "unit": "...", "anchor": "..."}}`), optional `unit_conversions`, `domain_checks`, `expected_value`, `expected_unit`, `expected_anchor`, `tolerance_rel`, and optional `symbolic_lhs`/`symbolic_rhs`.
+- Missing or `null` variables strictly emit `status: "not_computable"`, `reason: "insufficient_evidence"`, and `missing_variables`—never `0`.
+- On `discrepancy`, recheck transcription, units, rounding, `sign_mismatch`, and `order_of_magnitude_log10_ratio`; report both values transparently without forcing agreement.
+- Cite `sympy` ONLY when `symbolic_check.engine == "sympy"`.
 
-A numeric check is eligible only when the actual formula and all needed numeric values (including units and required conditions) are present in the supplied source. Cite each input value at its own anchor. Show unit conversion, substitution, intermediate arithmetic, rounding, result and dimensional check; state the valid range/conditions. Independently recompute with transparent arithmetic or an actually available tool and record what was used. Do not report a calculation as executed when only a symbolic expression was inspected.
+### Step 5: Assemble `/app/output/result.json` & Run Strict Audit Gate
 
-If any required datum, formula, prediction, or condition is absent, mark the affected check `not computable` / `insufficient_evidence`, name the exact missing item, and preserve any supported findings separately. Unknown is not zero. A reported metric and its stated conditions can be checked without claiming to have reproduced the underlying model or data.
+Write final `/app/output/result.json` preserving exact `case_id`, all `output_contract` fields/types, separate `parse_status` and `case_status`, full equation records (ID, anchor, LaTeX, variable table, derivation steps, calc outcome or `insufficient_evidence`), uncertainties, human handoff notes, and a concise `change_log`.
 
-### 6. Assemble the result and update status
+Then run the mandatory audit gate (omit `--calc-report` if no numeric/symbolic spec was run):
 
-Return the task's requested answer plus equation records with source anchors, variables, derivation, checks, uncertainty, and any requested change record. Each formula record should make it possible to retrace the equation ID/location, source representation and complete LaTeX/structured form, symbol definitions and anchors, dependency equations and derivation steps, and numeric inputs/units/intermediate values/verification outcome—or why no calculation is possible.
+```bash
+PYTHONDONTWRITEBYTECODE=1 python3 -B /skills/weekly-skill/scripts/audit_equation_result.py \
+  --inventory /app/work/formula_inventory.json \
+  --result /app/output/result.json \
+  --calc-report /app/work/calc_report.json \
+  --strict
+```
 
-Use `parse_status` to describe material readability (`ok`, `partial`, `failed`) and `case_status` to describe contract completion (`completed`, `partial`, `blocked`, `failed`) when the contract permits or calls for them. Readable material with a missing requested equation can be `parse_status: ok` but `case_status: partial`; do not conflate source absence with a parsing failure. A missing formula does not prevent a narrower, explicitly requested fact check from being completed, but it blocks any dependent derivation or recalculation. Explain human handoff points.
-
-Record a short change log in an allowed field: what was initially inventoried, what evidence was added/checked, and what remains unresolved. Do not claim benchmark scores, baseline comparison, time savings, or performance improvement unless a real comparable evaluation was run and its evidence is available. The platform owns the fixed-case evaluation and whiteboard.
+Fix every reported error or warning and re-run until exit code `0`.
 
 ## Validation
 
-Before finalizing, check all applicable items and reflect actual results—not intentions—in the output:
+Confirm all applicable gates before finalizing:
 
-1. **Contract:** required original output fields and `case_id` remain present with correct types/shape; final files are in `/app/output`.
-2. **Source identity:** paper/version identified; source hierarchy followed; formula-index IDs reconciled with the primary article when possible.
-3. **Equation fidelity:** every requested term is accounted for; fractions, indexes, grouping, signs, operators, limits, labels and units match the source. Compare the full MathML subtree and rendered source where available. Resolve any mismatch or record it as uncertain.
-4. **Variable traceability:** each symbol has an anchor or is explicitly marked undefined/unreported; provenance labels distinguish source facts from inference.
-5. **Derivation audit:** every step has a dependency, operation and validity condition; assumptions and boundaries are explicit; no missing equation has been inferred from outputs.
-6. **Calculation audit:** values and units are source-anchored; conversions/intermediates/result are visible; dimensions and conditions are checked; absent inputs are not replaced by zero.
-7. **Status and uncertainty:** material readability and task completion are separately represented; partial/blocked reasons and manual follow-up are explicit; no unsupported certainty or execution claim remains.
+1. **Contract & cleanliness**: `audit_equation_result.py --strict` exits `0`; exact `case_id` and `output_contract` keys/types/enums match; zero placeholders (`TBD`, `TODO`, `<...>`, synthetic tokens).
+2. **Equation fidelity**: MathML `<mfrac>`, `<msub>`, `<msup>`, `<msubsup>`, `<msqrt>`, `<mroot>`, `<mover>`, `<munder>`, `<munderover>`, `<mfenced>`, and `<mtable>` are preserved in LaTeX; source IDs reconciled with `publisher-source.xml` or marked `unmatched`.
+3. **Variable provenance**: every symbol has an anchor or explicit `not reported`/`unknown` plus provenance label.
+4. **Calculation honesty**: numeric checks come from `verify_equation_calc.py` with anchored inputs, units, intermediates, and discrepancies preserved; missing inputs/formulas remain `not_computable` / `insufficient_evidence`.
+5. **Status separation**: readable missing-formula cases report `parse_status: "ok"` and `case_status: "partial"`.
 
-## Failure modes and degradation
+## Failure Modes & 900s Degradation Order
 
 | Symptom | Cause | Action |
 |---|---|---|
-| Formula index has an ID but no resolvable article node | Partial export, mismatched version, or missing file | Record the ID and failed resolution; inspect the actual paper representation if supplied; otherwise mark reconstruction partial. |
-| XML is readable but MathML nesting is incomplete or malformed | Export corruption or clipped node | Preserve the raw fragment and anchor; do not repair by guessing; identify the missing structure. |
-| PDF glyph is unclear or OCR conflicts with XML | Scan artifact, glyph ambiguity, or source-version mismatch | Prefer verified primary-source evidence; compare page and XML; retain alternatives and consequences if unresolved. |
-| A symbol has no definition/unit/range | The paper does not report it in supplied evidence | Label it `not reported`/`unknown`; do not substitute a conventional meaning. |
-| Formula, prediction, or raw values are absent | Snapshot lacks evidence needed for derivation/recalculation | Verify only explicitly reported indicators/conditions with anchors; mark dependent work `insufficient_evidence` and the case `partial` when required. Never infer a formula or fill zero. |
-| Numeric result disagrees with the paper | Transcription, unit, rounding, condition, or version mismatch | Recheck source expression and inputs; show both records and discrepancy; do not force agreement. |
-| Required parser/render/calculation tool is unavailable | Runtime/tool permission or missing dependency | Continue with readable evidence if safe; do not claim tool output; mark affected check partial and identify the manual step. |
-| Time/request budget is running low | Runtime nearing limit | Keep the source inventory and partial contract-shaped result; prioritize equation fidelity, anchors and honest status; defer optional background explanation and secondary checks. |
+| Source formula ID unresolved in publisher XML | Partial export or ID mismatch | Check `reconciliation.method` (`mathml_fingerprint`/`container_id`); if still `unmatched`, record gap and verify via PDF/text. |
+| Malformed XML or clipped MathML node | Corrupted export | Inspect `xml_diagnostics`/`diagnostics`; retain raw fragment and anchor; never guess missing tokens. |
+| `missing_formula_branch: true` | Snapshot omits formulas/raw data | Confirm against any PDF; keep `parse_status: "ok"`, `case_status: "partial"`; verify anchored reported metrics only; mark dependent work `insufficient_evidence`. |
+| Missing variable or unit | Omitted by paper | Pass `value: null` to `verify_equation_calc.py`; preserve `not_computable`; never fill `0`. |
+| Computed value disagrees with paper | Sign, unit, rounding, or transcription error | Inspect `sign_mismatch` & `order_of_magnitude_log10_ratio`; report both values honestly. |
+| `sympy_not_installed` | Optional package absent | Never claim SymPy ran; provide step-by-step manual algebraic justification. |
 
-## Scope and dependencies
+### 900s / 64-Request Degradation Order
 
-No external package, network lookup, or author-specific file is required. Use only supplied paper evidence and tools actually available in the runtime. PDF rendering, OCR, and calculation tools are optional aids, not assumed dependencies. Do not access hidden benchmark answers or whiteboards. `references/audit-record-template.md` is a reusable blank checklist; `examples/minimal-call.md` is a synthetic demonstration only, never a fixed-case answer.
+- **0–120s**: Run `extract_mathml_formulas.py --bootstrap-output /app/output/result.json` so a valid, contract-shaped early partial result exists on disk.
+- **120–600s**: Complete LaTeX checks, variable provenance tables, derivation steps, and `verify_equation_calc.py` for requested equations.
+- **600–780s**: Write full `/app/output/result.json` and pass `audit_equation_result.py --strict`.
+- **>780s or <8 requests left**: Stop optional commentary; preserve verified equations, anchors, calc outcomes, honest `partial` status + handoff notes, and pass `audit_equation_result.py` before exit.
+
+## Resources & Scope
+
+- `scripts/extract_mathml_formulas.py`: pure-stdlib MathML->LaTeX parser, entity normalizer, publisher-XML cross-linker, symbol seeder, early bootstrapper.
+- `scripts/verify_equation_calc.py`: AST-whitelisted numeric/unit/domain evaluator with strict missing-variable guard and optional SymPy checker.
+- `scripts/audit_equation_result.py`: final contract, placeholder, structural-fidelity, status-separation, and anti-fabrication gate.
+- `references/audit-record-template.md`: blank reusable audit checklist.
+- `examples/minimal-call.md`: synthetic end-to-end CLI demonstration (never an official case answer).

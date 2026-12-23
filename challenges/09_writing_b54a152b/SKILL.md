@@ -1,109 +1,110 @@
 ---
 name: evidence-bounded-discussion-drafter
-description: Use when a researcher supplies study records, a source-classified discussion outline, and explicit style/length instructions and requests a complete editable discussion section grounded only in those materials. Not for literature search, fabricating or independently verifying results, converting outline questions into asserted study limitations, unsupported hedging, or producing a generic outline instead of the requested discussion.
+description: Drafts complete, directly editable scientific discussion prose strictly grounded in supplied study records and source-classified outlines while preventing unsupported defensive hedging and unverified-question-to-defect drift. Use when given research records (JSON/Markdown), a discussion outline, and style/length instructions to draft a Chinese or English discussion in natural-text or structured-contract mode. Not for web literature search, fabricating citations or results, converting outline questions into asserted limitations, adding generic caveats, or substituting an outline, JSON wrapper, or meta-table for requested prose.
 ---
 
 # Evidence-Bounded Discussion Drafter
 
-Draft a complete, editable discussion from the actual study evidence and the user's outline. State findings clearly within their supported conditions. Preserve real design limits, null findings, and author-specified uncertainty, but do not add vague caveats or turn an unverified question into a defect. Use only materials supplied for the current case; do not browse or rely on remembered literature.
+Draft a complete, editable scientific discussion strictly from the supplied study records and outline. State findings clearly within their supported conditions, retain real design boundaries, null findings, and evidence-backed limitations, and prevent unsupported defensive hedging or promotion of unverified outline questions into study defects. Use only supplied case materials; do not browse the web or cite unprovided external literature.
 
-## Harbor runtime contract — first action
+## Purpose & Delivery Mode Detection
 
-1. Read `/input/case.json`, `/input/task.md`, and enumerate/read all reachable files under `/input`. Read the actual `environment/resources.yaml` and any declared common task/output files if present. Inspect each actual research record, outline, source-status note, style/length instruction, and required deliverable. Do not infer contents from filenames or expected case labels. Record the exact `case_id`, the complete `output_contract` (all keys, paths, types, literals and enums), and the requested language, form, scope, word range, and output location.
-2. Preserve the original contract and `case_id` exactly. Write the real deliverable where the live contract specifies. The discussion body is the primary product: do not substitute an outline, plan, checklist, or commentary for requested prose. If a contract field cannot be filled from the inputs, preserve it and disclose the exact missing evidence instead of inventing a placeholder value. Do not add schema fields that a closed contract forbids.
-3. Use `/app/work` for input inventories and claim/evidence notes; use `/app/output` for the actual result and any required deliverable. After deterministic intake, create an honest partial result early when the contract permits, then update it. The platform records model/runtime/trace and performs the A/B evaluation; do not invent those records, scores, or gains.
-4. Follow the actual execution budget: at most 64 model requests, 900 seconds, and 16,384 tokens per response. If a source format/tool is unavailable, do not claim to have parsed or rendered it. State the exact limitation and downgrade the result status according to the contract.
+Check the delivery mode before drafting:
 
-## Scope and evidence classes
-
-Before drafting, classify every outline proposition and research-record item by its actual provenance:
-
-- **Established study fact/result:** directly present in the research record or referenced source with a usable anchor.
-- **Author interpretation:** a stated interpretation tied to an observation; retain its inferential strength and do not upgrade it to proof.
-- **Unverified question/possibility:** an explicit prompt for checking, missing variable, or speculative concern that has not been established as present in the study. It is not a factual limitation.
-- **Future recommendation:** a proposed follow-up or future design. Keep it future-facing; do not describe it as an existing defect or completed activity.
-- **Actual limitation/design boundary:** explicitly supported by the study design, record, or task materials. Preserve it, with its scope, but do not expand it.
-- **Missing/conflicting:** absent, unreadable, or inconsistent evidence. Keep it unresolved and route it to a human; do not guess or average conflicting sources.
-
-“Not reported” does not mean “did not happen,” “not applicable,” or “a known weakness.” An outline can contain a mixture of supported facts, questions, and recommendations. The evidence ledger must preserve those distinctions.
+1. **Natural-Text Mode (`output_mode == "natural_text"` or `output-requirements.md` specifies plain discussion prose / no JSON / no self-eval or source tables):**
+   - Your **final main response** MUST contain **ONLY** the complete, directly editable discussion prose.
+   - **Forbidden in the main response:** JSON wrappers (`{...}`), Markdown code fences (` ``` `), Harbor status keys (`case_id`, `parse_status`, `case_status`), assistant preambles ("以下是起草的正文："), word-count announcements ("共420字"), appended self-evaluation sections, source/evidence tables, claim ledgers, or change logs.
+   - Keep all working artifacts (`discussion_brief.json`, `draft.txt`, `audit_report.json`) strictly inside `/app/work/`.
+   - Treat word/character ranges (e.g., `350—500字`) as editorial targets — do not run repetitive terminal word-count loops or print counts.
+2. **Structured-Contract Mode (only when an explicit `output_contract` / schema / destination is declared without a natural-text override):**
+   - Preserve exact `case_id`, schema keys, enums, and declared path without adding forbidden keys; keep the embedded prose clean.
+3. **Default when unspecified:** `natural_text` (pure discussion prose only).
 
 ## Workflow
 
-### 1. Inventory and contract extraction
+Execute these four steps in order. Always run Python scripts with `PYTHONDONTWRITEBYTECODE=1 python3 -B` so zero bytecode files are created.
 
-Create `/app/work/input_inventory` with every input path, actual format, readability/parse method, and role. Identify the case's output contract and all task constraints before writing. Record missing, unreadable, contradictory, or unsupported inputs. Do not copy hidden scoring material or any fixed-case answer into this submission package.
+### Step 1: Deterministic Intake (`intake_discussion.py`)
 
-**Checkpoint:** every required output and the source of each relevant claim is in the work plan. Save a contract-compatible partial result early if writing will be lengthy.
+Locate the active case input directory (e.g., `/input` or the case folder declared in the task prompt / `environment/resources.yaml`) and run:
 
-### 2. Build a claim ledger before prose
+```bash
+PYTHONDONTWRITEBYTECODE=1 python3 -B /skills/weekly-skill/scripts/intake_discussion.py \
+  --input-dir <case_input_dir> \
+  --work-dir /app/work
+```
 
-For each candidate discussion claim, record:
+This writes `/app/work/discussion_brief.json` (file inventory with SHA-256 hashes, `output_mode`, language, editorial length target, locked empirical numeric facts, mandatory design boundaries, null findings, actual limitations, supplied citations, source-classified outline items, and gaps) and prints an actionable brief.
 
-| Field | What to capture |
-|---|---|
-| Claim ID | Stable local identifier, not a scientific fact |
-| Proposed statement | Faithful short description of what the outline asks to say |
-| Source class | One class from the evidence list above |
-| Source anchor | File plus page/section/record/table/figure/field actually inspected |
-| Supporting detail | Exact source value, condition, population, comparison, direction, denominator, or quote as applicable |
-| Boundary | What the evidence does not establish; uncertainty or scope restriction |
-| Intended paragraph role | Main finding, interpretation, limitation, implication, or future work |
-| Draft disposition | Include, qualify, reframe as open question/future work, or omit with reason |
+Always read the raw supplied `evidence.*` and `outline.*` files directly after intake so comparators, units, conditions, and author intent are captured verbatim.
 
-Do not label a possibility as an observed confounder or deficiency simply because it appears in the outline. If a question is useful but unresolved, either preserve it as an explicit question/future research direction when authorized by the task, or flag it for author confirmation. Do not dilute a supported result with generic “other factors may exist” language absent from the evidence.
+### Step 2: Classify Outline Provenance & Lock Boundaries (in `/app/work`)
 
-### 3. Map the discussion argument
+Verify every item in `discussion_brief.json -> outline_classification` against the raw records (see [claim-ledger.md](references/claim-ledger.md)):
 
-Use the case's requested style and scope; do not impose a universal paragraph template if the task specifies another. Typically, organize the body so that readers can find: (a) the principal supported finding and the conditions it applies to, (b) comparison with the provided evidence or literature only if those sources are actually available and inspected, (c) a bounded interpretation/mechanism where warranted, (d) actual limitations and negative findings, and (e) implications or future work that remain clearly prospective. Each paragraph must advance the task's argument; avoid repeating results at length or adding a defensive disclaimer after every claim.
+| Provenance Class | Rule | Drafting Action |
+|---|---|---|
+| `established_fact` | Verified in `evidence.*` | Include with exact values, intervals, units, comparators, and conditions |
+| `author_interpretation` | Stated mechanism/explanation tied to data | Match inferential strength to design; never upgrade to causal proof |
+| `unverified_question` | Speculative prompt ("会不会/是否/可能还有/check whether") or outline concern absent from `evidence.*` | **GUARDED:** Never assert as an existing defect, confounder, or limitation |
+| `future_recommendation` | Proposed next step or validation | Keep strictly prospective; never write as completed work or present defect |
+| `actual_limitation` | Design boundary or shortcoming backed by `evidence.*` | Preserve explicitly with exact scope; never expand into vague boilerplate |
+| `missing_or_conflict` | Missing/unreadable file or unresolved conflict | Do not guess or average; disclose the concrete gap honestly |
 
-Retain all required section elements and word range. If the input lacks necessary information for a requested paragraph, write only a source-supported bounded treatment and record the gap; do not fabricate an explanation to satisfy length or symmetry.
+Critical R1–R3 locks:
+- **Prevent defensive boilerplate (R1):** Never add unanchored caveats (`值得注意的是`, `需要指出的是`, `不可否认`, `一定程度上`, `某种程度上`, `可能存在其他未测因素`, `尚有待进一步研究证实`, `由于样本量有限`, `本研究存在若干局限`, `it should be noted that`, `to some extent`, `other unmeasured factors may`, `further studies are needed to confirm`, `due to limited sample size`, `several limitations remain`) unless that exact limitation is documented in `evidence.*`.
+- **Protect real boundaries & null results (R2):** Never drop documented design boundaries (non-randomized design, observational scope, scale-up/validation scope, statistical power / detectable effect range) or null/negative findings. Never turn non-significance into proof of equivalence unless an equivalence test is reported.
+- **Lock facts & inferential strength (R3):** Preserve exact point estimates, intervals (CI/SD/IQR/range), units, sample sizes, directions, and comparators. On non-randomized/observational designs, avoid causal verbs (`证明`, `证实`, `导致`, `引起`, `proves`, `causes`). Never invent external citations.
 
-### 4. Draft the complete editable discussion
+### Step 3: Draft Clean Prose to `/app/work/draft.txt`
 
-Write the requested body in the specified language, style, and length. Preserve the direction, size, unit, population, timepoint, comparator, and uncertainty of every result. Distinguish observed evidence from interpretation, hypothetical mechanisms, limitations, and recommendations. Keep causal language proportional to design. Do not change a null/negative result into support for the hypothesis, and do not infer a lack of effect from non-significance unless the evidence supports equivalence.
+Write cohesive, directly editable discussion prose in the requested language and editorial length range, saving the exact clean text to `/app/work/draft.txt`:
 
-Use only the supplied materials. If references are provided, retain their identities and attach them only to claims they actually support in the supplied evidence. Do not add citations from memory or imply a literature search was performed. Do not embed the private claim ledger or author self-evaluation into the discussion body unless the live task explicitly requests it as an output artifact.
+1. **Primary findings & conditions:** Open directly with observed results (exact estimates, intervals, units, comparators, conditions) — zero throat-clearing.
+2. **Bounded interpretation/mechanism:** Explain only evidence-supported mechanisms with design-proportional language.
+3. **Real boundaries & null findings:** State documented design limits, validation/scale bounds, power/effect ranges, and null findings concisely and specifically — no apologetic padding and no promoted unverified questions.
+4. **Prospective follow-up:** Close by connecting real boundaries to the author's planned next steps in future-facing language.
 
-### 5. Re-read the prose against the ledger
+### Step 4: Deterministic Audit (`audit_discussion.py`) & Final Delivery
 
-Review every sentence and ask:
+Run the R1–R4 auditor on `/app/work/draft.txt`:
 
-- Which claim-ledger item supports it?
-- Did any value, population, condition, comparison, timepoint, design, or qualifier change?
-- Did a question become an asserted limitation, or a proposal become completed work?
-- Did prose introduce a mechanism, confounder, citation, or implication not in the source?
-- Is a necessary negative finding or actual limitation preserved?
-- Is uncertainty specific and evidence-linked, rather than a generic apology or unsupported caveat?
-- Does the full discussion satisfy the requested length/style and remain directly editable?
+```bash
+PYTHONDONTWRITEBYTECODE=1 python3 -B /skills/weekly-skill/scripts/audit_discussion.py \
+  --brief /app/work/discussion_brief.json \
+  --draft /app/work/draft.txt \
+  --json-out /app/work/audit_report.json
+```
 
-Record evidence mapping, edits/change history, actual verification actions, open questions, and limitations in the runtime contract's allowed fields. If the contract requests only a discussion body, provide the body as required and keep execution metadata in platform/runtime channels rather than adding unauthorized text.
-
-### 6. Finalize status and deliverables
-
-Use `parse_status` for material readability (`ok`, `partial`, `failed`) and `case_status` for task completion (`completed`, `partial`, `blocked`, `failed`) only when supported by the live contract; do not invent fields or enums. A completed status requires the full requested discussion and contract outputs, with no unsupported factual statements. A partial status is appropriate when some sources are unavailable or requested claims cannot be grounded. A blocked status is appropriate when essential material, task identity, or contract is unavailable. Record exact unresolved items and the human decision needed.
+Inspect `/app/work/audit_report.json` and stdout:
+- Fix every `ERROR` (R1 unanchored hedging / promoted unverified question; R2 missing boundary / null finding / equivalence fallacy; R3 unanchored number / missing intervals / causal escalation / unsupplied citation; R4 JSON/code-fence/table/chatter/outline leakage or severe length mismatch) and review `WARN` items.
+- Re-run `audit_discussion.py` after edits until `status` is `PASS` (or justified `PASS_WITH_WARNINGS`).
+- **Final Delivery:**
+  - In `natural_text` mode: emit **ONLY** the audited text from `/app/work/draft.txt` as your final main response — nothing before or after it.
+  - In `structured_contract` mode: write the exact contract artifact with verified `case_id` and audited prose.
 
 ## Validation
 
-Before finalizing, check each item and record only actions actually performed:
+Confirm before final delivery (recording only checks actually executed in `/app/work/audit_report.json`):
 
-1. **Input/contract integrity:** exact case ID; complete contract preserved; every input reviewed or listed unreadable; required output locations and types followed.
-2. **Discussion completeness:** actual prose body present, in requested language/style/length, and includes all requested components; no outline-only substitution.
-3. **Evidence fidelity:** every empirical statement has an actual source anchor or is removed/qualified/flagged; outline provenance is not mistaken for study evidence.
-4. **Question/limitation boundary:** unverified questions remain unverified; only evidence-supported limitations are stated as actual limitations; recommendations remain prospective.
-5. **Numerical and design fidelity:** all values, units, sample sizes, comparison directions, design features, and negative findings match the supplied evidence.
-6. **Citation fidelity:** no invented or uninspected reference; each supplied citation remains attached only to its supported claim.
-7. **Argument strength:** no causal upgrade, unsupported mechanism, universal generalization, or generic defensive weakening; conclusions match design and evidence.
-8. **Change/status accuracy:** known omissions and unresolved decisions are visible; `parse_status` and `case_status` are distinct if allowed; no fake rendering, A/B gain, or platform score.
+1. **R1 Defensive-hedging prevention:** Zero unanchored boilerplate; zero `unverified_question` items promoted into study defects; zero prospective plans written as completed work.
+2. **R2 Necessary information & boundaries:** All documented design boundaries, validation/scale bounds, power/effect ranges, actual limitations, and null findings retained accurately.
+3. **R3 Fact & inferential fidelity:** All values, intervals, units, sample sizes, and directions match `evidence.*`; no fabricated numbers, causal escalation, or unsupplied citations.
+4. **R4 Delivery cleanliness:** Cohesive, editable prose matching language and editorial range; in `natural_text` mode, zero JSON, code fences, meta-tables, or chatter.
+5. **Reproducibility:** `/app/work/discussion_brief.json`, `/app/work/draft.txt`, and `/app/work/audit_report.json` saved cleanly with hashes and honest verdicts.
 
-## Failure modes and budget degradation
+## Failure Modes & 900s Degradation Order
 
-| Symptom | Action |
+| Failure Mode | Required Action |
 |---|---|
-| Outline contains a concern without evidence it occurred | Keep it as an unverified question/future research item only if authorized; otherwise flag it for confirmation. Never state it as an actual limitation. |
-| Research record and outline conflict | Preserve both sources with anchors, avoid choosing silently, and ask the author which account is authoritative. |
-| A key result lacks a denominator, unit, or condition | Do not repair from convention; state the specific gap and keep the claim partial or omit it. |
-| The source set contains no literature for a requested comparison | Do not cite from memory or search if the case forbids it; write a bounded result-centered discussion and flag the comparison gap. |
-| Only part of the input can be parsed | Use available evidence, identify exact files/sections not read, and set a contract-compatible partial/blocked status. |
-| Budget is nearly exhausted | Preserve the contract and partial result first; finish the core discussion and highest-risk evidence checks; defer optional stylistic polish. Never invent a complete limitations paragraph or claim unrun checks. |
+| Outline concern absent from `evidence.*` | Keep as `unverified_question`; never assert as a study limitation or confounder. |
+| Record vs. outline numeric/factual conflict | Anchor to `evidence.*`; disclose unresolved conflicts honestly instead of guessing. |
+| Missing, unreadable, or empty material | Record in `conflicts_and_gaps`; draft only supported scope and state exact gap without fabricating evidence. |
+| No external literature supplied | Stay strictly within supplied materials; never browse or cite from memory. |
+| Unexpected input schema breaks script | Inspect raw files directly, apply the six-class provenance and R1–R4 audit rules manually in `/app/work`, and deliver clean output matching `output_mode`. |
 
-The platform supplies fixed cases and performs A/B assessment. This package includes no official case outputs, private scoring anchors, or prewritten discussion answers. No internet access is required or authorized by this workflow.
+**900s / 64-turn Degradation Order:**
+1. **Tier 1 (Mandatory):** Run `intake_discussion.py` (or read raw `input.json`, `evidence.*`, `outline.md`) and lock numbers, intervals, design boundaries, null findings, and `unverified_question` guards.
+2. **Tier 2 (Mandatory):** Draft complete, clean prose to `/app/work/draft.txt` honoring `output_mode` and every core boundary.
+3. **Tier 3 (Mandatory):** Run `audit_discussion.py` once and resolve all `ERROR`-level R1–R4 findings before responding.
+4. **Tier 4 (Deferrable):** Minor stylistic polishing. Never skip boundary locks or emit JSON/meta-tables in `natural_text` mode under budget pressure.

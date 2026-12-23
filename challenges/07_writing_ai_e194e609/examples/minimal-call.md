@@ -1,23 +1,66 @@
-# Minimal invocation (interface example only)
+# Minimal Invocation & Contract Interface Example
 
-This file contains no official case content, manuscript passage, answer, citation, or platform result. Bracketed text is explanatory placeholder and must never be copied as a case answer.
+This file illustrates the deterministic workflow and output contract shape without containing any official case passage, answer, or benchmark score. Never copy explanatory text into `/app/output/result.json`.
 
-## Runtime inputs
+## Step 1: Deterministic OOXML Intake
 
-- `/input/case.json` and `/input/task.md` define the actual task and output contract.
-- `/input/` contains the real manuscript, supporting evidence, and tools/resources manifest, when supplied.
-- The agent must inspect the actual numbered yellow highlights and surrounding context. A text-only excerpt does not prove what was highlighted in the Word file.
+```bash
+PYTHONDONTWRITEBYTECODE=1 python3 -B /skills/weekly-skill/scripts/inspect_docx_targets.py \
+  --input-dir /input --work-dir /app/work
+```
 
-## Example request
+Outputs `/app/work/targets_manifest.json`, capturing:
+- discovered `case_id`, `.docx` SHA-256, `output_contract`, common/case instructions,
+- body paragraphs and tables (`w:tbl`) in exact document order,
+- yellow/colored highlights (`w:highlight` and `w:shd`),
+- native Word comments (`word/comments.xml` linked via `commentRangeStart`/`commentRangeEnd`/`commentReference`),
+- per-target read-only context (preceding/following 2 paragraphs) and locked tokens (numbers, citations, polarity/negation, modality/study status).
 
-> Apply the loaded fidelity-preserving rewrite Skill to the targets explicitly numbered and highlighted in this case. Read the original contract and all inputs first. Return one paste-ready replacement and one source-linked fidelity checklist for each assigned E-ID, without editing surrounding unnumbered paragraphs. Preserve facts, citations, study status, evidence relation, and claim strength; if a passage is already clear, keep it and explain why. Follow the exact live output schema.
+## Step 2: Output Contract Shape (`/app/output/result.json`)
 
-## Output outline (not JSON / not a result)
+Preserve the unified outer keys (`case_id`, `result`, `evidence`, `status`, `uncertainties`) plus any extra keys specified in the live case contract:
 
-- `case_id`: `[copy exact value from actual case]`
-- `result`: `[one replacement per assigned E-ID + matching fidelity checklist, in contract-required shape]`
-- `evidence`: `[actual manuscript/source anchors inspected for each target]`
-- `status`: `[actual contract-allowed value; explain incomplete target/tool/input]`
-- `uncertainties`: `[specific unresolved claims, marks, or source conflicts; do not invent a default]`
+```json
+{
+  "case_id": "<exact case_id from manifest>",
+  "status": "completed",
+  "result": {
+    "targets": [
+      {
+        "target_id": "E01",
+        "anchor": "para:12",
+        "action": "retained",
+        "replacement": "<paste-ready paragraph with zero meta-commentary>",
+        "fidelity_checklist": {
+          "anchor": "para:12",
+          "action": "retained",
+          "retention_reason": "<explicit reason when retained>",
+          "original_issue": "<diagnosed issue or why passage is already clear>",
+          "preserved_facts": "<locked facts, numbers, stages, exceptions>",
+          "citation_check": "<verified citations and claim attachment>",
+          "claim_strength_check": "<verified study status, modality, direction, bounds>",
+          "unresolved_items": []
+        }
+      }
+    ]
+  },
+  "evidence": {
+    "docx_path": "<actual inspected path>",
+    "docx_sha256": "<actual sha256>",
+    "targets_inspected": ["E01"]
+  },
+  "uncertainties": []
+}
+```
 
-The actual run may require other fields or a different nesting. Preserve those exactly. Never place this outline, placeholder text, or an official-case answer into the submitted Skill package.
+## Step 3: Mandatory Strict Fidelity Gate
+
+```bash
+PYTHONDONTWRITEBYTECODE=1 python3 -B /skills/weekly-skill/scripts/audit_rewrite.py \
+  --manifest /app/work/targets_manifest.json \
+  --result /app/output/result.json \
+  --output-report /app/work/audit_report.json \
+  --strict
+```
+
+Confirm exit code `0` (`"audit_passed": true`) before concluding.
