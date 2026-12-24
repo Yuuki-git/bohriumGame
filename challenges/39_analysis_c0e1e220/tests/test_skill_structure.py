@@ -1,5 +1,11 @@
 #!/usr/bin/env python3
-"""Structural checks for statistical-analysis guidance only; no case outputs."""
+"""Structural checks for statistical-analysis skill; no case outputs."""
+from __future__ import annotations
+
+import sys
+
+sys.dont_write_bytecode = True
+
 from pathlib import Path
 import unittest
 
@@ -17,22 +23,30 @@ class StatisticalSkillTests(unittest.TestCase):
         self.assertTrue(self.skill.startswith("---\nname: design-aware-statistical-analysis\n"))
         self.assertIn("\ndescription:", self.skill[:1800])
         self.assertIn("not for inventing records", self.skill[:1200])
-        for heading in ("## Workflow", "## Validation checklist", "## Failure modes"):
+        for heading in (
+            "## Runtime & Budget Discipline",
+            "## Workflow",
+            "## Validation",
+            "## Failure Modes & 900s Degradation Order",
+        ):
             self.assertIn(heading, self.skill)
-        for phrase in ("actual `output_contract`", "exact `case_id`", "`/app/work`", "honest partial output"):
+        for phrase in ("actual `output_contract`", "exact `case_id`", "`/app/work`", "inspect_stats_case.py", "stat_checks.py", "audit_stats_result.py"):
             self.assertIn(phrase, self.skill)
 
-    def test_design_assumptions_and_units_are_explicit(self):
+    def test_scripts_disable_bytecode(self):
+        for rel in ("scripts/inspect_stats_case.py", "scripts/stat_checks.py", "scripts/audit_stats_result.py"):
+            p = ROOT / rel
+            self.assertTrue(p.is_file(), f"Missing {rel}")
+            self.assertIn("sys.dont_write_bytecode = True", p.read_text(encoding="utf-8"))
+
+    def test_design_assumptions_and_effect_size_boundaries(self):
         for phrase in ("unit of observation", "paired", "clustered", "sentinel codes", "do not treat measurements as independent"):
+            self.assertIn(phrase, self.skill)
+        for phrase in ("effect size matched to design", "confidence interval", "not effect magnitude", "Do not turn a non-significant result into evidence of equivalence"):
             self.assertIn(phrase, self.skill)
         self.assertIn("Analysis population and target scope", self.ledger)
 
-    def test_effect_size_intervals_and_interpretation_boundaries(self):
-        for phrase in ("effect size matched to design", "confidence interval", "not effect magnitude", "Do not turn a non-significant result into evidence of equivalence"):
-            self.assertIn(phrase, self.skill)
-        self.assertIn("Statistical correctness depends on design", self.skill)
-
-    def test_no_performance_claim_or_github_link(self):
+    def test_no_performance_claim_and_github_url(self):
         self.assertIn("未运行官方固定案例", self.submission)
         self.assertIn("无准确率、效率或平台分数主张", self.submission)
         url_file = ROOT / "GITHUB_URL.txt"

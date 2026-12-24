@@ -1,93 +1,100 @@
 ---
 name: design-aware-statistical-analysis
-description: Perform bounded descriptive and inferential analysis on supplied scientific data with data-dictionary checks, assumption/design-aware methods, effect sizes, confidence intervals, reproducible code and contract-compliant evidence. Use for statistical analysis of provided datasets; not for inventing records, study design, sample-size plans, clinical decisions, or unsupported causal claims.
+description: Perform bounded, deterministic descriptive and inferential statistical analysis on supplied scientific datasets (CSV/TSV/JSON/SQLite) with read-only intake profiling, assumption/design checks, code-computed test statistics, effect sizes, confidence intervals, multiplicity adjustments, and strict output-contract auditing. Use for statistical analysis and result interpretation of provided datasets; not for inventing records, study design, sample-size/power planning, manuscript writing, clinical decisions, or unsupported causal claims.
 ---
 
-# Design-aware statistical analysis
+# Design-Aware Statistical Analysis
 
-## Purpose and boundaries
+Analyze only the supplied, authorized dataset and answer the actual research question using methods compatible with the study design, variable scales, dependence structure, and sample size. Never compute statistics by hand in prose, treat missing/sentinel values as `0`, infer causation from association, or claim `"no effect/equivalence"` from a non-significant `p > alpha`.
 
-Analyze only the supplied, authorized dataset and answer the actual research question using methods compatible with the design, variables, dependencies, and sample structure. Preserve enough provenance for a second analyst to reproduce the computation. Report estimates with uncertainty and interpret them as narrowly as the study design allows.
+## Runtime & Budget Discipline
 
-Do not fabricate observations, units, metadata, assignment mechanisms, or completed experiments. Do not call a convenience sample representative without a sampling frame. Do not infer causality from association or an unrandomized comparison. Do not choose a test solely because a field is numeric or p-value desired. This Skill does not replace study design, power/sample-size planning, data cleaning outside the requested scope, publication writing, clinical judgment, or policy advice.
-
-## Runtime contract and data inventory
-
-1. Read `/input/case.json`, `/input/task.md`, and every supplied file, table, database, data dictionary, analysis note, output rubric, and permission statement. Preserve the exact `case_id` and the full actual `output_contract`, including nested keys, types, enums, and artifact requirements. The actual case/task/dataset version is authoritative; do not assume legacy examples or challenge labels describe the supplied data.
-2. Work under `/app/work`. After full inventory and contract extraction, save an honest partial output under `/app/output` in the actual contract shape, with explicit unknowns. Update it while checks run. Finalize `/app/output/result.json` only if compatible with the contract. Do not invent substitute fields/schema or fill unknown numeric results with defaults.
-3. Record dataset/table path or ID, version/source as supplied, row/column counts actually observed, field names/types, unit/meaning from supplied dictionary, missing-value codes, key/grain, filters, read errors, software/tool and version. Distinguish absent/null/empty/sentinel/structural-not-applicable. Do not modify source files. Use isolated temporary copies for SQLite or other tools that might write.
-4. If accessing SQLite, inspect schema/read-only first, keep the database untouched, parameterize queries, limit result volume, and record exact SQL/filters and tool version when used. Never assume a hidden table, field, or “gold” answer.
-5. The environment may provide statistical Python/R tools; use only the actual available stack allowed by task/tool instructions. Preserve script, seed, package versions, command, and output. Python invocations in this package's own tests use `PYTHONDONTWRITEBYTECODE=1 python -u -B ...`.
+- **Sandbox roots**: treat `/input` as strictly **read-only** (never modify source files; open SQLite with `?mode=ro` and `PRAGMA query_only = ON`); place scripts and working files in `/app/work`; write final deliverables and `/app/output/result.json` under `/app/output`.
+- **Zero bytecode**: always run Python with `PYTHONDONTWRITEBYTECODE=1 python3 -B`.
+- **Budget discipline**: operate within 64 requests, 900 seconds, and 16,384 tokens per response. Run deterministic intake first, persist an honest early checkpoint (`case_status="partial"` or `"blocked"`, never `"completed"` prematurely), execute calculations in reproducible scripts, and run strict auditing before finalizing.
+- **Ground truth & contract fidelity**: actual `/input/case.json`, `/input/task.md`, data dictionaries, and data files supersede generic labels or legacy baselines. Preserve the exact `case_id` and complete actual `output_contract` (every required key, nested type, enum, and artifact). Keep `parse_status`, computation status, and `case_status` distinct.
 
 ## Workflow
 
-### 1. Clarify target, design, and estimand
+### Step 1 — Deterministic Intake, Assumption Profiling & Early Checkpoint
 
-Translate the task into a specific question. Identify unit of observation, target population (if supplied), predictors/exposure, outcome, groups/comparator, timepoint, repeated/cluster structure, and intended estimand. Separate descriptive, associational, predictive, and causal aims. If key design facts are absent, state that an inferential method or causal interpretation cannot be justified and ask for clarification where possible.
+Immediately run the deterministic profiler before choosing any statistical test:
 
-Before analysis, verify the dataset grain and key; check whether rows are independent, paired, repeated, clustered, or nested using supplied metadata and visible identifiers. Do not infer randomization, blinding, sampling design, or temporal order from the outcome data alone.
+```bash
+PYTHONDONTWRITEBYTECODE=1 python3 -B /skills/weekly-skill/scripts/inspect_stats_case.py \
+  --input-dir /input --work-dir /app/work --init-output /app/output/result.json
+```
 
-### 2. Validate fields and analysis population
+1. Read `/input/case.json`, `/input/task.md`, any supplied data dictionary/notes, and `/app/work/stats_intake.json`.
+2. Inspect exact observed row/column counts, SQLite schemas, data types, unit hints, missingness rates, exact duplicate rows, suspected sentinel codes (e.g., `-999`), zero-variance columns, skewness/excess kurtosis/IQR outliers, low categorical cell counts (`< 5`), and repeated identifiers (`paired` / `repeated` / `clustered` structure).
+3. If critical inputs are missing or corrupt (`parse_status="failed"`), stop downstream inferential testing, keep `case_status="blocked"`, document exact blockers, and jump to Step 5.
+4. Clarify unit of observation, analysis population, primary estimand, and design (descriptive vs associational vs causal); never infer randomization or blinding from outcome data alone. Use `references/analysis-ledger.md` as a working aid in `/app/work` (never replacing `output_contract`).
 
-Apply the supplied dictionary and units. Check data types, allowed categories, duplicate keys, sentinel codes, missingness, impossible ranges only when the domain bounds are supplied, and relevant denominators. Preserve an explicit analysis-flow ledger: input rows → exclusions/filters → records with missing required fields → final analysis count, with reasons and source row identifiers where permitted.
+### Step 2 — Validate Analysis Population & Preserve Raw Data
 
-Do not silently drop duplicates, impute values, convert units, winsorize, or remove outliers. If the case requests these actions, define each rule before applying it, preserve original values, report counts and sensitivity implications, and retain a reversible mapping. Otherwise describe data-quality issues without changing the source. A statistical outlier is not automatically an invalid observation.
+1. Apply only explicit rules from the task/data dictionary. Keep missing, sentinel, censored, invalid, and true zero strictly distinct—never silently drop duplicates, impute missing values, convert units without confirmation, or delete statistical outliers.
+2. Record an explicit analysis-flow ledger: observed rows -> exclusions/filters -> missing required fields -> exact final denominators (`n` per group).
+3. If sensitivity checks (e.g., with vs without flagged outliers or duplicates) are warranted, report both raw and sensitivity results side-by-side without mutating `/input`.
 
-### 3. Summarize before testing
+### Step 3 — Descriptive Summaries & Design-Matched Statistical Computation
 
-Report counts and missingness by relevant group, units, and outcome scale. For approximately symmetric continuous data, consider mean and SD; for skewed/ordinal data, median and IQR; for categorical data, counts/denominators and proportions with an appropriate interval if requested. Show actual denominators and avoid presenting percentages without them. Respect clustering or repeated observations; do not treat measurements as independent rows when the design says otherwise.
+1. Report exact denominators, units, and distribution-matched summaries before testing: mean & SD (symmetric continuous), median & IQR (skewed/ordinal), counts/denominators & proportions (categorical).
+2. Select methods strictly matching outcome scale, group count, dependence (`do not treat measurements as independent` when paired/clustered/repeated), sample size, distribution/variance behavior, and cell counts:
+   - Two independent continuous groups: Welch's `t`-test + Mann-Whitney `U` sensitivity check, Cohen's `d` / Hedges' `g` / Cliff's delta, mean difference + 95% CI.
+   - Association between continuous/ordinal variables: Pearson `r` (with Fisher-`z` 95% CI & `R²`) + Spearman `rho`.
+   - 2×2 / contingency tables: Pearson chi-square when all expected counts `>= 5`; exact Fisher test when any expected count `< 5`; odds ratio (with 95% CI) and Cramér's `V`.
+   - Multiple comparisons: prespecify the test family and apply Bonferroni, Holm-Bonferroni, or Benjamini-Hochberg FDR adjustment (`p_adj >= p_raw`).
+   - Multi-group / regression / clustered models: write a reproducible script in `/app/work` using installed `scipy`/`statsmodels`/`pandas` (or stdlib), log model formula, reference levels, diagnostics, seeds, and package versions.
+3. For standard two-group, correlation, 2×2 contingency, and p-value adjustment calculations, run the built-in deterministic helper directly:
+   ```bash
+   PYTHONDONTWRITEBYTECODE=1 python3 -B /skills/weekly-skill/scripts/stat_checks.py \
+     --test two-group --csv /input/data.csv --value-col outcome --group-col group
+   PYTHONDONTWRITEBYTECODE=1 python3 -B /skills/weekly-skill/scripts/stat_checks.py \
+     --test adjust --pvals 0.012,0.045,0.18
+   ```
 
-Visual summaries may help diagnose distributions or data issues. If making a chart, use the required design system and accessibility/visualization rules; if no plot is required, avoid extra charts. Never allow a plot or test to alter the analysis population silently.
+### Step 4 — Guarded Interpretation & Contract Assembly
 
-### 4. Select and run methods based on design and assumptions
+1. Pair every inferential test with effect size matched to design, direction, units, exact sample size/denominators, confidence interval level/method, and exact `p`-value (and adjusted `p`-value if applicable).
+2. Enforce interpretation boundaries:
+   - A `p`-value is not effect magnitude, probability the null is true, or proof of practical importance.
+   - **Do not turn a non-significant result into evidence of equivalence** or "proof of no effect" unless an explicit equivalence/non-inferiority test (e.g., TOST) was prespecified and run.
+   - Separate statistical significance from practical relevance and keep causal claims strictly bounded by actual study design.
+3. Assemble `/app/output/result.json` programmatically from verified script outputs with exact `case_id`, all `output_contract` keys/types/enums, explicit source provenance, honest `parse_status` vs `case_status`, and limitations/uncertainty.
 
-Choose a method from the research question, outcome scale, number of groups, paired/independent structure, sample sizes, distribution/variance behavior, missingness, and clustering. Before a parametric model/test, inspect the relevant residual/distribution and variance conditions; distinguish diagnostics from proof of assumptions. For small samples, report limited diagnostic power. If assumptions fail or evidence is insufficient, select a design-appropriate robust/nonparametric/exact method or report descriptive estimates without unsupported inference.
+### Step 5 — Strict Deterministic Audit
 
-When comparing groups, state the method, comparison, alternative/hypothesis if requested, sidedness, alpha only when supplied or explicitly chosen as an analysis convention, multiplicity handling, and missing-data handling. Use one prespecified primary analysis where the task allows; do not try many methods and report only a favorable result. Adjust multiple comparisons only when applicable and state the family and correction. For repeated/clustered data, use a compatible model or keep descriptive. Do not turn a non-significant result into evidence of equivalence or no effect.
+Before finalizing, always run the strict auditor and fix every hard error until `"ok": true`:
 
-### 5. Report estimates, effect sizes, intervals, and meaning
+```bash
+PYTHONDONTWRITEBYTECODE=1 python3 -B /skills/weekly-skill/scripts/audit_stats_result.py \
+  --intake /app/work/stats_intake.json --result /app/output/result.json --strict
+```
 
-For each requested estimate, provide scale/units, direction, denominator/sample size, effect size matched to design, and confidence interval level/method. Align interval and test/model assumptions; explain if an interval is approximate, bootstrap-based, or not estimable. A p-value is not effect magnitude, probability the null is true, or proof of practical importance. Interpret statistical and practical relevance separately and remain within the supported population, conditions, and design.
+## Minimal Synthetic Example
 
-If model estimates are requested, report formula/terms, reference categories, link/distribution, standard-error/CI method, convergence/diagnostics, and packages/versions as allowed. Do not present a fitted model as causal absent suitable identification assumptions and design evidence.
+**Synthetic input (illustrative only):** `/input/case.json` (`case_id="SYN-STAT-001"`), `/input/trial.csv` with 12 synthetic observations across `group` (`A`/`B`) and `score_units` (no randomization metadata supplied).
+**Execution:** Run `inspect_stats_case.py` -> confirm `n=6` per group, zero missing/duplicates, write early `partial` checkpoint -> run `stat_checks.py --test two-group` -> report Welch `t`, `df`, exact `p`, Mann-Whitney `U`, Hedges' `g`, mean difference + 95% CI, explicitly framed as an associational group comparison without causal claim -> pass `audit_stats_result.py --strict` with `"ok": true`.
 
-### 6. Handle conflicts, failures, and uncertainty
+## Validation
 
-Keep separate: data parse status, computation status, and scientific interpretation status. Report missing tables/columns, query errors, non-convergence, singularity, insufficient cell sizes, undefined intervals, failed diagnostics, and tool/version differences. Do not substitute zero for failure. If data values contradict the dictionary or task, preserve evidence, stop affected analyses, and ask for adjudication rather than guessing.
+- [ ] `inspect_stats_case.py` ran cleanly; actual `/input` files, SHA-256 hashes, SQLite schemas, missingness, sentinels, and `output_contract` are captured in `/app/work/stats_intake.json`.
+- [ ] All source files remain unmodified; SQLite opened read-only; analysis-flow denominators reconcile with profiled row counts.
+- [ ] Methods match outcome scale, design, and dependence; assumptions and small-sample/low-cell limits are documented.
+- [ ] Every reported test pairs exact `p`-value with effect size matched to design, confidence interval, units, and denominators; multiplicity adjustments satisfy `p_adj >= p_raw`.
+- [ ] `audit_stats_result.py --strict` exits `0` with `"ok": true`, `0` errors, zero placeholder leaks, valid `case_id`/`output_contract`, no math-bound or null-equivalence violations, and honest `parse_status` vs `case_status`.
 
-### 7. Validate and deliver
+## Failure Modes & 900s Degradation Order
 
-Use the actual output contract, exactly. Where permitted include inventory and analysis set, method/assumptions, counts/denominators, calculations/results, effect sizes and intervals, data transformations and reason, diagnostics, code/tool versions, uncertainty, change record, and human-review questions. Before finalizing verify row counts and group denominators against source; recompute key summaries independently or with an independent formula; check units/sign/direction and CI consistency; confirm results match the saved code/log; validate output schema; and state which requested analyses were not run and why.
-
-## Minimal use example (synthetic only)
-
-**Input:** A synthetic dataset has 12 independent observations split into two task-specified groups and a continuous outcome in arbitrary units. The task asks for a group comparison. No random assignment or population sampling information is provided.
-
-**Call:** “Inspect the data dictionary and design, report group counts and distributions, choose a method only if assumptions are supportable, report effect size and interval, and limit claims to the supplied comparison.”
-
-**Illustrative result:** “Group A (n=6) and Group B (n=6) differ by an estimated synthetic mean difference of X units with a stated 95% interval from a suitable method after diagnostics. This is a descriptive/associational comparison; the supplied materials do not establish randomization or causation.” No actual values are implied. This is a workflow illustration, not a case result.
-
-## Validation checklist
-
-- Actual source files, dictionary, contract, case ID, and software versions are identified.
-- Analysis population, row grain, key, units, denominators, missing-data and duplicate handling are explicit.
-- Method matches the outcome/design/dependence and assumptions are checked, qualified, or handled robustly.
-- Effect size and confidence interval align with method and scale; p-value is not overinterpreted.
-- Multiplicity, failed runs, diagnostics, and model limits are disclosed.
-- Input sources remain unchanged; code/logs reproduce key outputs; final schema is exact.
-
-## Failure modes
-
-| Situation | Required handling |
+| Failure Mode | Required Deterministic Handling |
 |---|---|
-| Dictionary, units, or design metadata missing | Do not guess semantics or design; limit to safe descriptive checks and identify required clarification. |
-| Sentinel and true zero may be conflated | Preserve raw values; do not recode until dictionary/owner confirms. |
-| Group sizes too small, empty cell, or non-convergence | Report actual counts/error; avoid invalid p-values or invented intervals; use descriptive output or appropriate exact method if justified. |
-| Repeated/clustered records | Do not use independent-sample formulas; model dependence or report descriptive results only. |
-| Multiple comparisons or analysis choice not prespecified | Report the family and correction; disclose exploratory status and avoid selective significance claims. |
-| Database/query failure | Distinguish failure from an empty result; retain SQL/filters and error without fabricating rows. |
-| Output/analysis budget is limited | Save valid partial result; prioritize data integrity, design match, primary estimate, uncertainty, and transparent unchecked items. |
+| Missing/corrupt CSV, JSON, or SQLite file | Record exact file/error, set `parse_status="failed"` or `"partial"` (`case_status="blocked"` if core inputs fail), never fabricate rows or claim `"completed"`. |
+| Missing dictionary, units, or design metadata | Limit to safe descriptive summaries, flag ambiguous units/design as blockers or limitations, avoid unsupported causal/inferential claims. |
+| Sentinel codes (`-999`, `NA`) vs true zero | Preserve raw values; flag in intake and sensitivity checks without silently recoding to `0`. |
+| Zero variance, small `n`, or expected cell `< 5` | Report exact counts/error; avoid invalid asymptotic `p`-values; use Fisher's exact test or descriptive reporting only. |
+| Repeated/clustered IDs detected | Do not apply independent-sample tests blindly; use paired/clustered models or keep descriptive and disclose dependence. |
+| Budget running low (`< 180s` or `< 8` reqs) | **Tier 1**: keep intake + primary code-computed descriptive & inferential stats with effect size/CI; **Tier 2**: freeze optional secondary/exploratory tests and list unfinished items in `limitations` with honest `case_status="partial"`; **Tier 3**: run `audit_stats_result.py --strict` to confirm valid contract before exit. |
 
-## Scope limits
+## Scope Limits
 
-Statistical correctness depends on design, measurement, and assumptions not always visible in the data. A computed p-value does not validate data provenance or causal identification. Human domain/statistical review is required for consequential inference, unverified units, ambiguous design, or high-stakes use.
+Statistical correctness depends on design, measurement, and assumptions not always visible in the data. A computed `p`-value does not validate data provenance or causal identification; human statistical/domain review remains required for consequential decisions.
