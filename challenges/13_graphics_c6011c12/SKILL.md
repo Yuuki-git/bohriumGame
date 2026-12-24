@@ -26,6 +26,19 @@ Only after this inventory, create a truthful partial status/checkpoint in `/app/
 
 ## Workflow
 
+### 0. Deterministic SVG Series Inspection & Vector Harmonization Path
+
+When the case supplies editable `.svg` figure series (`series_a.svg`, `series_b.svg`, `style.json`, `assets_map.json`, `terms.csv`, or vector asset SVGs), immediately inspect and deterministically harmonize them with the bundled pure-Python scripts before calling any raster image model:
+
+```bash
+PYTHONDONTWRITEBYTECODE=1 python3 -B /skills/weekly-skill/scripts/harmonize_svg_series.py \
+  --mode inspect --input-dir /input --work-dir /app/work
+PYTHONDONTWRITEBYTECODE=1 python3 -B /skills/weekly-skill/scripts/harmonize_svg_series.py \
+  --mode harmonize --input-dir /input --work-dir /app/work --output-dir /app/output
+```
+
+Use the vector script directly for editable SVG series (preserving exact group IDs, object counts, connector directions, `style.json` palette/fonts/stroke widths, and `terms.csv` canonical terms, plus PNG preview rendering when `pymupdf`/`cairosvg` is installed). Only invoke a raster image-edit model when the input requires raster artwork generation/editing.
+
 ### 1. Resolve identity and freeze science
 
 Build an asset-to-stage table before any generation. For every requested object/panel stage record: case asset ID/path, recognizable identity, intended scientific role, destination figure/panel, transformation allowed, and confidence. Separate scientific invariants from styling choices. Confirm exact object counts, relationships, arrow direction, labels, order, layout/orientation, and any mandatory text against the input.
@@ -76,6 +89,14 @@ Compare every generated figure to its original and the frozen inventory. Correct
 Write the reusable mapping and style config alongside the actual figure outputs in `/app/output`. Update `/app/output/result.json` using the exact contract keys, types, enumerations and required artifact paths. Preserve `case_id`; preserve the contract object verbatim wherever allowed by the contract. Record truthful status for every requested deliverable, source/tool provenance, unresolved mappings, and limitations. Do not claim completion because files were suggested, prompts were written, or tool calls were attempted. If only a subset was actually generated, mark the overall case partial/blocked according to the contract and enumerate missing outputs.
 
 ## Validation
+
+For editable SVG series, run the strict deterministic SVG & contract auditor until `"ok": true`:
+
+```bash
+PYTHONDONTWRITEBYTECODE=1 python3 -B /skills/weekly-skill/scripts/audit_svg_series.py \
+  --inventory /app/work/series_inventory.json --output-dir /app/output \
+  --result /app/output/result.json --strict
+```
 
 Run all checks that the contract/runtime can support and retain an honest per-check record:
 
