@@ -1,108 +1,84 @@
 ---
 name: evidence-grounded-experimental-result-interpretation
-description: Interpret supplied experimental measurements and logs as source-linked trends, anomalies, evidence-ranked cause candidates, and actionable checks while preserving units, batches, controls, thresholds, and uncertainty. Use for bounded result interpretation; not for inventing wet-lab data, causal conclusions without design, or replacing expert review.
+description: Interpret supplied experimental measurements, multi-sheet workbooks, curves, and device logs as source-linked trends, candidate anomalies, evidence-ranked cause hypotheses, and runnable verification checks via deterministic QC screening and strict contract auditing. Use for bounded experimental result interpretation; not for inventing wet-lab data, unsupported causal claims, silent outlier deletion, or replacing domain/safety review.
 ---
 
-# Evidence-grounded experimental result interpretation
+# Evidence-Grounded Experimental Result Interpretation
 
-## Purpose and boundaries
-
-Turn supplied measurements, curves, spectra, sample sheets, and equipment logs into a reproducible interpretation: (1) trend/interval; (2) anomaly records tied to exact row/sample/channel/batch/time; (3) ranked cause candidates with evidence for and against; (4) runnable verification actions; and (5) conditional next-experiment suggestions. Every judgment must be bounded by the actual assay, controls, units, batches, and supplied threshold source.
-
-Do not invent raw measurements, replicates, error bars, thresholds, missing controls, sample identities, or a cause. Do not treat a visual outlier as an invalid experiment. Correlation, coincidence, or a single abnormal trace does not establish mechanism or causation. This Skill does not replace experimental design, formal statistical review, safety/ethics approval, or domain expert interpretation.
+Turn supplied measurements, traces, workbooks, and logs into a reproducible five-part interpretation: (1) source-linked trends; (2) localized candidate anomalies; (3) evidence-ranked cause candidates (supporting + contrary/missing evidence); (4) executable verification checks; and (5) clearly **proposed** conditional follow-up experiments. Correlation, coincidence, or a single abnormal trace **does not establish mechanism or causation**.
 
 ## Runtime contract
 
-1. Read `/input/case.json`, `/input/task.md`, and every supplied measurement table, curve/graph, source workbook, MATLAB/script file, sample/batch map, device log, protocol, threshold definition, reference note, rubric, and output contract. Inspect actual sources; preserve exact `case_id` and full `output_contract` (all nested fields/types/enums/artifact requirements). Actual input version overrides a generic title or older placeholder.
-2. The concrete organizer inputs may include 197 raw bending traces plus original sample workbook/MATLAB; a new 5-split/2-estimator Iris computational experiment; and an alternative Cefixime primary workbook with 12 sheets plus its paper. These actual datasets are distinct and have different uncertainty limits. Use only the ones present in the current case; do not cross-use files, invent wet measurements, causes, replicates, or old expected labels. Preserve source units, method/threshold ambiguities.
-3. Work under `/app/work`. After full inventory and contract extraction, save an honest partial result under `/app/output` in the actual schema; update as checked. Final `/app/output/result.json` only if compatible with the exact contract. Do not add undocumented schema fields or fictional validation states.
-4. Keep originals read-only; capture hashes when permitted. Use authorized parsers/tools only and record version, command, page/range, code and extraction mode. Do not alter, upload, or expose restricted originals.
+1. **Read actual inputs first**: read `/input/case.json`, `/input/task.md`, and every supplied table, curve/trace, workbook (`.xlsx`), MATLAB script, sample/batch map, device log, threshold note, and `output_contract`. Preserve exact `case_id` and full `output_contract` (all nested fields, types, enums, and artifacts).
+2. **Respect concrete dataset modalities**: actual organizer inputs may include `197 raw bending traces` + original sample workbook/MATLAB, a `5-split/2-estimator Iris` computational experiment, or an alternative `Cefixime` 12-sheet primary workbook + paper. Keep case modalities strictly separate—computational folds/estimators are **not wet-lab replicates**, and 12 workbook sheets are not 12 independent experiments unless the source says so. Never cross-use files or invent wet measurements, causes, or replicates.
+3. **Read-only `/input` & zero bytecode**: treat `/input` as strictly read-only, place intermediate files in `/app/work`, write final outputs to `/app/output/result.json`, and run Python with `PYTHONDONTWRITEBYTECODE=1 python3 -B`.
+4. **Budget discipline**: within 64 requests / 900 seconds / 16,384 tokens, run deterministic screening in Step 1, save an honest early checkpoint (`partial`/`blocked`, never `"completed"` prematurely), and run strict auditing before finishing.
 
 ## Workflow
 
-### 1. Inventory the experimental context
+### Step 1 — Deterministic QC Screening, Workbook Profiling & Early Checkpoint
 
-Identify row/measurement grain, sample ID, batch/plate/channel/timepoint, unit, replicates, controls, device, protocol version, conditions, and missing/saturation flags only when supplied. Build a source map from each measurement to its original file/sheet/row/cell, curve trace/axis, instrument log entry, and sample/batch record. If a trace cannot be mapped to sample or condition, keep it unresolved rather than assign it by row order or proximity.
+Immediately run the deterministic screener over `/input`:
 
-Distinguish biological vs technical replicates only when the source defines them. Do not inflate n by treating timepoints, channels, repeated scans, or worksheet cells as independent samples. Keep case-specific experiment modalities separate; a computational benchmark's folds/estimators are not wet-lab replicates, and a workbook's 12 sheets are not 12 experiments unless the source says so.
+```bash
+PYTHONDONTWRITEBYTECODE=1 python3 -B /skills/weekly-skill/scripts/screen_experiment.py \
+  --input-dir /input --work-dir /app/work --init-output /app/output/result.json
+```
 
-### 2. Validate measurement and analysis definitions
+1. Inspect `/app/work/experiment_screen.json` covering all CSV/TSV, JSON, and multi-sheet `.xlsx` files, SHA-256 hashes, duplicate sample IDs, `<LOD`/`ND`/`OVR`/`NaN` censored/saturated values, per-group mean/SD/CV%, modified Z-score (MAD) & Tukey `1.5*IQR` outlier candidates, monotonic run-order drift (Spearman `rho`), and raw-vs-without-flagged sensitivity deltas.
+2. If critical inputs are missing or corrupt (`parse_status="failed"`), keep `case_status="blocked"`, report exact blockers, and jump to Step 5.
+3. Build a source map tying each measurement to file/sheet/row/cell/trace ID, batch/channel/timepoint, controls, and original units; keep unmapped traces unresolved rather than matching by row order.
 
-Read the unit, metric meaning, instrument range, preprocessing, baseline, control, and acceptance threshold. Keep original units and any converted field with formula/source. If the threshold is absent or conflicting, do not invent a numeric cutoff; describe the observed deviation and mark anomaly status unresolved/qualitative per contract.
+### Step 2 — Validate Thresholds, Controls & Preserve Raw vs Sensitivity Views
 
-Before trend/anomaly calculation, record exclusions, missingness, duplicates, saturated/out-of-range reads, and baseline. Preserve raw data. Use only task-authorized transformations. If a curve fit or trend statistic is requested, state model/formula, interval, fitting window, residual/check diagnostics, and version/seed. A trend statement must specify comparison window, baseline/control, magnitude/direction, and units.
+1. Use task-supplied QC limits and baselines first; if thresholds are absent or conflicting, **do not invent a numeric cutoff**—label statistical flags (IQR/MAD) explicitly as review candidates rather than invalid samples.
+2. Preserve raw values and report raw vs sensitivity-excluding-flagged metrics side-by-side; never silently delete outliers or recode `<LOD`/saturated bounds to `0`.
+3. State exact window, baseline/control, direction, magnitude, units, and method for every trend claim.
 
-### 3. Detect and localize anomalies conservatively
+### Step 3 — Rank Differential Cause Candidates & Design Executable Checks
 
-Use task/supplied thresholds first. If a statistical rule is explicitly requested, define the reference population, window, robust/statistical criterion, and multiple-testing handling; label the result as a candidate flag, not a causal explanation. Avoid thresholds learned from a mixture of batches if they mask batch shifts. Do not label an observation “bad” solely because it is extreme.
+Use `references/result-interpretation-ledger.md` as a working aid in `/app/work` (never replacing `output_contract`):
+1. Consider competing categories from supplied evidence only: (a) instrument/calibration/saturation artifact, (b) sample/batch/protocol deviation, (c) logging/unit/encoding error, and (d) genuine physical/biological or stochastic variability.
+2. For each candidate record supporting evidence + locator, contrary/missing diagnostic evidence, discriminating signature, bounded qualitative priority, and whether verification is non-destructive or needs remeasurement/approval. Never collapse multiple candidates into a single "proven" cause.
+3. Specify concrete verification actions (exact file/sheet/row/log field to inspect, calibration check, batch/control check) and clearly label all follow-up experiment suggestions as **proposed** and conditional on safety/ethics/resource approval.
 
-For each flagged item, report exact sample/row/measurement ID, batch/channel/timepoint, observed value/unit, comparison baseline, threshold source and value if present, deviation magnitude, and parse/measurement status. If row-to-sample mapping is uncertain, state so. For “no anomaly found,” name which metrics/ranges were checked and the criteria; it is not proof of validity.
+### Step 4 — Assemble Contract-Compliant Five-Part Output
 
-### 4. Rank possible causes using supporting and excluding evidence
+Deliver in the exact `output_contract` shape (covering Trend, Anomalies, Cause candidates, Verification, and Proposed next experiments as permitted) with exact `case_id`, source/sheet/row locators, raw-vs-sensitivity disclosure, honest `parse_status` vs `case_status`, and explicit uninspected-file/uncertainty notes.
 
-Create a candidate list from supplied evidence only: sample preparation, batch/material differences, instrument setting/calibration, saturation/limit, environmental/temperature/time drift, software/encoding, data-entry/transcription, or normal biological/technical variability where relevant. For every candidate, record:
+### Step 5 — Strict Deterministic Audit
 
-- supporting evidence and exact source locator;
-- evidence against or missing diagnostic signal;
-- what expected signature would discriminate it;
-- confidence/priority using contract vocabulary or clearly bounded local qualitative labels;
-- next verification step and whether it is non-destructive, requires remeasurement, or expert approval.
+Run the strict auditor and resolve every hard error until `"ok": true`:
 
-Do not collapse multiple candidates into one cause without evidence. Do not say “caused by” when data support only “consistent with.” Keep alternative and null explanations visible, especially normal variability and measurement/process error.
+```bash
+PYTHONDONTWRITEBYTECODE=1 python3 -B /skills/weekly-skill/scripts/audit_interpretation.py \
+  --screen /app/work/experiment_screen.json --result /app/output/result.json --strict
+```
 
-### 5. Give executable verification and next-experiment steps
+## Minimal Synthetic Example
 
-Write checks another person can actually perform: exact source file/row/column or log field to inspect; device status/calibration entry; sample/batch reconciliation; control and replicate comparison; or a bounded repeat test. Specify input, expected discriminating observation, and decision rule only when supplied/justified. If thresholds, equipment, or sample availability are missing, mark the step conditional and identify the owner/approval needed.
-
-Suggestions for follow-up work must be labelled **proposed**, not performed. Link each proposal to a particular uncertainty/cause candidate and avoid inventing cost/time/sample sizes. Any new test must remain within supplied safety/ethics approvals and protocol; do not direct work beyond authorization.
-
-### 6. Report in five bounded sections
-
-Where permitted by the contract, deliver:
-
-1. **Trend:** metric, time/range, baseline/control, units, direction, magnitude, and method.
-2. **Anomalies:** per-record flags, exact locations, thresholds/rationale, and unresolved mapping.
-3. **Cause candidates:** ranked list with evidence supporting and challenging each, not a single unverified cause.
-4. **Verification:** concrete data/log/control checks with expected discriminating observations.
-5. **Next experiments:** clearly proposed conditional changes, with evidence gap, boundaries, and required approvals.
-
-Keep parse status, analysis completion, anomaly adjudication, and case status separate using actual output enums. Include source/version, code, formula, tool, and change records in the slots the contract allows.
-
-### 7. Validate
-
-Confirm every trend value can be recomputed from cited inputs; units and row/sample mapping are intact; threshold source and analysis window are explicit; all flagged records are enumerated; no unsupported cause or population inference is asserted; controls, replicates, batches, and modalities are not conflated; each cause has contrary/missing evidence considered; proposed steps are not described as performed; output schema is exact; and all uninspected sheets/rows/pages/files are disclosed.
-
-## Minimal use example (synthetic only)
-
-**Input:** A synthetic instrument table has sample `SYN-04`, batch `SYN-B`, time `T2`, value `8.1 unit-X`; the task-supplied upper QC limit is `7.5 unit-X`. A device log shows an unrelated maintenance warning but no calibration result.
-
-**Call:** “Locate the row, compare only with the supplied threshold, state the deviation, rank plausible causes with both evidence and missing evidence, and give a check to discriminate them.”
-
-**Illustrative result:** “SYN-04/SYN-B/T2 is 0.6 unit-X above the supplied 7.5 limit; this is a threshold flag, not proof the sample is invalid. A maintenance warning is a cause candidate, but the log does not establish calibration failure. Verify calibration status and compare same-batch control/replicates before assigning cause. No new measurement is claimed.” Synthetic demonstration only; not an actual case result.
+**Synthetic input (illustrative only):** `/input/case.json` (`case_id="SYN-EXP-001"`), `/input/assay.csv` containing sample `SYN-04` (batch `B1`, value `8.1 unit-X`, supplied upper QC limit `7.5 unit-X`) and one `<LOD` blank reading.
+**Execution:** `screen_experiment.py` flags `SYN-04` and `<LOD` with raw-vs-sensitivity summary -> report `0.6 unit-X` threshold exceedance, rank calibration drift vs batch prep vs variability with missing-log evidence noted, propose a calibration check before remeasurement -> `audit_interpretation.py --strict` exits `0` with `"ok": true`.
 
 ## Validation checklist
 
-- All actual inputs and source versions are inventoried; sample/row/batch links are verified or explicitly uncertain.
-- Units, controls, thresholds, time windows, and preprocessing are source-based.
-- Trends and anomaly flags are reproducible and tied to exact raw-source locators.
-- Cause ranking includes support, counterevidence/missing evidence, and discriminating checks.
-- Wet vs computational experiment, replicates vs folds, and workbook sheets vs experiments are not conflated.
-- Follow-up work is marked proposed; no fabricated measurements, causes, approvals, or validation.
-- Full output contract and original case ID are preserved.
+- [ ] `screen_experiment.py` ran cleanly; all supplied files, workbook sheets, SHA-256 hashes, censored tokens, and candidate anomalies are captured in `/app/work/experiment_screen.json`.
+- [ ] Units, baselines, controls, and supplied thresholds are preserved; no invented numeric cutoffs or silent outlier deletions.
+- [ ] Wet vs computational experiments, replicates vs CV folds, and workbook sheets vs independent experiments are never conflated.
+- [ ] Every high-severity screened anomaly is accounted for with exact locators; cause candidates include supporting AND contrary/missing evidence; follow-up steps are explicitly marked **proposed**.
+- [ ] `audit_interpretation.py --strict` exits `0` with `"ok": true`, `0` errors, zero placeholder leaks, unchanged source hashes, exact `case_id`/`output_contract`, and honest `parse_status` vs `case_status`.
 
-## Failure modes
+## Failure modes & 900s Degradation Order
 
-| Situation | Required handling |
+| Situation | Required Deterministic Handling |
 |---|---|
-| Sample/batch mapping missing or ambiguous | Preserve record IDs and mark attribution unresolved; do not map by proximity. |
-| Units or threshold unclear | Keep raw value and unit ambiguity; do not apply an invented cutoff. |
-| Saturation or device range limit | Mark as censored/limited if source supports it; do not treat the displayed bound as the true value. |
-| Replicates/control absent | State which comparisons cannot be made; do not claim an anomaly or cause unsupported by baseline. |
-| Cause evidence conflicts | Present competing explanations and identify a discriminating check; do not force consensus. |
-| Curve/image OCR or extraction uncertain | Cite extraction source/page/trace; verify visually when available; flag uncertainty. |
-| Tool or file fails | Preserve last valid artifact, log exact failure, stop dependent analysis and return contract-valid partial output. |
-| Time budget limited | Prioritize source inventory, trend, exact anomaly locations, cause uncertainty, and next verification; list unfinished checks. |
+| Missing/corrupt CSV, JSON, or `.xlsx` workbook | Log exact file/error, set `parse_status="partial"`/`"failed"` (`case_status="blocked"` if core inputs fail), never fabricate rows or claim `"completed"`. |
+| Sample/batch mapping ambiguous | Preserve record IDs and mark attribution unresolved; do not map by proximity. |
+| Units or QC threshold missing | Retain raw values and unit ambiguity; do not invent a numeric cutoff. |
+| `<LOD` / saturation / overrange readings | Flag as censored/limited; never replace with `0` or treat display cap as true concentration. |
+| Missing controls or replicates | Disclose comparison limits; keep anomaly flags descriptive and avoid causal attribution. |
+| Budget running low (`< 180s` or `< 8` reqs) | **Tier 1**: keep screening inventory + primary trends + localized high-severity anomalies; **Tier 2**: keep top 2–3 competing causes + concrete checks, list uninspected sheets/traces under `limitations` with honest `case_status="partial"`; **Tier 3**: run `audit_interpretation.py --strict` before exit. |
 
-## Scope limits
+## Scope Limits
 
-Anomaly detection identifies review candidates; it does not validate instruments, samples, or scientific truth. Cause attribution requires design and confirmatory checks not always in the input. Human experimental, statistical, and safety review is required for consequential decisions.
+Anomaly screening flags review candidates; it does not prove sample invalidity or mechanism. Cause attribution and follow-up experiments require human experimental, statistical, and safety review.

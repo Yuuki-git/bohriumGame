@@ -1,5 +1,11 @@
 #!/usr/bin/env python3
-"""Structural checks for bounded experimental result interpretation guidance."""
+"""Structural checks for bounded experimental result interpretation skill."""
+from __future__ import annotations
+
+import sys
+
+sys.dont_write_bytecode = True
+
 from pathlib import Path
 import unittest
 
@@ -18,8 +24,12 @@ class ResultInterpretationTests(unittest.TestCase):
         self.assertIn("\ndescription:", self.skill[:1800])
         for heading in ("## Runtime contract", "## Workflow", "## Validation checklist", "## Failure modes"):
             self.assertIn(heading, self.skill)
-        for phrase in ("exact `case_id`", "full `output_contract`", "/app/work", "/app/output/result.json"):
+        for phrase in ("exact `case_id`", "full `output_contract`", "/app/work", "/app/output/result.json", "screen_experiment.py", "audit_interpretation.py"):
             self.assertIn(phrase, self.skill)
+        for rel in ("scripts/screen_experiment.py", "scripts/audit_interpretation.py"):
+            p = ROOT / rel
+            self.assertTrue(p.is_file(), f"Missing {rel}")
+            self.assertIn("sys.dont_write_bytecode = True", p.read_text(encoding="utf-8"))
 
     def test_source_provenance_and_anomaly_thresholds(self):
         for phrase in ("197 raw bending traces", "5-split/2-estimator Iris", "Cefixime", "do not invent a numeric cutoff"):
