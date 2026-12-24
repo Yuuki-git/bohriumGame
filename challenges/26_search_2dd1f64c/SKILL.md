@@ -36,6 +36,12 @@ Separate hard eligibility criteria from relevance or reading priority. Do not in
 
 ### 2. Inventory and preserve every candidate
 
+Run the deterministic read-only intake helper first to hash all `/input` files, extract exact `case_id` and `output_contract`, parse every supplied candidate record in original order, tag `abstract_available` vs `title_or_metadata_only`, surface exact-DOI vs title-overlap manual-review leads without dropping any entry, and write an honest early partial checkpoint:
+
+```sh
+PYTHONDONTWRITEBYTECODE=1 python3 -B /skills/weekly-skill/scripts/intake_screening_set.py /input --out /app/work/screening_intake.json --early-result /app/output/result.json
+```
+
 Create one ledger row for every supplied candidate or source record; keep the original order and identifier. Preserve exact title, author string, year/date semantics, DOI/other identifiers, document type, source name, source-record ID, abstract/text availability, and input location as provided. Represent absent, explicit null, empty, and unknown distinctly.
 
 Do not silently drop malformed records, duplicate-looking entries, preprints, corrections, retractions, or records with missing abstracts. Link possible same-work/version records as a candidate relationship and retain every original record. Automatically treat records as the same identity only when an exact stable identifier or explicit source relationship supports it. Similar title/author/year is a manual-review lead, not proof of identity. Never use citation counts as a relevance proxy.
@@ -85,7 +91,13 @@ Populate the actual output contract, preserving its structure and fields. Where 
 - finite coverage statement, parse and case status using only contract enums;
 - change record from the partial result and human-review handoff.
 
-Before finalizing, check every supplied record is accounted for exactly once or explicitly linked as an additional version/record; every quote exists in its cited source span; every exclusion has evidence; unresolved items remain unresolved; no external search or unsupported claim is implied; ranking does not collapse different scopes; and the output conforms to the full official schema. If the contract forbids a suggested field, omit it rather than adding keys.
+Before finalizing, run the deterministic contract, candidate-preservation, exclusion-evidence, and epistemic-boundary auditor until `"passed": true`:
+
+```sh
+PYTHONDONTWRITEBYTECODE=1 python3 -B /skills/weekly-skill/scripts/audit_screening_result.py --intake /app/work/screening_intake.json --result /app/output/result.json --strict
+```
+
+Check every supplied record is accounted for exactly once or explicitly linked as an additional version/record; every quote exists in its cited source span; every exclusion has evidence; unresolved items remain unresolved; no external search or unsupported claim is implied; ranking does not collapse different scopes; and the output conforms to the full official schema. If the contract forbids a suggested field, omit it rather than adding keys.
 
 ## Validation
 
