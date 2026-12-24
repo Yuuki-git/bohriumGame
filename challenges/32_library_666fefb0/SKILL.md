@@ -21,6 +21,17 @@ This Skill is for organizing an existing finite library, not discovering new lit
 
 ## Workflow
 
+### 0. Deterministic Inventory, Deduplication & Dry-Run Naming Plan
+
+Immediately run the read-only inventory & collision-safe planner before classifying or renaming anything:
+
+```bash
+PYTHONDONTWRITEBYTECODE=1 python3 -B /skills/weekly-skill/scripts/inventory_and_dedup.py \
+  --input-dir /input --work-dir /app/work --init-output /app/output/result.json
+```
+
+When the case explicitly authorizes staging organized copies into a separate output directory, re-run with `--apply-to /app/output/organized_library` to verify destination SHA-256 hashes and write a reversible rollback manifest without ever modifying `/input`.
+
 ### 1. Inventory and protect source identity
 
 Create one row per input record and per physical file, and keep the relationship between them explicit. Record stable input ID, original path/name, byte size/hash if safely measured, file type, source/permission, parser status, exact readable range, and every error. Do not assume a record and file are one-to-one: one paper may have several versions/files; a supplementary dataset may be linked to an article without being a duplicate.
@@ -77,6 +88,13 @@ Before finalizing, confirm all supplied records are accounted for; every assigne
 **Illustrative result:** “Record SYN-1: preprint, evidence from supplied document_type field; author and DOI missing. Second record: journal article per supplied field. Possible same-work/version relation based on title resemblance only; manual review, no merge. No file operation performed.” This is a synthetic workflow illustration, not an official answer or actual paper.
 
 ## Validation
+
+Before finalizing `/app/output/result.json`, run the strict deterministic auditor until `"ok": true`:
+
+```bash
+PYTHONDONTWRITEBYTECODE=1 python3 -B /skills/weekly-skill/scripts/audit_curation.py \
+  --plan /app/work/library_plan.json --result /app/output/result.json --strict
+```
 
 - Every record/file has an inventory row or a specific unreadable/permission error.
 - Every class and tag has a traceable source and criterion; uncertain records remain unresolved.
