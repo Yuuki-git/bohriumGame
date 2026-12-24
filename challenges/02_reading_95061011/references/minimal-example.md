@@ -1,25 +1,68 @@
-# Minimal invocation example (schematic)
+# Minimal Invocation Example (Schematic)
 
-This example documents the interface only. It contains no paper names, literature facts, test-case answers, benchmark scores, or fabricated findings.
+This reference illustrates the deterministic CLI workflow and content-free output outline only. It contains no real paper readings, test-case answers, or benchmark scores.
 
-## Input and call
+## 1. Runtime Script Invocation Sequence
 
-The platform provides the actual `/input/case.json`, `/input/task.md`, `/input/comparison-workorder.json`, and corpus files. Invoke the Skill with:
+At runtime, the platform mounts `/input/case.json`, `/input/task.md`, `/input/comparison-workorder.json` (when applicable), and all corpus files under `/input`.
 
-> Use Evidence-Aligned Paper Comparison on this case. Read the complete workorder and all supplied documents, build a common-field matrix with exact source_document_id and paragraph_id, test comparability of task, metric, units, material, pollutant and budget before quantitative synthesis, retain unreported/noncomparable conditions, and obey the actual output contract.
+### Step A — Ingest & Inventory Corpus
 
-## Output outline
+```bash
+PYTHONDONTWRITEBYTECODE=1 python3 -B /skills/weekly-skill/scripts/ingest_papers.py \
+  --input-dir /input --work-dir /app/work
+```
 
-The following is an outline, not a JSON instance and not a case result. Replace each bracketed instruction only with evidence from the current run; follow the actual contract even if its schema differs.
+Outputs created under `/app/work`:
+- `/app/work/corpus_manifest.json`: `case_id`, `output_contract_summary`, `overall_parse_status`, `papers[]` (`P01..PNN` with `source_document_id`, `parse_status`, `paragraph_id_source`, `valid_paragraph_ids`, captions, quantitative snippets), and `duplicate_candidates[]`.
+- `/app/work/extracted/<paper_id>_<source_document_id>.txt`: full per-paper text with explicit `[paragraph_id=... | page=... | section=... | lines=...]` headers.
 
-- `case_id`: exact identifier from the input.
-- Contract-required result fields: all required keys, exact types and allowed enum values.
-- `input_manifest`: every corpus item and its relevance/readability disposition.
-- `comparison_matrix`: shared field records, each with exact source document and paragraph IDs, raw value, any separate normalized value, locator and explicit missingness state.
-- `comparability_ledger`: pair and dimension decisions for task, metric, units, material, pollutant and budget, plus other task-relevant dimensions.
-- `synthesis`: bounded answer with claim-level anchors, separate agreement/disagreement, noncomparables and missing evidence.
-- `verification`: pass/fail/not-applicable checks with evidence or reason.
-- `uncertainty_and_limits`: parsing issues, unresolved conflicts, unsupported comparisons and human follow-up.
-- `status`: actual parse and task completion status, represented using the contract's permitted fields and enum values.
+### Step B — Build Comparison Matrix, Comparability Ledger & Bounded Synthesis
 
-Do not submit this outline as a completed result. The runtime result must contain actual readings from the supplied case or an honest partial/blocked status.
+Read `/app/work/corpus_manifest.json` and each `/app/work/extracted/*.txt` independently, align columns using `references/field-dictionary.md`, gate comparability on `task`, `metric`, `units`, `material`, `pollutant`, and `budget`, preserve noncomparable/unreported/conflicting evidence without false consensus, and write `/app/output/result.json` obeying `/input/case.json`'s exact `output_contract`.
+
+### Step C — Strict Deterministic Audit
+
+```bash
+PYTHONDONTWRITEBYTECODE=1 python3 -B /skills/weekly-skill/scripts/audit_synthesis.py \
+  --manifest /app/work/corpus_manifest.json \
+  --result /app/output/result.json --strict
+```
+
+The command returns JSON with `ok`, `summary`, `verification[]`, `errors[]`, and `warnings[]`, exiting `0` only when `error_count == 0`.
+
+## 2. Content-Free `result.json` Outline
+
+Always obey the current case's actual `output_contract` verbatim. When the contract permits a rich structured object, include these logical blocks (replace every description with verified evidence from the current run; never emit placeholder text):
+
+- `case_id`: verbatim string from `/input/case.json`.
+- `status`: `{ "parse_status": "ok | partial | failed", "case_status": "completed | partial | blocked | failed" }` (or top-level equivalents if required by contract).
+- `input_manifest`: every `P01..PNN` / `source_document_id`, `parse_status`, duplicate/version note, and inclusion/exclusion disposition with reason.
+- `comparison_matrix`: per-paper, per-field evidence records containing `paper_id`, `source_document_id`, `field_key`, `reported_value`, `reported_unit`, optional separate `normalized_value`/`normalized_unit`/`normalization_note`, exact `paragraph_id`, `locator`, `evidence_note`, and `extraction_status`.
+- `comparability_ledger`: pairwise decisions across `task`, `metric`, `units`, `material`, `pollutant`, `budget` (plus task-specific dimensions), citing anchored values from both papers and marking whether quantitative pooling is permitted or blocked.
+- `synthesis`: comparable-subset findings (with denominators and contributing paper IDs), conflict explanations with attribution categories, retained noncomparables/evidence gaps, and bounded conclusion.
+- `uncertainty_and_limits`: parse/OCR gaps, unresolved discrepancies, noncomparable exclusions, and human handoff items.
+- `verification`: deterministic check results copied from `audit_synthesis.py --strict`.
+
+## 3. Schematic `audit_synthesis.py` Report Shape
+
+```text
+{
+  "ok": true,
+  "strict": true,
+  "case_id": "<exact case_id from input>",
+  "summary": { "error_count": 0, "warning_count": 0, "papers_in_manifest": 3, "papers_readable": 3 },
+  "verification": [
+    { "check": "json_valid", "status": "pass", "detail": "..." },
+    { "check": "case_id_match", "status": "pass", "detail": "..." },
+    { "check": "output_contract_compliance", "status": "pass", "detail": "..." },
+    { "check": "placeholder_audit", "status": "pass", "detail": "..." },
+    { "check": "paper_coverage", "status": "pass", "detail": "..." },
+    { "check": "locator_traceability", "status": "pass", "detail": "..." },
+    { "check": "comparability_and_units", "status": "pass", "detail": "..." },
+    { "check": "status_consistency", "status": "pass", "detail": "..." }
+  ],
+  "errors": [],
+  "warnings": []
+}
+```

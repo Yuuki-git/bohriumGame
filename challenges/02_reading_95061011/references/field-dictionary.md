@@ -1,70 +1,76 @@
-# Shared field dictionary
+# Shared Field Dictionary & Audit Semantics
 
-Use this dictionary as the default schema. Add task-specific fields only when the workorder needs them, define them before extraction, and apply the same rule to every document. This is a schema, not a claim that any particular paper reports these fields.
+Use this dictionary as the default schema for multi-paper extraction and comparability assessment. Add workorder-specific fields only when needed, define each column once before reading across papers, and apply the exact same operational rule to every document.
 
-## Evidence record
+## 1. Evidence Record Schema
 
-Each field-level value is an evidence record with:
+Each evidence-bearing cell in the common-field comparison matrix should preserve:
 
-- `field_key`: stable lowercase identifier shared across the paper set.
-- `reported_value`: faithful source value/wording, or one explicit missingness label.
-- `reported_unit` and `operational_definition`: exactly as reported when applicable.
-- `normalized_value`, `normalized_unit`, `normalization_note`: optional; keep source values untouched and explain conversion/equivalence.
-- `source_document_id`: exact supplied identifier.
-- `paragraph_id`: exact source-native ID when available; otherwise a deterministic local ID explicitly marked derived.
-- `locator`: page and section, table/figure/equation, caption, or other available precise location.
-- `evidence_note`: short quotation or faithful locator note that lets a reviewer confirm the value.
-- `extraction_status`: one of the missingness labels below, or `reported`.
-- `uncertainty_note`: parsing ambiguity or interpretation boundary; omit only if none.
+- `paper_id`: deterministic corpus ID assigned by `scripts/ingest_papers.py` (`P01..PNN`).
+- `source_document_id`: exact supplied identifier from `comparison-workorder.json`, document metadata, or filename (recorded verbatim from `corpus_manifest.json`).
+- `field_key`: stable lowercase shared column name across all compared papers.
+- `reported_value`: faithful source value/wording, or `null` / explicit missingness token when absent. Never fill `0`, `"0"`, or `""` when `extraction_status` is missing.
+- `reported_unit` & `operational_definition`: exact source unit and metric/endpoint definition as stated by the authors.
+- `normalized_value`, `normalized_unit`, `normalization_note`: optional separate fields; never overwrite `reported_value` or `reported_unit`. Record the conversion formula or equivalence basis whenever normalizing.
+- `paragraph_id`: exact source-native `paragraph_id` when `paragraph_id_source` is `native`, or the deterministic manifest ID (`derived:p0001`, `derived:page01:p0001`, `derived:row0002`) explicitly marked as derived.
+- `locator`: page number plus section heading, table/figure/equation label, or line span from `/app/work/extracted/<paper_id>_*.txt`.
+- `evidence_note`: concise quotation or faithful factual note allowing rapid human spot-checking.
+- `extraction_status`: one of the six field-missingness tokens below.
+- `uncertainty_note`: parsing ambiguity, figure/table readability limit, or scope boundary (omit only when none).
 
-Never treat the record shape as permission to infer a value. If the output contract has a different schema, map the information into the contract without violating its required types or enums.
+If `/input/case.json` defines a strict `output_contract` with different field names or `additionalProperties: false`, map these semantics cleanly into the contract's allowed fields without injecting prohibited keys.
 
-## Common fields
+## 2. Common Fields
 
-| Field key | Shared meaning / extraction rule |
+| Field key | Shared operational definition / extraction rule |
 |---|---|
-| `document_identity` | Title, author list, year, DOI or repository identifier, and version, only as verifiable from the supplied source. Flag version differences; do not treat versions of one study as independent studies. |
-| `research_question` | Question/objective stated by the paper; preserve its scope rather than paraphrasing into the workorder's wording. |
-| `task` | The concrete research task or prediction/measurement target compared in the workorder. Record target, endpoint, and context; similar topical areas are not identical tasks. |
-| `material_or_population` | Material, organism, population, specimen, or study unit, with subtype/grade/strain where reported. Do not collapse distinct materials or populations into a generic label for pooling. |
-| `pollutant_or_target` | Pollutant, dye, chemical, class, target label, or other task-specific target, including identity/version/concentration when reported. Different dyes/targets remain distinct unless a justified equivalence is established. |
-| `data_or_sample` | Dataset/source, version, sample size, recruitment/source, inclusion criteria, train/validation/test split, and independence/dependence structure as applicable. Keep reported and derived counts separate. |
-| `method` | Model, intervention, assay, analytical method, or experimental protocol; capture version and distinguishing settings relevant to outcome. |
-| `comparator_or_baseline` | Exact control, baseline, comparator, reference method, and settings. A result without its comparator may not support a relative-effect claim. |
-| `conditions` | Outcome-relevant experimental or computational context: pH, temperature, duration, dose, instrument, preprocessing, hardware, environment, or other variables actually reported. |
-| `metric` | Metric name plus definition/formula, scale, direction (higher/lower is favorable), aggregation/averaging, threshold, and assessment split. Identical names alone do not establish equivalence. |
-| `result` | A specific endpoint's reported value, uncertainty/interval, sample or dataset, comparator, conditions and metric. Use separate records for distinct outcomes, timepoints, subgroups, or experiments. |
-| `budget` | What was expended or constrained—compute, wall-clock time, monetary cost, data, experimental resources, or other workorder-defined budget—plus units and measurement basis. If meaning or value is absent, mark it rather than guessing. |
-| `authors_conclusion` | Authors' explicit interpretation, clearly distinguished from measured result and this Skill's synthesis. |
-| `limitations` | Limitations explicitly reported by authors, plus separately labelled extraction or comparison limitations. Do not attribute reviewer/agent critique to authors. |
+| `document_identity` | Title, authors, year, DOI/identifier, and version strictly as verifiable from the supplied source. Flag duplicates or preprint/published versions flagged in `duplicate_candidates`; never count versions of one study as independent papers. |
+| `research_question` | Research objective stated in the paper; keep the paper's actual scope rather than rewriting it into the workorder wording. |
+| `task` | Concrete prediction, measurement, or experimental task and endpoint. Broad topical overlap does not imply task equivalence. |
+| `material_or_population` | Material, catalyst, adsorbent, organism, cohort, or specimen including subtype, doping/loading, or strain where reported. Never merge distinct materials into one generic label for pooling. |
+| `pollutant_or_target` | Target pollutant, dye, chemical species, class label, or analyte (plus initial concentration/identity when stated). Different dyes or pollutants remain strictly separate unless equivalence is established. |
+| `data_or_sample` | Dataset name and version, sample size (`n`/`N`), inclusion criteria, train/val/test split, or replicate/dependence structure. Separate reported counts from derived counts. |
+| `method` | Model, assay, synthesis protocol, or analytical procedure, capturing version and outcome-critical parameters. |
+| `comparator_or_baseline` | Exact control, baseline, or reference method and its settings. Relative improvements without a stated baseline cannot support superiority claims. |
+| `conditions` | Outcome-relevant experimental or computational conditions: pH, temperature, duration, dosage, irradiation power, preprocessing, hardware, or environment. |
+| `metric` | Metric label plus formula/definition, scale, favorable direction (higher/lower is better), averaging rule (macro/micro), threshold, and evaluation split. Identical names do not establish equivalence. |
+| `result` | Specific endpoint's reported value, uncertainty (`SD`, `SE`, `95% CI`, `IQR`), sample/dataset, comparator, conditions, and metric. Use separate records for distinct experiments, timepoints, or subgroups. |
+| `budget` | Resource constraint or expenditure (compute GPU-hours/FLOPs, wall-clock runtime, monetary cost, catalyst dosage, token/data budget, or workorder-defined budget) with unit and measurement basis. |
+| `authors_conclusion` | Authors' stated interpretation, strictly separated from measured observations and cross-paper synthesis. |
+| `limitations` | Limitations acknowledged by authors, separated from extraction or cross-paper comparison limits noted by the Agent. |
 
-## Missingness and comparison statuses
+## 3. Controlled Status Vocabularies
 
-### Field missingness
+### Field missingness (`extraction_status`)
 
-- `reported`: source directly reports a value at the cited location.
-- `not_reported`: reviewed relevant locations do not report the field; note which source sections were checked when useful.
-- `not_extractable`: field may be present, but the supplied rendering/parse is insufficient to recover it reliably.
-- `not_applicable`: field genuinely does not apply to this paper/experiment, with a brief reason.
-- `ambiguous`: source has multiple plausible readings or an unclear definition.
-- `conflicting`: locations or versions within the same source disagree; cite both.
+- `reported`: directly reported at the cited `paragraph_id` and `locator`.
+- `not_reported`: checked relevant sections do not report this field (state checked sections when helpful).
+- `not_extractable`: likely present in a figure, scanned page, or broken table, but not reliably recoverable from the supplied artifact.
+- `not_applicable`: genuinely does not apply to this study design or experiment (include brief reason).
+- `ambiguous`: multiple plausible interpretations or underspecified definition in source text.
+- `conflicting`: two locations inside the same paper (e.g., abstract vs table) disagree; cite both locators.
 
-Do not collapse these to a blank or zero. If the run's output contract has different allowed tokens, use those exact tokens and preserve the distinction in an allowed explanation field.
+### Pairwise comparability (`comparability_ledger`)
 
-### Pairwise comparability
+Assess every candidate pair across the six mandatory v2 dimensions—`task`, `metric`, `units`, `material`, `pollutant`, and `budget`—plus `dataset_or_sample`, `version_or_split`, `method_or_baseline`, `conditions`, and `time_horizon` as relevant:
 
-For each potentially comparable paper pair, assess each required dimension separately using:
+- `comparable`: aligned operational definitions and context, or a documented valid normalization.
+- `partially_comparable`: partial overlap requiring subgrouping or explicit qualification; state both matches and mismatches.
+- `non_comparable`: substantively different tasks, targets/dyes/pollutants, materials, datasets, metrics, or incompatible unit dimensions; never pool quantitatively.
+- `unreported`: at least one paper omits information needed to establish comparability.
+- `uncertain`: supplied evidence cannot resolve whether the definitions align.
 
-- `comparable`: same operational meaning and sufficiently aligned context, or a documented valid normalization.
-- `partially_comparable`: overlap exists but subgrouping/qualification is necessary; specify what matches and what does not.
-- `non_comparable`: substantively different definitions, targets, conditions, or populations prevent direct comparison.
-- `unreported`: one or both papers lack information needed for the decision.
-- `uncertain`: available evidence does not resolve whether they align.
+**Unit-dimension guard (enforced by `scripts/audit_synthesis.py`):** Direct numeric deltas, ratios, or pooled values across distinct physical unit dimensions (for example, percentage `%` vs mass concentration `mg/L`, adsorption mass capacity `mg/g` vs kinetic rate constant `min^-1`, mass concentration `mg/L` vs molar concentration `mM`, or monetary cost `USD` vs compute `GPU-hours`) fail strict audit unless an explicit valid conversion/normalization note is recorded or the pair is retained as `non_comparable`.
 
-Required v2 dimensions are `task`, `metric`, `units`, `material`, `pollutant`, and `budget`. Add `dataset_or_sample`, `version_or_split`, `method_or_baseline`, `conditions`, `time_horizon`, and outcome direction as needed. Record each paper's value and evidence anchor alongside each decision; do not assign one overall label without dimension-level reasons.
+### Cross-paper claim relations (`synthesis`)
 
-A pair is eligible for quantitative synthesis only if all central dimensions pass for the intended claim and the required compatible effect data are available. A partially comparable pair may support an explicitly limited subgroup/narrative comparison. Noncomparable, unreported, and uncertain cells remain visible and are excluded from an unsupported pooled estimate.
+- `consistent`: aligned outcomes across comparable studies support the same direction/conclusion.
+- `partly_consistent`: agreement holds only within an explicit subgroup or condition range.
+- `conflicting`: opposing findings across sufficiently aligned comparisons; must include anchored citations for both sides and an evidence-backed attribution category (`task/outcome`, `material/pollutant`, `dataset/split`, `method/baseline`, `conditions`, `metric/unit`, `budget`, `reporting_location`, or `unresolved`).
+- `not_comparable`: differences in target, metric, unit, material, pollutant, or protocol prevent direct claim comparison.
+- `insufficient_evidence`: missing, unextractable, or overly sparse evidence prevents a directional relation judgment.
 
-## Claim relation labels
+### Runtime statuses (`parse_status` vs `case_status`)
 
-Use `consistent` only when aligned outcomes support the same direction/interpretation. Use `partly_consistent` when only a defined subset or condition agrees. Use `conflicting` only for opposing evidence on sufficiently aligned claims; otherwise use `not_comparable`. Use `insufficient_evidence` when missing, ambiguous, unextractable, or too sparse evidence prevents a relation judgment. Explain the denominator and cite evidence for both support and disagreement.
+- `parse_status` (`ok` | `partial` | `failed`): reflects physical readability of `/input` corpus documents reported in `corpus_manifest.json`.
+- `case_status` (`completed` | `partial` | `blocked` | `failed`): reflects whether the multi-paper comparison task could be completed honestly. Multi-paper completion requires at least two readable relevant documents and zero unresolved hard audit errors.
