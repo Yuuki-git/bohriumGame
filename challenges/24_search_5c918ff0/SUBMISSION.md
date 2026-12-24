@@ -6,7 +6,7 @@
 
 ## 好作品
 
-`SKILL.md` 指导 Agent 先读取原始 case/task/全部输入并逐字保留官方 `output_contract`，再按源计划查询、记录原始响应哈希、映射字段、保守去重并保留逐字段来源和冲突。`scripts/query_plan.py` 生成透明查询计划，不发网络请求；`scripts/check_contract.py` 检查本地合并记录的来源、字段依据、冲突与重复状态。字段映射和本地接口说明见 `references/local-interface.md`。无官方 `output_contract` 时，本包明确标记本地接口为非官方。
+`SKILL.md` 指导 Agent 先运行 `scripts/intake_federated_case.py` 对 `/input` 原始响应计算 SHA-256、提取 `case_id` 与完整官方 `output_contract` 并生成保守的精确 DOI 重复组与人工复核候选，再按源计划查询（`scripts/query_plan.py`，不发网络请求）、映射字段、保守去重并保留逐字段来源和冲突，终稿前使用 `scripts/check_contract.py` 核验合并记录与契约。字段映射和本地接口说明见 `references/local-interface.md`。无官方 `output_contract` 时，本包明确标记本地接口为非官方。
 
 仅当实际输入包含明确授权的来源响应或案例资料时，才可按授权使用；本次本地检查未发现本题专属离线案例/数据包，因此没有预置真实结果或所谓官方 expected result。也不跨题包复用资料。
 
