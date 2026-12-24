@@ -1,107 +1,84 @@
 ---
 name: workorder-bound-data-cleaning-audit
-description: Clean supplied aggregate-table transcriptions only under a field dictionary, per-metric unit/QC rules, and explicit workorder, preserving raw values, row lineage, and validation. Use for bounded storage/encoding cleanup; not for raw-experiment analysis, statistical imputation, or population inference.
+description: Clean supplied published aggregate-table transcriptions only under a field dictionary, per-metric unit/QC rules, and explicit workorder using deterministic storage/encoding fault scanning, reversible lineage logging, and strict non-imputation auditing. Use for bounded storage/encoding cleanup; not for raw-experiment analysis, statistical imputation, or population inference.
 ---
 
-# Workorder-bound data cleaning and QC audit
+# Workorder-Bound Data Cleaning & QC Audit
 
-## Purpose and hard boundary
+Apply ONLY the cleaning actions explicitly requested by the case workorder and supported by the supplied data dictionary and `per-metric unit/QC rules`. Preserve raw inputs byte-for-byte along with every changed cell's raw token, rule ID, and rationale.
 
-Apply only the cleaning actions explicitly requested by the case workorder and supported by the supplied data dictionary and per-metric unit/QC rules. Preserve raw inputs and every changed cell, count, flag, rule ID, and reason so a reviewer can reproduce the cleaned table.
+The concrete case family uses transcriptions of **published aggregate tables** with injected storage/encoding faults. These are **not raw experiments**: **Do not infer population distributions**, sample-level statistics, or causal conclusions from aggregate transcriptions, and **Do not impute missing or invalid source values**. **There is no guaranteed `quality-gold.md`**—validate strictly from the live workorder, dictionary, per-metric rules, and source notes.
 
-The concrete case family may use transcriptions of **published aggregate tables** with deliberately injected storage/encoding faults. These are not raw experiments. Do not infer population distributions, sample-level statistics, sample size, uncertainty, or causal conclusions from aggregate transcriptions. Do not impute missing or invalid source values. Do not infer a defect merely because a cell looks unusual. There is no guaranteed `quality-gold.md`; do not assume or fabricate hidden truth labels. The actual table, dictionary, workorder, per-metric rules, source notes, and output contract are authoritative.
+## Runtime & Budget Discipline
 
-## Runtime contract
-
-1. Read `/input/case.json`, `/input/task.md`, and inventory every supplied table, transcription, dictionary, source citation, unit/QC rule, workorder, and output schema. Preserve the actual `case_id` and entire `output_contract` (nested fields, types, enums, paths, required artifacts). Current inputs supersede older placeholders and baselines.
-2. Work under `/app/work`. After inventory and schema extraction, save an honest partial result under `/app/output` using the exact actual contract. Update incrementally; finalize `/app/output/result.json` only if permitted by the contract. No invented local schema, expected answer, “quality-gold” file, or external baseline.
-3. Preserve source files byte-for-byte. Write transformed outputs only to a separate contract-authorized output location. Record source path/version/hash, table/sheet/row/column, parser/encoding, actual unit and rule source, and any permission or parse limits.
-4. Do not access the internet or unrelated datasets unless the current task explicitly authorizes them. Do not reuse older placeholder tables or change a task label to fit their contents. Do not expose credentials or access outside authorized roots.
+- **Sandbox roots**: treat `/input` as strictly **read-only** (never mutate source tables); place scripts, scans, and logs under `/app/work`; write final deliverables and `/app/output/result.json` under `/app/output`.
+- **Zero bytecode**: always run Python with `PYTHONDONTWRITEBYTECODE=1 python3 -B`.
+- **Budget discipline**: within 64 requests / 900 seconds / 16,384 tokens, run deterministic fault scanning in Step 1, save an honest early checkpoint (`partial`/`blocked`, never `"completed"` prematurely), execute reversible script-based cleaning, and run strict auditing before finalizing.
+- **Contract fidelity**: preserve the actual `case_id` and entire `output_contract` (all nested fields, types, enums, and required output table/log artifacts). Keep `parse_status`, cleaning completion, and `case_status` distinct.
 
 ## Workflow
 
-### 1. Reconcile the workorder and table structure
+### Step 1 — Deterministic Encoding/Storage Fault Scan & Early Checkpoint
 
-Before editing values, capture the requested deliverable, allowed operations, file types, table/sheet names, row/column counts, key fields, row grain, aggregation status, column meanings, encodings, delimiter, decimal mark, and exact source version. Read the data dictionary and explicit workorder in full. Record missing, extra, duplicated, unreadable, or mismatched inputs.
+Immediately scan `/input` before editing any cell:
 
-If the table is an aggregate transcription, preserve the publication/source locator for each metric and its aggregation level. Do not invent individual observations behind reported means, medians, counts, error bars, or rounded values. Preserve literal source values and representation, including signs, decimal precision, and censoring notation.
+```bash
+PYTHONDONTWRITEBYTECODE=1 python3 -B /skills/weekly-skill/scripts/scan_table_faults.py \
+  --input-dir /input --work-dir /app/work --init-output /app/output/result.json
+```
 
-### 2. Build field and metric rules
+1. Read `/input/case.json`, `/input/task.md`, data dictionary, explicit workorder, per-metric unit/QC rules, and `/app/work/cleaning_scan.json`.
+2. Inspect exact encoding diagnostics (`UTF-8 BOM`, non-UTF-8 fallback, mojibake), cell-level storage faults (Unicode minus `−`/`–`, comma decimal `1 234,5`, NBSP/thin-space, fullwidth digits, `U+00B5` micro sign, embedded units, leading/trailing whitespace), exact vs near-duplicate rows, and missing/censored/sentinel counts.
+3. If critical inputs are missing or unreadable (`parse_status="failed"`), stop cleaning, keep `case_status="blocked"`, report exact errors, and jump to Step 5.
 
-Create one rule record per affected field/metric with: source field, expected meaning/type, source unit, destination unit if explicitly specified, permitted conversion formula, QC lower/upper bound and inclusive/exclusive semantics, handling for missing/invalid values, source of rule, and expected validation. Never borrow bounds across metrics or assume units are compatible from similar names.
+### Step 2 — Compile Per-Metric Workorder Rules
 
-If a unit, QC rule, or conversion direction is absent or contradictory, do not clean that field by guess. Keep the original value, mark unresolved, and ask for clarification. Do not infer or impute missing values. Do not treat “not measured,” “below detection,” “invalid parse,” and numeric zero as equivalent.
+Using `references/cleaning-ledger.md` as a working aid in `/app/work` (never replacing `output_contract`), build one `field-specific rule` per affected metric: expected type, source unit, authorized target unit/formula (if any), inclusive/exclusive QC bounds, missing/invalid handling, and rule source. Never borrow QC bounds across metrics; if a rule is missing or contradictory, keep the raw token untouched and mark unresolved.
 
-### 3. Detect and correct only authorized storage/encoding faults
+### Step 3 — Execute Reversible Script-Based Cleaning & Lineage Log
 
-Inspect for the specific error classes named in the task: encoding corruption, decimal/thousands separators, Unicode minus or micro symbols, whitespace, locale-specific numeric text, or other explicitly documented storage transformations. Keep the exact raw token and a proposed parse alongside the corrected value. A conversion is acceptable only if the parsed result is unambiguous and follows the workorder/dictionary; preserve numeric precision and original units unless explicit conversion is requested.
+Write and execute `/app/work/apply_cleaning.py` strictly applying authorized rules:
+1. Distinguish **parse/storage fault** (repaired per explicit rule), **QC flag** (flagged/retained/excluded strictly per workorder), **missing/invalid** (preserved unfilled, distinct from `0`), and **unresolved**.
+2. Retain each row's stable source row ID, exact `raw token`, corrected value, `rule_id`, normalization/formula, and reason in a reversible change log. Never silently delete rows, cap/winsorize, smooth, or impute missing cells.
+3. Write cleaned table(s) and change logs only to contract-authorized paths under `/app/output/`.
 
-Apply the stated QC rule per metric exactly. Distinguish:
+### Step 4 — Assemble Contract-Compliant Output
 
-- **parse/storage fault**: source representation is corrupted relative to a documented intended representation and an explicit repair rule exists;
-- **QC flag**: a parsed value falls outside an explicitly supplied rule; flag/retain/exclude only as the workorder directs;
-- **missing/invalid**: no defensible numeric value is available; preserve it and do not impute;
-- **unresolved**: evidence or rule is insufficient to decide.
+Assemble `/app/output/result.json` programmatically from `/app/work/cleaning_scan.json` and cleaning logs so every reported row count, missing count, fault count, and QC flag reconciles 1-to-1 with the actual cleaned file.
 
-Do not silently delete, cap, winsorize, smooth, interpolate, or replace out-of-range values. An extreme aggregate value is not, by itself, a storage fault. If a requested cleaning instruction conflicts with the source/dictionary/rule, stop that metric and mark the conflict.
+### Step 5 — Strict Deterministic Audit
 
-### 4. Preserve row lineage and change log
+Run the strict auditor (passing `--cleaned-csv` and `--source-table` when a cleaned CSV is produced) until `"ok": true`:
 
-Assign each source row a stable ID from an existing key or a documented row/sheet position plus source hash. For every output row, preserve its source ID and raw values. A field-level change record should contain: source locator, raw token, corrected/flagged value, rule ID, formula/normalization, reason, and action status. Do not collapse duplicate-looking rows unless the workorder supplies a key and explicit deduplication rule.
+```bash
+PYTHONDONTWRITEBYTECODE=1 python3 -B /skills/weekly-skill/scripts/audit_cleaning.py \
+  --scan /app/work/cleaning_scan.json --result /app/output/result.json \
+  [--cleaned-csv /app/output/cleaned.csv --source-table <raw.csv>] --strict
+```
 
-Never mutate the original. Record output file/table/hash and row counts. If a task authorizes exclusion, write excluded rows and reasons to a separate audit artifact so the source-to-output mapping remains complete.
+## Minimal Synthetic Example
 
-### 5. Validate against dictionary, rules, and source publication
+**Synthetic input (illustrative only):** `/input/table.csv` contains token `−1 234,5` for metric `SYN-M1` plus one `NA` cell; the explicit workorder authorizes Unicode-minus & comma-decimal repair and forbids imputation.
+**Execution:** `scan_table_faults.py` flags `unicode_minus_or_dash` and `comma_decimal_or_locale_space` -> script repairs `−1 234,5` -> `-1234.5` while leaving `NA` unfilled and logging `raw_token` + `rule_id` -> `audit_cleaning.py --cleaned-csv ... --strict` confirms row lineage, zero imputation, unchanged source SHA-256, and `"ok": true`.
 
-Run checks before and after changes:
+## Validation
 
-- every table, row, and metric is accounted for;
-- raw and cleaned values reconcile one-to-one by stable source ID;
-- each corrected value follows its exact field-specific rule and unit;
-- no missing/invalid value was filled;
-- QC flags and any exclusions match the workorder exactly;
-- aggregates are not reinterpreted as raw sample data;
-- row/column counts and precision are preserved unless an authorized operation changes them;
-- independent recalculation of each permitted conversion agrees within the stated rounding rule;
-- source input files remain unchanged;
-- all output artifacts and result fields match the official contract.
+- [ ] `scan_table_faults.py` ran cleanly; all `/input` files, SHA-256 hashes, encoding warnings, and cell faults are recorded in `/app/work/cleaning_scan.json`.
+- [ ] Every modification follows an explicit workorder + `field-specific rule` with preserved `raw token` and stable source row ID.
+- [ ] Zero missing/invalid cells were silently imputed or recoded to `0`; aggregate tables were never treated as raw experimental data.
+- [ ] `audit_cleaning.py --strict` exits `0` with `"ok": true`, `0` errors, unchanged input hashes, exact `case_id`/`output_contract`, zero placeholder leaks, and honest `parse_status` vs `case_status`.
 
-If source table text conflicts with transcription, retain both locators and record the exact discrepancy; do not silently “fix” toward a guessed intended answer. Human adjudication may be required.
+## Failure Modes & 900s Degradation Order
 
-### 6. Report only what is supported
-
-Use the actual contract. Where permitted report input inventory, dictionary and workorder version, field-rule matrix, exact cleaned output, per-cell/per-row change log, per-metric QC counts/flags, missing/invalid values left untouched, source reconciliation, parser/encoding, validation results, limitations, change record, and human questions. Distinguish parsing success from cleaning completion and validation status. Do not generate population-level statistical claims unless a separately authorized analysis and suitable raw data exist.
-
-## Minimal use example (synthetic only)
-
-**Input:** A fictional published aggregate table contains the text token `−1 234,5` for metric `SYN-M1`. The supplied dictionary says the source uses a Unicode minus and comma decimal; a case workorder gives an explicit conversion rule and says keep out-of-QC observations flagged, not excluded.
-
-**Call:** “Preserve the raw token and row ID, apply only the documented parse/conversion, compare against the metric-specific QC bounds, retain the value and flag if outside range, and do not infer sample-level data.”
-
-**Illustrative result:** “Raw `−1 234,5` retained; parsed value and unit recorded only if the explicit locale rule unambiguously defines it. QC outcome follows the supplied bound and is flagged/retained per workorder. No imputation or statistical inference performed.” This is a synthetic format illustration, not an actual case record or expected cleaning decision.
-
-## Validation checklist
-
-- Actual case ID, full contract, source version, workorder, dictionary, and per-metric rules were read.
-- Each row/metric remains traceable to original source and raw value.
-- Every transformation is explicitly authorized, reversible, and field-specific.
-- Missing/invalid values remain unfilled; QC outliers are handled only by workorder.
-- Aggregate tables are not treated as raw experimental observations.
-- Source files remain unchanged; output counts, units, precision, rules, and schema reconcile.
-
-## Failure modes
-
-| Situation | Required handling |
+| Situation | Required Deterministic Handling |
 |---|---|
-| No dictionary or explicit workorder | Inventory only; do not make semantic corrections or infer expected values. |
-| Ambiguous encoding/decimal/unit token | Preserve raw string and mark unresolved; request confirmation rather than guessing. |
-| Missing/invalid source value | Keep missing/invalid status; do not impute. |
-| QC rule missing or conflicting | Stop cleaning that metric; record conflict and human-review question. |
-| Aggregate value looks extreme | Flag only if a metric-specific QC rule requires it; do not treat it as a raw observation or infer a fault from extremeness alone. |
-| Row count or raw lineage breaks | Stop downstream handling, preserve original, and rebuild from the last validated artifact. |
-| No quality-gold file present | Do not assume one or report missing-gold failure; validate from actual workorder, dictionary, per-metric rules, and visible source evidence only. |
-| Time/tool budget limited | Save a contract-valid partial result, list unprocessed metrics/rows and exact blockers, and never represent them as passed. |
+| Missing dictionary or explicit workorder | Inventory and scan faults only; do not apply guessed semantic edits. |
+| Ambiguous encoding, decimal, or unit token | Preserve raw string, mark unresolved, and log human-review question. |
+| Missing/invalid source cell (`NA`, `<LOD`, `-`) | Preserve distinct from numeric `0`; never impute. |
+| Conflicting or missing QC rule | Halt cleaning for that metric and document the conflict explicitly. |
+| No `quality-gold.md` file present | Do not treat absence as an error; validate solely from workorder, dictionary, and visible evidence. |
+| Budget running low (`< 180s` or `< 8` reqs) | **Tier 1**: keep complete fault scan + authorized storage/encoding repairs + lineage log; **Tier 2**: leave remaining unchecked metrics untouched and list them under `limitations` with honest `case_status="partial"`; **Tier 3**: run `audit_cleaning.py --strict` before exit. |
 
-## Scope limits
+## Scope Limits
 
-This Skill performs bounded table-transcription cleanup, not raw-data statistical analysis, population inference, imputation, experimental interpretation, or publication fact correction. QC rules do not prove biological/physical validity. Human review is required for ambiguous source transcription, units, metric semantics, and consequential QC exceptions.
+This Skill performs bounded aggregate-table transcription cleanup, not raw-experiment statistical inference, imputation, or publication fact correction. Human review remains required for ambiguous transcriptions and consequential QC exceptions.

@@ -1,5 +1,11 @@
 #!/usr/bin/env python3
-"""Structural checks for the workorder-bound cleaning workflow only."""
+"""Structural checks for the workorder-bound cleaning workflow."""
+from __future__ import annotations
+
+import sys
+
+sys.dont_write_bytecode = True
+
 from pathlib import Path
 import unittest
 
@@ -20,6 +26,10 @@ class CleaningSkillTests(unittest.TestCase):
         self.assertIn("actual `case_id`", self.skill)
         self.assertIn("/app/work", self.skill)
         self.assertIn("/app/output/result.json", self.skill)
+        for rel in ("scripts/scan_table_faults.py", "scripts/audit_cleaning.py"):
+            p = ROOT / rel
+            self.assertTrue(p.is_file(), f"Missing {rel}")
+            self.assertIn("sys.dont_write_bytecode = True", p.read_text(encoding="utf-8"))
 
     def test_no_raw_data_inference_or_imputation(self):
         for phrase in ("published aggregate tables", "not raw experiments", "Do not infer population distributions", "Do not impute missing or invalid source values"):
