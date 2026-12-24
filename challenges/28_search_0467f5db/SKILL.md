@@ -37,6 +37,17 @@ If an expected artifact is absent, unreadable, or incomplete, state that precise
 
 ## Workflow
 
+### Step 0 — Deterministic Packet Intake & Frozen-Denominator Preview
+
+Immediately run the read-only packet intake & DOI/title matcher before computing coverage or attributing misses:
+
+```bash
+PYTHONDONTWRITEBYTECODE=1 python3 -B /skills/weekly-skill/scripts/audit_coverage_packet.py \
+  --input-dir /input --work-dir /app/work --init-output /app/output/result.json
+```
+
+Inspect `/app/work/coverage_intake.json` for SHA-256 hashes, `case_id`, `output_contract`, Crossref / Europe PMC / publisher responses, reference graph files, local import states, normalized DOI/title matches, and frozen-denominator cumulative gains (`|M_i| / |K|`, `N_i = M_i - M_{i-1}`).
+
 ### 1. Define and freeze the audit frame
 
 From the actual task, extract the research question, eligible publication types/population/topic, language/date limits, sources, query budget, baseline, unit of analysis, and requested output. Keep the requested scope distinct from any assumptions. Resolve unclear constraints from the actual input where possible; otherwise record the ambiguity and proceed conservatively.
@@ -113,7 +124,14 @@ Use only the actual contract's field names and shape. Where allowed, report scop
 
 ## Validation
 
-Use `references/coverage-ledger-template.md` as a blank run sheet and field checklist; adapt labels to the real input and output contract. The synthetic-only invariant check in `tests/test_coverage_invariants.py` is a local arithmetic illustration, not a case fixture or a claim about search performance. It requires only Python's standard library and can be run with `PYTHONDONTWRITEBYTECODE=1 python -u -B tests/test_coverage_invariants.py`.
+Before finalizing `/app/output/result.json`, run the strict deterministic verifier until `"ok": true`:
+
+```bash
+PYTHONDONTWRITEBYTECODE=1 python3 -B /skills/weekly-skill/scripts/verify_coverage_result.py \
+  --intake /app/work/coverage_intake.json --result /app/output/result.json --strict
+```
+
+Use `references/coverage-ledger-template.md` as a blank run sheet and field checklist; adapt labels to the real input and output contract. The synthetic-only checks in `tests/test_coverage_invariants.py` and `tests/test_coverage_toolkit.py` require only Python's standard library (`PYTHONDONTWRITEBYTECODE=1 python3 -B`).
 
 ## Failure modes and safe degradation
 
