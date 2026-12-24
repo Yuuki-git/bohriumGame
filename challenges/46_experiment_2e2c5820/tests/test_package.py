@@ -18,7 +18,7 @@ class PackageContractTests(unittest.TestCase):
         gh_lines = [line.strip() for line in github_path.read_text(encoding="utf-8").splitlines() if line.strip()]
         self.assertTrue(gh_lines[0].startswith("https://github.com/Yuuki-git/bohriumGame/tree/new/challenges/"))
         self.assertEqual(gh_lines[1], "SKILL.md")
-        allowed = {"SKILL.md", "SUBMISSION.md", "GITHUB_URL.txt", "feasibility-matrix.csv", "preflight.py", "tests"}
+        allowed = {"SKILL.md", "SUBMISSION.md", "GITHUB_URL.txt", "feasibility-matrix.csv", "preflight.py", "scripts", "tests"}
         for path in ROOT.rglob("*"):
             if path.is_dir():
                 continue

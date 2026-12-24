@@ -21,7 +21,11 @@ Evidence labels are mandatory and mutually distinguishable:
 
 ## Runtime contract — mandatory first actions
 
-1. Inspect **every file** under `/input` recursively, in stable path order, not just files whose names look relevant. Read `/input/case.json`, `/input/task.md`, all scientific materials, and all accompanying contracts/artifacts. List each path and its parse/read status in working notes. Never infer a source's contents from a filename, abstract snippet, metadata label, or domain tag. For PDF or image sources, inspect the actual pages with available parsing/rendering/OCR tools; identify pages not machine-readable and report those limitations. Use only installed/available tools; do not claim a tool ran if it did not.
+1. Run the deterministic read-only intake helper first to recursively inventory **every file** under `/input` with SHA-256 hashes, partition `scientific_source` vs `organizer_planning_contract` vs `prior_or_candidate_plan` vs `safety_ethics_or_rubric`, extract exact `case_id` and complete `output_contract`, index price/duration/domain/approval cues, and save an honest early partial checkpoint:
+   ```sh
+   PYTHONDONTWRITEBYTECODE=1 python3 -B /skills/weekly-skill/scripts/intake_experiment_case.py /input --out /app/work/plan_intake.json --early-result /app/output/result.json
+   ```
+   Then inspect **every file** under `/input` recursively, in stable path order, not just files whose names look relevant. Read `/input/case.json`, `/input/task.md`, all scientific materials, and all accompanying contracts/artifacts. List each path and its parse/read status in working notes. Never infer a source's contents from a filename, abstract snippet, metadata label, or domain tag. For PDF or image sources, inspect the actual pages with available parsing/rendering/OCR tools; identify pages not machine-readable and report those limitations. Use only installed/available tools; do not claim a tool ran if it did not.
 2. Read the complete `output_contract` from the actual case input. Record required filenames, keys, nesting, types, nullability, exact enum spellings, and hard constraints. Preserve `case_id` byte-for-byte/string-for-string as supplied. Do not translate, normalize, or replace IDs.
 3. Before drafting, create `/app/work` notes with an input inventory, a source/contract/assumption/approval ledger, and a contract checklist. Save an early **honest partial** `/app/output/result.json` only after the full output contract and original `case_id` are known, and only in a structure satisfying that contract. If the contract or `case_id` is missing/unreadable, do not fabricate a contract-shaped result or placeholder ID; report `blocked` via the permitted runtime channel and state why. Do not save outside `/app/work` or `/app/output`.
 4. Build final output against the exact contract, preserving every required field and value constraint. Include source locators, current status, uncertainties, and change/version records wherever the contract permits. If the contract prohibits extra fields, do not add them. If it allows a nested appendix, use the ledger/template described below. Validate JSON syntax and every contract field before finalizing. A partial result must remain truthful and contract-valid.
@@ -80,7 +84,14 @@ Status must be determined by the checks, not optimism. `completed` requires all 
 
 ## Deterministic checks and useful ledger
 
-Use `plan_ledger_template.json` as a blank, internal working ledger if compatible with the live output contract; it is a template, not a case answer. Keep exact output-contract JSON separate unless the contract explicitly permits embedding the ledger. Use `validate_plan_ledger.py` for finite-domain membership, three version-slot coverage, reference IDs, cost totals, time/person arithmetic, and dependency/critical-path arithmetic. A validator pass proves only structural/arithmetic consistency, not scientific correctness, source authenticity, safety, availability, or approval. Record all failed or unassessable checks; never make a validator appear to pass by deleting an unresolved field.
+Use `/skills/weekly-skill/plan_ledger_template.json` as a blank, internal working ledger if compatible with the live output contract; it is a template, not a case answer. Keep exact output-contract JSON separate unless the contract explicitly permits embedding the ledger. Run both deterministic validators before finalizing:
+
+```sh
+PYTHONDONTWRITEBYTECODE=1 python3 -B /skills/weekly-skill/validate_plan_ledger.py /app/work/plan_ledger.json
+PYTHONDONTWRITEBYTECODE=1 python3 -B /skills/weekly-skill/scripts/audit_plan_result.py --intake /app/work/plan_intake.json --result /app/output/result.json --ledger /app/work/plan_ledger.json --strict
+```
+
+`validate_plan_ledger.py` checks finite-domain membership, three version-slot coverage, reference IDs, cost totals, time/person arithmetic, and dependency/critical-path arithmetic; `scripts/audit_plan_result.py --strict` verifies exact `case_id`, literal `output_contract` compliance, zero placeholder leaks, `/input` SHA-256 immutability, `parse_status`/`case_status` coherence, and blocks unhedged claims of actual experimental execution, physical stock, confirmed booking, or granted approval. A validator pass proves only structural/arithmetic consistency, not scientific correctness, source authenticity, safety, availability, or approval. Record all failed or unassessable checks; never make a validator appear to pass by deleting an unresolved field.
 
 ### Minimum synthetic-only interface illustration
 
