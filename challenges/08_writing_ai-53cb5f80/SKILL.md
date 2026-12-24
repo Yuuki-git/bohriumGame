@@ -21,6 +21,12 @@ This is diagnosis and handling guidance only. Never produce replacement prose, e
 
 ### 1. Establish the authoritative candidate set
 
+First run the pure-stdlib OOXML Word (`.docx`) and candidate-list inspector to hash all `/input` files, extract exact `case_id` and `output_contract`, parse every Word paragraph, table, `<w:highlight>`/`<w:shd>` highlight span, native Word comment (`word/comments.xml` + `commentRangeStart`/`End`), tracked change, and lock-span cue, and anchor supplied candidate IDs with surrounding context windows:
+
+```sh
+PYTHONDONTWRITEBYTECODE=1 python3 -B /skills/weekly-skill/scripts/inspect_docx_candidates.py /input --out /app/work/triage_intake.json
+```
+
 Create a working inventory (under `/app/work` when available) containing each input candidate ID exactly as written, its candidate text/anchor, corresponding manuscript location, source-file/version, editable-range membership, lock status, and any source mismatch. Reconcile the list against the complete Word manuscript and author scope. The candidate list is the sole universe of verdicts; the Word manuscript and surrounding context are evidence, not permission to add candidates.
 
 For the fixed benchmark cases, use the case supplied at runtime and check expected coverage as a sanity check: C01 has 8 candidates, C02 has 8, and C03 has 12. The actual IDs and anchors in the input are authoritative; do not manufacture ID patterns or substitute a remembered list. P01 is public synthetic research material for development only, not a fixed-case answer key. Do not include P01 or fixed-case decisions in this package.
@@ -76,7 +82,13 @@ Before finalizing, verify all of the following against the actual files and cont
 7. **Case context:** C01 clinical scope/evidence boundaries; C02 results/limitations/measurement corroboration and observational inference; C03 proposition/ethics/theory/method/evidence boundaries were considered when relevant.
 8. **Truthful status:** all uncertainty and tool limitations are disclosed; no claim of completed parsing, highlight inspection, runtime validation, M02, fixed-case performance, platform evaluation, A/B score, or gain unless actually performed.
 
-A deterministic local validator may check JSON syntax, required outer keys, case ID, candidate IDs/coverage, and the exact binary enum. It must not infer verdicts from words, phrases, regex hits, or feature categories. Such structural checks do not replace semantic review or validation against the full runtime `output_contract`.
+Run the deterministic structural, immutability, placeholder, and anti-rewrite validator before finalizing (it checks structure/coverage/immutability/non-rewriting only and never infers verdicts from words, phrases, regex hits, or feature categories):
+
+```sh
+PYTHONDONTWRITEBYTECODE=1 python3 -B /skills/weekly-skill/scripts/validate_output.py /app/output/result.json --expected-case <CASE_ID> --expected-ids <ID1> <ID2> ... --intake /app/work/triage_intake.json
+```
+
+Such structural checks do not replace semantic review or validation against the full runtime `output_contract`.
 
 ## Failure modes and degradation
 

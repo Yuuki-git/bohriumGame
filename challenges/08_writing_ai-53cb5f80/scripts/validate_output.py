@@ -2,14 +2,81 @@
 """Deterministic output structure checks; never judges manuscript meaning."""
 
 import argparse
+import hashlib
 import json
+import re
 import sys
 from collections import Counter
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any, Iterable, Optional
+
+sys.dont_write_bytecode = True
 
 REQUIRED_OUTER_KEYS = {"case_id", "result", "evidence", "status", "uncertainties"}
 ALLOWED_VERDICTS = {"应修改", "应保留"}
+
+PLACEHOLDER_PATTERNS = [
+    re.compile(r"^(?:tbd|todo|fixme|placeholder|string|\.\.\.)\s*$", re.IGNORECASE),
+    re.compile(r"^<[^>]{1,80}>$"),
+    re.compile(r"^\{\{[^}]{1,80}\}\}$"),
+    re.compile(r"^(?:请填写|待补充|待填写|此处填写).*$"),
+]
+
+REWRITE_LEAK_RE = re.compile(
+    r"(?:建议改写为|可改写为|修改后的句子|替换为|改为)\s*[:：]\s*[“\"「][^”\"」]{12,}[”\"」]|"
+    r"\b(?:replace\s+with|rewritten\s+(?:sentence|version)|suggested\s+rewrite)\s*:\s*[\"'][^\"']{15,}[\"']",
+    re.IGNORECASE,
+)
+
+
+def _sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        for chunk in iter(lambda: f.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _has_placeholder(val: Any) -> bool:
+    if isinstance(val, str):
+        s = val.strip()
+        return any(p.match(s) for p in PLACEHOLDER_PATTERNS)
+    if isinstance(val, list):
+        return any(_has_placeholder(x) for x in val)
+    if isinstance(val, dict):
+        return any(_has_placeholder(v) for v in val.values())
+    return False
+
+
+def validate_with_intake(payload: dict[str, Any], intake: dict[str, Any], items_path: str) -> list[str]:
+    """Additional deterministic checks when triage_intake.json is supplied (no semantic judging)."""
+    errors: list[str] = []
+    # 1. Source immutability
+    inp_dir = Path(intake.get("input_dir") or "")
+    if inp_dir.exists():
+        for rec in intake.get("inventory") or []:
+            p = inp_dir / rec["rel_path"]
+            if not p.exists():
+                errors.append(f"source immutability failed: missing {rec['rel_path']}")
+            elif _sha256_file(p) != rec["sha256"]:
+                errors.append(f"source immutability failed: modified {rec['rel_path']}")
+    # 2. Placeholder leaks
+    if _has_placeholder(payload):
+        errors.append("placeholder leak detected (TBD/TODO/<...>/unfilled template string)")
+    # 3. Anti-rewrite prose leakage inside handling directions
+    try:
+        items = get_path(payload, items_path)
+    except (KeyError, ValueError):
+        items = []
+    if isinstance(items, list):
+        for idx, item in enumerate(items):
+            if not isinstance(item, dict):
+                continue
+            for k in ("handling_direction", "direction", "guidance", "action", "reason"):
+                v = item.get(k)
+                if isinstance(v, str) and REWRITE_LEAK_RE.search(v):
+                    errors.append(f"candidate entry {idx} ({item.get('candidate_id', '?')}): replacement rewrite prose detected in {k!r}")
+    return errors
 
 
 def get_path(value: Any, path: str) -> Any:
@@ -103,6 +170,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--id-key", default="candidate_id", help="Candidate ID field name")
     parser.add_argument("--verdict-key", default="verdict", help="Binary verdict field name")
+    parser.add_argument("--intake", type=Path, help="Optional triage_intake.json for immutability, placeholder, and anti-rewrite checks")
     args = parser.parse_args(argv)
 
     try:
@@ -119,6 +187,10 @@ def main(argv: list[str] | None = None) -> int:
         id_key=args.id_key,
         verdict_key=args.verdict_key,
     )
+    if args.intake is not None:
+        intake = json.loads(args.intake.read_text(encoding="utf-8"))
+        if isinstance(payload, dict):
+            errors.extend(validate_with_intake(payload, intake, args.items_path))
     if errors:
         for error in errors:
             print(f"FAIL: {error}")
