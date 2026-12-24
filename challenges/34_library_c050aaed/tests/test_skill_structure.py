@@ -1,5 +1,11 @@
 #!/usr/bin/env python3
-"""Structural tests for annotation curation guidance; no case records included."""
+"""Structural tests for annotation curation skill; no case records included."""
+from __future__ import annotations
+
+import sys
+
+sys.dont_write_bytecode = True
+
 from pathlib import Path
 import unittest
 
@@ -20,6 +26,10 @@ class AnnotationSkillTests(unittest.TestCase):
         self.assertIn("## Validation", self.skill)
         self.assertIn("## Failure modes", self.skill)
         self.assertIn("not for literature search", self.skill[:1200])
+        for rel in ("scripts/index_annotations.py", "scripts/audit_annotations.py"):
+            p = ROOT / rel
+            self.assertTrue(p.is_file(), f"Missing {rel}")
+            self.assertIn("sys.dont_write_bytecode = True", p.read_text(encoding="utf-8"))
 
     def test_annotation_anchor_and_type_color_are_preserved(self):
         for phrase in ("bounding box", "page number", "raw annotation text", "color (raw value", "native PDF annotation"):
