@@ -40,17 +40,24 @@ A conservative, traceable workflow for paper-extracted records. The deterministi
    - **Checkpoint:** actual output satisfies every exact contract field/type, preserves contract literals, and has no unsupported claims.
 7. **Finalize states.** Use `parse_status: ok` only when all required material was readable; use `partial` when some material could not be read and `failed` when parsing failed. Use `case_status: completed` only when contract fields are answered or explicitly handled under the contract, every emitted transformation is verified, and no required scientific decision is silently unresolved. Use `partial` for actionable unresolved rows/conflicts, `blocked` for absent/invalid essential input or an impossible contract, and `failed` for an unrecoverable execution failure. Report the reason and takeover point.
 
-### Deterministic helper
+### Deterministic helpers
 
-`/scripts/normalize_records.py` audits a JSON adapter in the schema in `README.md`; it does not read papers, verify quotations, guess rules, create the Harbor `result.json`, or make scientific merge decisions. Keep actual-case adapters and output outside the Skill directory.
+Three pure-stdlib offline helpers live under `/skills/weekly-skill/scripts/` (or `<skill_dir>/scripts/` locally):
 
-Run from the package root (or use its absolute path):
+1. **Read-only intake & early partial checkpoint** (inventories `/input` SHA-256, extracts exact `case_id` and `output_contract`, profiles CSV/TSV/XLSX/JSON tables and PDF page readability):
+   ```sh
+   PYTHONDONTWRITEBYTECODE=1 python3 -B /skills/weekly-skill/scripts/intake_paper_records.py /input --out /app/work/paper_intake.json --early-result /app/output/result.json
+   ```
+2. **Row-level normalization & duplicate/conflict auditor** (audits a JSON adapter in the schema in `README.md`; never merges, imputes, or guesses units):
+   ```sh
+   PYTHONDONTWRITEBYTECODE=1 python3 -B /skills/weekly-skill/scripts/normalize_records.py /app/work/records.json --rules /app/work/rules.json --output /app/work/cleaning_audit.json
+   ```
+3. **Final Harbor `result.json` contract & row-preservation auditor** (verifies exact `case_id`, literal `output_contract`, zero placeholder leaks, `/input` SHA-256 immutability, row-count and `record_origin` preservation, and status coherence):
+   ```sh
+   PYTHONDONTWRITEBYTECODE=1 python3 -B /skills/weekly-skill/scripts/audit_normalized_result.py --intake /app/work/paper_intake.json --result /app/output/result.json --cleaning-audit /app/work/cleaning_audit.json --strict
+   ```
 
-```sh
-PYTHONDONTWRITEBYTECODE=1 python -u -B scripts/normalize_records.py /app/work/records.json --rules /app/work/rules.json --output /app/work/cleaning_audit.json
-```
-
-The helper is offline and standard-library-only. A valid run writes a structured audit even when `case_status` is `partial` or `blocked`; inspect the status and pending items rather than treating exit code 0 as scientific approval. Default aliases are conservative examples; case-specific aliases and unit/number rules belong in an explicit work-copy rules JSON. No unit conversion is attempted by default.
+The helpers are offline and standard-library-only. A valid run writes a structured audit even when `case_status` is `partial` or `blocked`; inspect the status and pending items rather than treating exit code 0 as scientific approval. Default aliases in `/skills/weekly-skill/rules/default_rules.json` are conservative examples; case-specific aliases and unit/number rules belong in an explicit work-copy rules JSON. No unit conversion is attempted by default.
 
 ## Validation
 
