@@ -20,6 +20,17 @@ This Skill supports discovery and source checking, not patent drafting, infringe
 
 ## Workflow
 
+### 0. Deterministic Corpus Intake & Identifier Extraction
+
+Immediately run the read-only patent corpus intake helper before linking records or drafting claims:
+
+```bash
+PYTHONDONTWRITEBYTECODE=1 python3 -B /skills/weekly-skill/scripts/patent_corpus_intake.py \
+  --input-dir /input --work-dir /app/work --init-output /app/output/result.json
+```
+
+Inspect `/app/work/patent_intake.json` for SHA-256 hashes, `case_id`, `output_contract`, branch counts (patent records, USPTO facsimiles, technical comparison papers, official registers), raw publication/application/grant/priority numbers, DOIs, IPC/CPC codes, `official_legal_register_present`, and `ocr_boundary_warnings`.
+
 ### 1. Parse the task into separate evidence questions
 
 Extract the requested targets and boundaries: known patent identifiers, technical concept, jurisdictions, date range, patent versus non-patent literature, family definition if any, legal-status question/date, and permitted sources. Keep number-location queries separate from technical-topic queries and technical-paper searches. Do not copy one query unchanged across sources unless the task/source syntax supports that exact query.
@@ -61,6 +72,13 @@ For each source, record its license/access terms only to the extent supplied; do
 Populate the official `output_contract` exactly. Where permitted, include the question/scope, source inventory and authorization, query ledger, candidate records, typed source-supported links, identifier mappings, source-located claim/version excerpts, patent/non-patent separation, status evidence/date, failures and gaps, uncertainty, parse/case status, change record, and human-review needs.
 
 ## Validation
+
+Before finalizing `/app/output/result.json`, run the strict deterministic auditor until `"ok": true`:
+
+```bash
+PYTHONDONTWRITEBYTECODE=1 python3 -B /skills/weekly-skill/scripts/audit_patent_result.py \
+  --intake /app/work/patent_intake.json --result /app/output/result.json --strict
+```
 
 Before finalizing, verify:
 
