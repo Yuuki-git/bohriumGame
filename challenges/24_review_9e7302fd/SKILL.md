@@ -28,7 +28,13 @@ If any required runtime file, contract key, type, or status enum is absent or am
 
 ### 1. Establish source coverage and readability
 
-Create an input inventory (file, type, role, size/readability) and a task-to-source map. Read full supplied materials, not only abstracts or excerpts. For PDFs, inspect extracted text and page structure; render/OCR the affected pages when tables, figures, equations, columns, or scanned text are ambiguous. Use only installed tools listed by the runtime environment. Record tool/output limitations, unreadable pages, missing supplements, and OCR uncertainty. Do not state that a region was reviewed if it was not accessible.
+Run the deterministic read-only intake helper first to hash every `/input` file, extract exact `case_id` and `output_contract`, check PDF/DOCX/XLSX/text readability, and index verbatim printed statistical cues (`N`, `n/N`, `p`, `CI`, test statistics, named methods) **without performing any statistical reanalysis or p-value calculation**:
+
+```sh
+PYTHONDONTWRITEBYTECODE=1 python3 -B /skills/weekly-skill/scripts/extract_review_packet.py /input --out /app/work/review_intake.json --early-result /app/output/result.json
+```
+
+Review `/app/work/review_intake.json` alongside the full supplied materials—not only abstracts or excerpts. For PDFs with `low_text_pages` or ambiguous tables/figures/equations, render/OCR the affected pages using installed tools listed by the runtime environment. Record tool/output limitations, unreadable pages, missing supplements, and OCR uncertainty. Do not state that a region was reviewed if it was not accessible.
 
 Set `parse_status` from actual readability and coverage, independently of whether methodological problems exist. Record whether each required section/table/figure was available. Missing material means `unknown`/not assessable, not “no issue.”
 
@@ -70,7 +76,13 @@ Where required, compare values explicitly printed across text, tables, figures, 
 
 ### 7. Verify coverage, evidence, and output contract
 
-Before finalizing, maintain a verification ledger for every required facet and each finding. Use the contract's literal verification schema if one exists; otherwise include a compact ledger only in an allowed field. Confirm: (a) every required review facet is addressed or explicitly marked not assessable/not checked; (b) every source anchor exists in the accessible original; (c) every claim follows from its cited evidence; (d) finding kind, defect category, and severity are not conflated; (e) recommendations are not worded as errors; (f) no missing report is described as proof of non-performance; (g) actions are concrete; (h) all required contract keys/types/enums and `case_id` are preserved; (i) `parse_status` and `case_status` remain distinct where permitted. Unverified items and source conflicts must remain explicit.
+Before finalizing, run the deterministic contract, anchor, taxonomy, and epistemic-boundary auditor on `/app/output/result.json` and fix every error until `"passed": true`:
+
+```sh
+PYTHONDONTWRITEBYTECODE=1 python3 -B /skills/weekly-skill/scripts/audit_review_result.py --intake /app/work/review_intake.json --result /app/output/result.json --strict
+```
+
+The auditor checks exact `case_id`, literal `output_contract` compliance, zero placeholder leaks, `/input` SHA-256 immutability, `parse_status`/`case_status` coherence, source-file/page-bound anchor grounding, recommendation-vs-high-severity separation, actionability, and epistemic boundaries (blocking unauthorized editorial accept/reject verdicts, statistical recomputation claims, and absence-as-non-performance fallacies). Maintain a verification ledger for every required facet and each finding (using the contract's literal verification schema if one exists, or an allowed field). Confirm: (a) every required review facet is addressed or explicitly marked not assessable/not checked; (b) every source anchor exists in the accessible original; (c) every claim follows from its cited evidence; (d) finding kind, defect category, and severity are not conflated; (e) recommendations are not worded as errors; (f) no missing report is described as proof of non-performance; (g) actions are concrete; (h) all required contract keys/types/enums and `case_id` are preserved; (i) `parse_status` and `case_status` remain distinct where permitted. Unverified items and source conflicts must remain explicit.
 
 ### 8. Complete the requested deliverable, not an editorial verdict
 

@@ -22,6 +22,12 @@ This Skill does not establish absolute originality, certify patentability, repla
 
 ### 1. Make the idea testable before judging novelty
 
+First run the read-only deterministic intake helper to inventory every file under `/input` (with SHA-256 hashes), classify proposal/literature/search-trace/feasibility roles, tag evidence depth (`full_text` vs `abstract_or_metadata_only` vs `unreadable`), extract the exact `case_id` and complete `output_contract`, index proposal claim cues with hedging qualifiers, and write an honest early partial checkpoint:
+
+```sh
+PYTHONDONTWRITEBYTECODE=1 python3 -B /skills/weekly-skill/scripts/intake_topic_packet.py /input --out /app/work/topic_intake.json --early-result /app/output/result.json
+```
+
 Restate the supplied idea and split it into atomic, falsifiable research claims. Capture, when present: target/problem, system/population/material, intervention/method, comparator/baseline, outcome/metric, conditions/scale, expected result, and what observation would refute the hypothesis. Mark missing elements as underspecified rather than filling them from assumptions.
 
 Separate a research question from proposed method, expected result, contribution statement, and feasibility premise. Identify which claims are central and which are supporting. Preserve user qualifiers such as “may,” “under condition X,” or “in this subset.”
@@ -72,7 +78,13 @@ Each conclusion must be traceable to source passages or explicitly labelled as r
 
 ### 7. Validate
 
-Before finalizing, verify every factual comparison has an exact source and locator; citation contents were not inferred from metadata; each novelty statement is scoped to the actual supplied literature and recorded searches; feasibility assumptions are not silently promoted to facts; counterevidence is represented; no fabricated sample sizes, costs, tool outputs, or completed experiments appear; statuses/enums and all output fields match the actual contract; and unchecked materials are named.
+Before finalizing, run the deterministic contract, anti-overclaim, feasibility-discipline, and source-grounding auditor on `/app/output/result.json` and fix every error until `"passed": true`:
+
+```sh
+PYTHONDONTWRITEBYTECODE=1 python3 -B /skills/weekly-skill/scripts/audit_topic_assessment.py --intake /app/work/topic_intake.json --result /app/output/result.json --strict
+```
+
+The auditor enforces exact `case_id` and `output_contract` fidelity, zero placeholder leaks, `/input` SHA-256 immutability, `parse_status`/`case_status` coherence, anti-overclaim novelty guards (blocking unhedged `"globally first"` / `"unprecedented"` / `"proves no prior work exists"` claims from finite packets), source-file/page-bound anchor checks, novelty contribution-type visibility, and feasibility verification-step discipline. Also verify manually that every factual comparison has an exact source and locator; citation contents were not inferred from metadata; each novelty statement is scoped to the actual supplied literature and recorded searches; feasibility assumptions are not silently promoted to facts; counterevidence is represented; no fabricated sample sizes, costs, tool outputs, or completed experiments appear; statuses/enums and all output fields match the actual contract; and unchecked materials are named.
 
 ## Minimal use example (synthetic only)
 

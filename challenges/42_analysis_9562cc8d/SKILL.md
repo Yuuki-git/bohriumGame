@@ -23,6 +23,12 @@ Do not invent observations, statistics, units, group labels, uncertainty, signif
 
 ### 1. Confirm the data question and analysis provenance
 
+First run the read-only deterministic data and contract profiler on `/input` to compute source SHA-256 hashes, extract exact `case_id` and `output_contract`, profile CSV/TSV/XLSX/JSON/SQLite tables (row counts, missing/sentinel counts, duplicate rows, zero/negative values relevant to log scales, pre-aggregated vs raw grain), detect task export/DPI/backend hints, and write an honest early partial checkpoint:
+
+```sh
+PYTHONDONTWRITEBYTECODE=1 python3 -B /skills/weekly-skill/scripts/profile_plot_data.py /input --out /app/work/plot_data_profile.json --early-result /app/output/result.json
+```
+
 Restate the figure's intended comparison, trend, distribution, relationship, or composition. Identify the data grain (sample, subject, replicate, timepoint, specimen), population/scope, variables, units, exclusions, grouping, and uncertainty source. Establish whether observations are independent, paired, repeated, or aggregated using supplied metadata; do not infer study design from column names alone.
 
 Check for required data-quality work before plotting: missing/sentinel values, duplicated keys, invalid units, unexpected categories, nonnumeric parse errors, and query/filter results. Apply only explicit cleaning/analysis instructions; preserve original fields and report row counts before/after any authorized filtering. If raw row-level data are unavailable and only aggregates exist, plot those aggregates and state what cannot be reconstructed; never invent sample-level points.
@@ -70,7 +76,13 @@ Export both editable source and required figure artifact(s). Reopen/parse the ex
 
 Create a mapping from each plotted series/group/summary to source field, filters, aggregation, and any computed value. Verify plotted values against a small independent calculation or direct table check, without inventing expected values. If there are multiple panels, validate panel IDs and intended order. Ensure numbers in title, caption, legend, text, and exported report match the final validated dataset.
 
-Before finalizing, check all output-contract keys/types/enums and paths, confirm source files remain unmodified, and distinguish data parse, cleaning, statistical calculation, rendering, export validation, visual inspection, and overall task status. Report omitted or unresolved checks and human-review needs.
+Before finalizing, run the deterministic artifact, source-immutability, plotting-hygiene, and contract auditor (reopening exported PNG/SVG/PDF files to verify headers, pixel dimensions, DPI, SVG XML primitives/text glyphs, zero dual-axis/rainbow warnings, unchanged `/input` SHA-256, and exact `output_contract` compliance without placeholder leaks):
+
+```sh
+PYTHONDONTWRITEBYTECODE=1 python3 -B /skills/weekly-skill/scripts/audit_chart_artifact.py --profile /app/work/plot_data_profile.json --result /app/output/result.json --chart /app/output/<figure_file> --code /app/output/<plot_script> --strict
+```
+
+Check all output-contract keys/types/enums and paths, confirm source files remain unmodified, and distinguish data parse, cleaning, statistical calculation, rendering, export validation, visual inspection, and overall task status. Report omitted or unresolved checks and human-review needs.
 
 ## Minimal use example (synthetic only)
 
